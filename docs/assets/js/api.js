@@ -15,6 +15,7 @@ const MESSAGES = {
   bad_name: 'Use a name of 1 to 30 characters.',
   email_taken: 'This email is already signed up. Use the link in your welcome email.',
   signup_closed: 'Sign-up closed at midnight on December 7.',
+  signup_full: 'Sign-up is full.',
   no_activity: 'Switch on at least one activity.',
   bad_miles: 'Running must be 2 to 10 miles.',
   bad_pushups: 'Push-ups must be 50 to 500.',

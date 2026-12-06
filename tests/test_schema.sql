@@ -91,6 +91,12 @@ begin
     $q$select sign_up('x@example.com', '<b>X</b>', 2, null, null)$q$, 'bad_name');
   perform pg_temp.expect_error($q$select get_me('nope')$q$, 'unknown_token');
 
+  -- The sign-up cap.
+  update config set max_participants = 3;
+  perform pg_temp.expect_error(
+    $q$select sign_up('x@example.com', 'X', 2, null, null)$q$, 'signup_full');
+  update config set max_participants = 100;
+
   -- No check-in before day 1.
   perform pg_temp.expect_error(
     format('select check_in(%L)', a->>'token'), 'not_started');

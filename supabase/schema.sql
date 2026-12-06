@@ -32,6 +32,9 @@ create table if not exists public.config (
 
 insert into public.config default values on conflict (id) do nothing;
 
+-- A cap on sign-ups, so a stranger who finds the page cannot flood the email quota.
+alter table public.config add column if not exists max_participants integer not null default 100;
+
 create table if not exists public.participants (
   id            uuid primary key default gen_random_uuid(),
   email         text not null unique,                         -- stored lower case
@@ -311,6 +314,10 @@ begin
 
   if aor_today() > v_cfg.start_date then
     raise exception 'signup_closed';
+  end if;
+
+  if (select count(*) from participants) >= v_cfg.max_participants then
+    raise exception 'signup_full';
   end if;
 
   if length(v_email) > 254 or v_email !~ '^[^@\s]+@[^@\s]+\.[^@\s]+$' then
