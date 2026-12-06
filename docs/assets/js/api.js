@@ -128,16 +128,22 @@ export function photoUrl(path) {
 // The personal token: from the link (?t=...) first, then from this device's memory.
 const TOKEN_KEY = 'aor_token';
 
-export function readToken() {
-  const fromLink = new URLSearchParams(location.search).get('t');
-  if (fromLink !== null) {
-    return /^[0-9a-f]{64}$/.test(fromLink) ? fromLink : null;
-  }
+// The token this device remembers from an earlier visit, if any.
+export function storedToken() {
   try {
     return localStorage.getItem(TOKEN_KEY);
   } catch (error) {
     return null;
   }
+}
+
+// A well-formed token in the link wins. A damaged link falls back to the remembered token.
+export function readToken() {
+  const fromLink = new URLSearchParams(location.search).get('t');
+  if (fromLink !== null && /^[0-9a-f]{64}$/.test(fromLink)) {
+    return fromLink;
+  }
+  return storedToken();
 }
 
 export function rememberToken(token) {

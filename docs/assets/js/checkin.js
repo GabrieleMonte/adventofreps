@@ -1,7 +1,7 @@
 // Check-in page: today's target, the "I did it" button, optional photo, change commitment.
 
 import {
-  api, forgetToken, photoUrl, readToken, rememberToken, uploadPhoto,
+  api, forgetToken, photoUrl, readToken, rememberToken, storedToken, uploadPhoto,
 } from './api.js';
 import { confetti } from './confetti.js';
 import {
@@ -16,7 +16,7 @@ const CLOCK_TICK_MS = 20000;
 const $ = (id) => document.getElementById(id);
 const VIEWS = ['nolink', 'before', 'todo', 'done', 'out', 'finisher'];
 
-const token = readToken();
+let token = readToken();
 let state = null;
 let loadedAt = 0;            // performance.now() when `state` arrived
 let pendingPhoto = null;     // JPEG blob chosen before tapping "I did it"
@@ -156,6 +156,14 @@ async function load() {
     accept(await api.getMe(token));
     rememberToken(token);
   } catch (error) {
+    // A link with a wrong token (a typo in an email, say) falls back to this device's own.
+    const remembered = storedToken();
+    if (error.code === 'unknown_token' && remembered && remembered !== token) {
+      token = remembered;
+      await load();
+      return;
+    }
+
     if (error.code === 'unknown_token') {
       forgetToken();
       $('nolink-text').textContent = error.message;

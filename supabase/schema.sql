@@ -35,6 +35,9 @@ insert into public.config default values on conflict (id) do nothing;
 -- A cap on sign-ups, so a stranger who finds the page cannot flood the email quota.
 alter table public.config add column if not exists max_participants integer not null default 100;
 
+-- SHA-256 (hex) of the key the scheduled email tasks present. Null means no key works.
+alter table public.config add column if not exists mailer_key_hash text;
+
 create table if not exists public.participants (
   id            uuid primary key default gen_random_uuid(),
   email         text not null unique,                         -- stored lower case
@@ -73,7 +76,7 @@ create table if not exists public.daily_content (
   gif_url    text,
   gif_id     text,
   gif_query  text,
-  source     text not null default 'claude',                  -- 'claude' or 'fallback'
+  source     text not null default 'claude',                  -- 'prewritten', 'claude' or 'fallback'
   created_at timestamptz not null default now()
 );
 
@@ -628,6 +631,53 @@ end
 $$;
 
 
+-- -------------------------------------------------------------------------------------
+-- Mailer API: for the scheduled email tasks, which hold a single-purpose key instead of
+-- the service key. The key can read the roster and record sent emails, nothing else.
+-- -------------------------------------------------------------------------------------
+
+create or replace function public.aor_check_mailer_key(p_key text)
+returns void
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_hash text;
+begin
+  select mailer_key_hash into v_hash from config;
+
+  if v_hash is null or p_key is null or length(p_key) < 32
+     or encode(sha256(convert_to(p_key, 'UTF8')), 'hex') <> v_hash then
+    raise exception 'bad_key';
+  end if;
+end
+$$;
+
+-- The roster (see job_roster) plus today's pre-written morning content, or null.
+create or replace function public.mailer_roster(p_key text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform aor_check_mailer_key(p_key);
+
+  return job_roster() || jsonb_build_object(
+    'content', (select to_jsonb(d) from daily_content d where d.day = aor_today()));
+end
+$$;
+
+create or replace function public.mailer_log_email(
+  p_key text, p_participant_id uuid, p_kind text, p_provider_id text default null
+)
+returns boolean
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform aor_check_mailer_key(p_key);
+  return job_log_email(p_participant_id, p_kind, p_provider_id);
+end
+$$;
+
+
 -- =====================================================================================
 -- 6. Function permissions
 -- =====================================================================================
@@ -638,13 +688,16 @@ revoke all on function
   public.aor_participant_state(uuid),
   public.sign_up(text, text, numeric, integer, integer), public.get_me(text),
   public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
-  public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text)
+  public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text),
+  public.aor_check_mailer_key(text), public.mailer_roster(text),
+  public.mailer_log_email(text, uuid, text, text)
 from public, anon, authenticated;
 
 grant execute on function
   public.sign_up(text, text, numeric, integer, integer), public.get_me(text),
   public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
-  public.leaderboard()
+  public.leaderboard(), public.mailer_roster(text),
+  public.mailer_log_email(text, uuid, text, text)
 to anon, authenticated;
 
 grant execute on function

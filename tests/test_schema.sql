@@ -44,6 +44,7 @@ select pg_temp.expect_error('select public.job_roster()',
 select pg_temp.expect_error('select public.aor_participant_state(gen_random_uuid())',
                             'permission denied for function aor_participant_state');
 select public.leaderboard() is not null as anon_can_read_leaderboard \gset
+select pg_temp.expect_error($q$select public.mailer_roster('x')$q$, 'bad_key');
 reset role;
 
 -- -------------------------------------------------------------------------------------
@@ -227,6 +228,27 @@ begin
   assert (r->>'remaining')::int = 3, 'roster remaining';
   assert (select count(*) from jsonb_array_elements(r->'participants') p
           where (p->>'eliminated_day')::int = 1) = 1, 'roster flags who fell yesterday';
+
+  -- The mailer key: wrong or missing keys are refused, the right one reads the roster.
+  perform pg_temp.expect_error($q$select mailer_roster('x')$q$, 'bad_key');
+  update config set mailer_key_hash =
+    encode(sha256(convert_to('test-mailer-key-0123456789abcdef0123', 'UTF8')), 'hex');
+  perform pg_temp.expect_error(
+    $q$select mailer_roster('wrong-mailer-key-0123456789abcdef012')$q$, 'bad_key');
+  perform pg_temp.expect_error($q$select mailer_roster(null)$q$, 'bad_key');
+  r := mailer_roster('test-mailer-key-0123456789abcdef0123');
+  assert jsonb_array_length(r->'participants') = 4 and r->'content' = 'null'::jsonb,
+    'mailer roster with no content for the day';
+  insert into daily_content (day, subject, headline, body, source)
+  values (aor_today(), 'S', 'H', E'one\ntwo\nthree', 'prewritten');
+  r := mailer_roster('test-mailer-key-0123456789abcdef0123');
+  assert r->'content'->>'subject' = 'S', 'mailer roster carries the day''s content';
+  assert mailer_log_email('test-mailer-key-0123456789abcdef0123',
+    (select id from participants where token = tc), 'eliminated'), 'mailer can log an email';
+  perform pg_temp.expect_error(format(
+    $q$select mailer_log_email('nope', %L, 'morning')$q$,
+    (select id from participants where token = ta)), 'bad_key');
+  update config set mailer_key_hash = null;
 
   assert job_log_email((select id from participants where token = ta), 'morning'), 'log once';
   assert not job_log_email((select id from participants where token = ta), 'morning'),

@@ -2,6 +2,6 @@
 // rule-checked database functions (see supabase/schema.sql). Secret keys never go here.
 
 export const CONFIG = {
-  supabaseUrl: '',   // for example https://abcdefgh.supabase.co
-  supabaseKey: '',   // the project's publishable (anon) key
+  supabaseUrl: 'https://xbpucyaftizjnuuldqcw.supabase.co',
+  supabaseKey: 'sb_publishable_ZpuBfdl8kGCDUjhYtKzWOQ__v6tJbyv',   // publishable key
 };
