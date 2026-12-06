@@ -23,10 +23,15 @@ export const ICONS = {
 
 // Limits match the database rules in supabase/schema.sql.
 export const ACTIVITIES = [
-  { key: 'miles', name: 'Running', unit: 'miles', min: 2, max: 10, step: 0.5 },
-  { key: 'pushups', name: 'Push-ups', unit: 'push-ups', min: 50, max: 500, step: 10 },
-  { key: 'situps', name: 'Sit-ups', unit: 'sit-ups', min: 100, max: 500, step: 10 },
+  { key: 'miles', name: 'Running', unit: 'miles', min: 1, max: 10, step: 0.5 },
+  { key: 'pushups', name: 'Push-ups', unit: 'push-ups', min: 20, max: 500, step: 10 },
+  { key: 'situps', name: 'Sit-ups', unit: 'sit-ups', min: 50, max: 500, step: 10 },
 ];
+
+// "1 mile", but "1.5 miles" and "2 miles".
+export function unitFor(activity, value) {
+  return activity.key === 'miles' && Number(value) === 1 ? 'mile' : activity.unit;
+}
 
 // Small DOM builder. Text is always set as text, never as HTML.
 export function el(tag, attrs = {}, ...children) {
@@ -61,7 +66,9 @@ export function formatValue(value) {
 export function chosen(commitment) {
   return ACTIVITIES
     .filter((a) => commitment[a.key] !== null && commitment[a.key] !== undefined)
-    .map((a) => ({ key: a.key, value: Number(commitment[a.key]), unit: a.unit }));
+    .map((a) => ({
+      key: a.key, value: Number(commitment[a.key]), unit: unitFor(a, commitment[a.key]),
+    }));
 }
 
 function joinWords(parts) {
@@ -153,6 +160,9 @@ export function buildPicker(container, initial, onChange) {
     const value = el('span', { class: 'value' }, formatValue(state[activity.key].value));
     value.dataset.value = state[activity.key].value;
 
+    const unit = el('span', { class: 'unit' },
+      `${unitFor(activity, state[activity.key].value)} a day`);
+
     const slider = el('input', {
       type: 'range', min: activity.min, max: activity.max, step: activity.step,
       'aria-label': `${activity.name}: ${activity.unit} a day`, disabled: !isOn,
@@ -164,8 +174,7 @@ export function buildPicker(container, initial, onChange) {
         el('span', { html: ICONS[activity.key] }).firstChild,
         el('h3', {}, activity.name),
         el('label', { class: 'switch' }, toggle, el('span', { class: 'track' }))),
-      el('div', { class: 'activity-value' }, value,
-        el('span', { class: 'unit' }, `${activity.unit} a day`)),
+      el('div', { class: 'activity-value' }, value, unit),
       el('div', { class: 'activity-slider' }, slider,
         el('div', { class: 'ends' },
           el('span', {}, `${activity.min}`), el('span', {}, `${activity.max}`))));
@@ -189,6 +198,7 @@ export function buildPicker(container, initial, onChange) {
       state[activity.key].value = Number(slider.value);
       paint();
       animateNumber(value, Number(slider.value), activity.step, 160);
+      unit.textContent = `${unitFor(activity, slider.value)} a day`;
       onChange(get());
     });
 
@@ -238,8 +248,9 @@ export function writeSummary(node, commitment, lead = 'You are committing to') {
   return true;
 }
 
-// The 5 x 5 advent calendar. `done` is a list of day numbers already logged.
-export function buildCalendar(container, { totalDays, done, today, missed }) {
+// The 5 x 5 advent calendar. `done` is a list of day numbers already logged; days before
+// `firstDay` (for someone who joined after the start) are not owed.
+export function buildCalendar(container, { totalDays, done, today, missed, firstDay = 1 }) {
   const doneSet = new Set(done);
   container.replaceChildren();
 
@@ -249,6 +260,9 @@ export function buildCalendar(container, { totalDays, done, today, missed }) {
     if (doneSet.has(day)) {
       cls += ' done';
       label += ': done';
+    } else if (day < firstDay) {
+      cls += ' skip';
+      label += ': before you joined';
     } else if (day === missed) {
       cls += ' missed';
       label += ': missed';

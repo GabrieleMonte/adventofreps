@@ -35,6 +35,11 @@ insert into public.config default values on conflict (id) do nothing;
 -- A cap on sign-ups, so a stranger who finds the page cannot flood the email quota.
 alter table public.config add column if not exists max_participants integer not null default 100;
 
+-- Last day on which sign-up is open. An athlete who joins after the start owes every day
+-- from the day they join (participants.first_day), not the days before it.
+alter table public.config
+  add column if not exists signup_deadline date not null default date '2026-12-08';
+
 -- SHA-256 (hex) of the key the scheduled email tasks present. Null means no key works.
 alter table public.config add column if not exists mailer_key_hash text;
 
@@ -92,6 +97,9 @@ create table if not exists public.email_log (
 );
 
 create index if not exists checkins_day_idx on public.checkins (day);
+
+-- First day the athlete has to log (the start date, or the day they joined if later).
+alter table public.participants add column if not exists first_day date;
 
 -- Optional 6-digit code for logging in with email + code. Only a salted hash is stored.
 alter table public.participants add column if not exists pin_hash text;
@@ -172,8 +180,8 @@ as $$
 $$;
 
 -- Raises unless the three targets form a valid commitment.
---   miles:   2 to 10 in steps of 0.5      pushups: 50 to 500 in steps of 10
---   situps:  100 to 500 in steps of 10    at least one must be chosen
+--   miles:   1 to 10 in steps of 0.5      pushups: 20 to 500 in steps of 10
+--   situps:  50 to 500 in steps of 10     at least one must be chosen
 create or replace function public.aor_validate_commitment(
   p_miles numeric, p_pushups integer, p_situps integer
 )
@@ -186,15 +194,15 @@ begin
   end if;
 
   if p_miles is not null
-     and (p_miles < 2 or p_miles > 10 or p_miles * 2 <> floor(p_miles * 2)) then
+     and (p_miles < 1 or p_miles > 10 or p_miles * 2 <> floor(p_miles * 2)) then
     raise exception 'bad_miles';
   end if;
 
-  if p_pushups is not null and (p_pushups < 50 or p_pushups > 500 or p_pushups % 10 <> 0) then
+  if p_pushups is not null and (p_pushups < 20 or p_pushups > 500 or p_pushups % 10 <> 0) then
     raise exception 'bad_pushups';
   end if;
 
-  if p_situps is not null and (p_situps < 100 or p_situps > 500 or p_situps % 10 <> 0) then
+  if p_situps is not null and (p_situps < 50 or p_situps > 500 or p_situps % 10 <> 0) then
     raise exception 'bad_situps';
   end if;
 end
@@ -221,7 +229,8 @@ as $$
 $$;
 
 -- Marks every athlete who missed a finished day as eliminated on the first day missed.
--- Idempotent. Returns the number of athletes newly eliminated.
+-- Days before an athlete's first day do not count. Idempotent. Returns the number of
+-- athletes newly eliminated.
 create or replace function public.aor_sweep()
 returns integer
 language plpgsql security definer set search_path = public
@@ -246,6 +255,7 @@ begin
       as d (day)
     left join checkins c on c.participant_id = q.id and c.day = d.day::date
     where q.eliminated_on is null and c.participant_id is null
+      and d.day::date >= coalesce(q.first_day, v_start)
     group by q.id
   ) m
   where p.id = m.id;
@@ -317,6 +327,7 @@ begin
     'streak', jsonb_array_length(v_days),
     'days_done', v_days,
     'has_pin', v_p.pin_hash is not null,
+    'first_day_number', coalesce(v_p.first_day, v_cfg.start_date) - v_cfg.start_date + 1,
     'remaining', (select count(*) from participants where eliminated_on is null),
     'total', (select count(*) from participants)
   );
@@ -353,7 +364,7 @@ declare
 begin
   select * into v_cfg from config;
 
-  if aor_today() > v_cfg.start_date then
+  if aor_today() > v_cfg.signup_deadline then
     raise exception 'signup_closed';
   end if;
 
@@ -376,7 +387,9 @@ begin
   end if;
 
   begin
-    insert into participants (email, display_name) values (v_email, v_name) returning * into v_p;
+    insert into participants (email, display_name, first_day)
+    values (v_email, v_name, greatest(aor_today(), v_cfg.start_date))
+    returning * into v_p;
   exception when unique_violation then
     raise exception 'email_taken';
   end;
@@ -642,7 +655,8 @@ begin
     'start_date', v_cfg.start_date,
     'end_date', v_cfg.end_date,
     'seconds_left', aor_seconds_left(),
-    'signup_open', v_today <= v_cfg.start_date,
+    'signup_open', v_today <= v_cfg.signup_deadline,
+    'signup_deadline', v_cfg.signup_deadline,
     'remaining', jsonb_array_length(v_standing),
     'total', jsonb_array_length(v_standing) + jsonb_array_length(v_out),
     'standing', v_standing,

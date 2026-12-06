@@ -735,6 +735,10 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   color: var(--accent-ink);
   font-weight: 700;
 }
+.calendar .day.skip {
+  border-style: dashed;
+  opacity: 0.4;
+}
 .calendar .day.today {
   border-color: var(--accent);
   color: var(--text);

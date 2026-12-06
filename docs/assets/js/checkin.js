@@ -103,6 +103,7 @@ function render({ celebrate = false } = {}) {
     done: s.days_done,
     today: during && s.status === 'active' ? s.day_number : null,
     missed: s.eliminated_day,
+    firstDay: s.first_day_number || 1,
   });
 
   // Changing the commitment needs at least one more day to apply to.

@@ -518,7 +518,8 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
         Block('kicker', f'{BRAND}{SEPARATOR}final result'),
         Block('headline', f"You made it, {person['name']}."),
         Block('line', (
-            f'{_days(total_days).capitalize()} in a row, without a single miss. '
+            f'{_days(person.get("streak") or total_days).capitalize()} in a row, without a '
+            'single miss. '
             f"{roster['remaining']} of the {roster['total']} athletes who started made it to "
             'the end, and you are one of them. Thank you for showing up every day. Take a '
             'rest day now: you have more than earned it. Happy New Year.'

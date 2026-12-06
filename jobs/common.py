@@ -120,7 +120,7 @@ def setup_logging() -> None:
 
 
 def mask_email(address: Any) -> str:
-    """'gabriele@wisc.edu' -> 'g***@wisc.edu'. Logs never carry a full address."""
+    """'ada@example.com' -> 'a***@example.com'. Logs never carry a full address."""
     if not isinstance(address, str) or '@' not in address:
         return '***'
 

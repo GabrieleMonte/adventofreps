@@ -77,7 +77,7 @@ begin
   perform pg_temp.expect_error(
     $q$select sign_up('x@example.com', 'X', null, null, null)$q$, 'no_activity');
   perform pg_temp.expect_error(
-    $q$select sign_up('x@example.com', 'X', 1.5, null, null)$q$, 'bad_miles');
+    $q$select sign_up('x@example.com', 'X', 0.5, null, null)$q$, 'bad_miles');
   perform pg_temp.expect_error(
     $q$select sign_up('x@example.com', 'X', 2.3, null, null)$q$, 'bad_miles');
   perform pg_temp.expect_error(
@@ -85,9 +85,9 @@ begin
   perform pg_temp.expect_error(
     $q$select sign_up('x@example.com', 'X', null, 55, null)$q$, 'bad_pushups');
   perform pg_temp.expect_error(
-    $q$select sign_up('x@example.com', 'X', null, 40, null)$q$, 'bad_pushups');
+    $q$select sign_up('x@example.com', 'X', null, 10, null)$q$, 'bad_pushups');
   perform pg_temp.expect_error(
-    $q$select sign_up('x@example.com', 'X', null, null, 90)$q$, 'bad_situps');
+    $q$select sign_up('x@example.com', 'X', null, null, 40)$q$, 'bad_situps');
   perform pg_temp.expect_error(
     $q$select sign_up('not-an-email', 'X', 2, null, null)$q$, 'bad_email');
   perform pg_temp.expect_error(
@@ -191,7 +191,7 @@ begin
   perform pg_temp.expect_error(
     format('select change_commitment(%L, null, null, null)', ta), 'no_activity');
   perform pg_temp.expect_error(
-    format('select change_commitment(%L, 1, null, null)', ta), 'bad_miles');
+    format('select change_commitment(%L, 0.5, null, null)', ta), 'bad_miles');
 
   l := leaderboard();
   assert (l->>'remaining')::int = 4 and (l->>'total')::int = 4, 'four standing on day 1';
@@ -220,7 +220,7 @@ end
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Tuesday December 8, 00:00:05: Cy never logged day 1 and is out; sign-up is closed
+-- Tuesday December 8, 00:00:05: Cy never logged day 1 and is out; sign-up is still open
 -- -------------------------------------------------------------------------------------
 select pg_temp.set_clock('2026-12-08 00:00:05');
 
@@ -232,9 +232,6 @@ declare
   l  jsonb;
   r  jsonb;
 begin
-  perform pg_temp.expect_error(
-    $q$select sign_up('late@example.com', 'Late', 2, null, null)$q$, 'signup_closed');
-
   s := get_me(tc);
   assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07', 'Cy out on day 1';
   assert (s->>'eliminated_day')::int = 1, 'fell on day 1';
@@ -254,7 +251,7 @@ begin
   assert (l->'out'->0->>'day_number')::int = 1, 'out list shows the day';
   assert l->'curve' = '[{"day_number": 0, "remaining": 4}, {"day_number": 1, "remaining": 3}]',
     'curve after day 1';
-  assert (l->>'signup_open')::boolean = false, 'sign-up closed';
+  assert (l->>'signup_open')::boolean, 'sign-up is open until the end of December 8';
 
   r := job_roster();
   assert jsonb_array_length(r->'participants') = 4, 'roster has everyone';
@@ -293,6 +290,12 @@ begin
   -- Only Ada and Bob log day 2.
   perform check_in(ta);
   perform check_in((select token from participants where email = 'bob@example.com'));
+
+  -- Someone who joins on December 8 at the new minimums owes December 8 onwards, not
+  -- December 7.
+  s := sign_up('late@example.com', 'Late', 1, 20, 50);
+  assert (s->>'first_day_number')::int = 2 and s->>'status' = 'active', 'late joiner starts day 2';
+  assert (get_me(ta)->>'first_day_number')::int = 1, 'early joiners start day 1';
 end
 $$;
 
@@ -306,6 +309,11 @@ declare
   l jsonb := leaderboard();
 begin
   assert (l->>'remaining')::int = 0, 'everyone missed a day';
+  assert (l->>'signup_open')::boolean = false, 'sign-up closed after December 8';
+  perform pg_temp.expect_error(
+    $q$select sign_up('later@example.com', 'Later', 2, null, null)$q$, 'signup_closed');
+  assert (select eliminated_on from participants where email = 'late@example.com')
+    = date '2026-12-08', 'the late joiner fell on the first day owed, not on December 7';
   assert (select eliminated_on from participants where email = 'dee@example.com')
     = date '2026-12-08', 'Dee fell on day 2, the first day missed';
   assert (select eliminated_on from participants where email = 'ada@example.com')
