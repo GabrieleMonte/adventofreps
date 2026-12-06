@@ -11,8 +11,8 @@ Live site: https://gabrielemontefalcone.com/adventofreps/
 | --- | --- | --- |
 | Website | `docs/` | Static pages served by GitHub Pages: sign-up, check-in, leaderboard, rules. |
 | Database | `supabase/schema.sql` | Tables, the challenge rules, and the functions the pages call. |
-| Email jobs | `jobs/` | Welcome, morning, last-call, elimination and finisher emails. |
-| Schedules | `.github/workflows/` | GitHub Actions that run the jobs on Central Time. |
+| Email scripts | `jobs/` | Prepare the welcome, morning, last-call, elimination and finisher emails. |
+| Schedules | Claude scheduled tasks | Run the scripts and send each email through Gmail. |
 | Tests | `tests/` | Rule checks for the database and the jobs. |
 
 The pages have no build step. They call five database functions (`sign_up`, `get_me`,
@@ -23,11 +23,15 @@ midnight Central; elimination is derived from the check-ins, not from when a job
 
 ## Set-up
 
-1. **Supabase.** Create a project, open the SQL editor, paste `supabase/schema.sql`, run it.
-   Copy the project URL and the publishable key into `docs/assets/js/config.js`.
+1. **Supabase.** Create a project, open the SQL editor, run `supabase/schema.sql` and then
+   `supabase/daily_content.sql`. Copy the project URL and the publishable key into
+   `docs/assets/js/config.js`.
 2. **GitHub Pages.** Settings, Pages: deploy from branch `main`, folder `/docs`.
-3. **Resend.** Add and verify a sending domain; create an API key.
-4. **Secrets and variables** (Settings, Secrets and variables, Actions): see `jobs/README.md`.
+3. **Mailer key.** Generate a random key, store its SHA-256 (hex) in `config.mailer_key_hash`,
+   and give the key itself to the scheduled tasks. See `jobs/README.md`.
+4. **Scheduled tasks.** Three Claude cloud scheduled tasks (welcome, morning, last call) with
+   the Gmail connector. Their cloud environment must allow the Supabase project host and
+   `media.giphy.com`.
 
 ## Testing locally
 
