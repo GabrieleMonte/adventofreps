@@ -93,6 +93,18 @@ create table if not exists public.email_log (
 
 create index if not exists checkins_day_idx on public.checkins (day);
 
+-- Optional 6-digit code for logging in with email + code. Only a salted hash is stored.
+alter table public.participants add column if not exists pin_hash text;
+
+-- Failed log-in attempts, so a code cannot be guessed by trying all million of them.
+create table if not exists public.login_attempts (
+  email        text not null,
+  attempted_at timestamptz not null default now()
+);
+
+create index if not exists login_attempts_email_idx
+  on public.login_attempts (email, attempted_at);
+
 
 -- =====================================================================================
 -- 2. Row level security: no direct table access for the public key
@@ -104,13 +116,14 @@ alter table public.commitments   enable row level security;
 alter table public.checkins      enable row level security;
 alter table public.daily_content enable row level security;
 alter table public.email_log     enable row level security;
+alter table public.login_attempts enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
-              public.daily_content, public.email_log
+              public.daily_content, public.email_log, public.login_attempts
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
-             public.daily_content, public.email_log
+             public.daily_content, public.email_log, public.login_attempts
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -185,6 +198,26 @@ begin
     raise exception 'bad_situps';
   end if;
 end
+$$;
+
+-- Raises unless the code is exactly six digits.
+create or replace function public.aor_validate_pin(p_pin text)
+returns void
+language plpgsql immutable
+as $$
+begin
+  if p_pin is null or p_pin !~ '^[0-9]{6}$' then
+    raise exception 'bad_pin';
+  end if;
+end
+$$;
+
+-- Salted hash of a log-in code (the salt is the athlete's id).
+create or replace function public.aor_pin_hash(p_id uuid, p_pin text)
+returns text
+language sql immutable
+as $$
+  select encode(sha256(convert_to(p_id::text || ':' || p_pin, 'UTF8')), 'hex')
 $$;
 
 -- Marks every athlete who missed a finished day as eliminated on the first day missed.
@@ -283,6 +316,7 @@ begin
     'photo_path', v_checkin.photo_path,
     'streak', jsonb_array_length(v_days),
     'days_done', v_days,
+    'has_pin', v_p.pin_hash is not null,
     'remaining', (select count(*) from participants where eliminated_on is null),
     'total', (select count(*) from participants)
   );
@@ -296,13 +330,17 @@ $$;
 --    which the pages translate into a sentence.
 -- =====================================================================================
 
--- Sign up. Returns the personal token and the athlete's state.
+-- Sign up. Returns the personal token and the athlete's state. p_pin is the optional
+-- 6-digit code for logging in later with email + code.
+drop function if exists public.sign_up(text, text, numeric, integer, integer);
+
 create or replace function public.sign_up(
   p_email   text,
   p_name    text,
   p_miles   numeric default null,
   p_pushups integer default null,
-  p_situps  integer default null
+  p_situps  integer default null,
+  p_pin     text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -333,11 +371,19 @@ begin
 
   perform aor_validate_commitment(p_miles, p_pushups, p_situps);
 
+  if p_pin is not null then
+    perform aor_validate_pin(p_pin);
+  end if;
+
   begin
     insert into participants (email, display_name) values (v_email, v_name) returning * into v_p;
   exception when unique_violation then
     raise exception 'email_taken';
   end;
+
+  if p_pin is not null then
+    update participants set pin_hash = aor_pin_hash(v_p.id, p_pin) where id = v_p.id;
+  end if;
 
   insert into commitments (participant_id, effective_date, miles, pushups, situps)
   values (v_p.id, v_cfg.start_date, p_miles, p_pushups, p_situps);
@@ -454,6 +500,64 @@ begin
         created_at = now();
 
   return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Set or change the 6-digit log-in code of the athlete who owns this token.
+create or replace function public.set_pin(p_token text, p_pin text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  select id into v_id from participants where token = p_token;
+
+  if v_id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  perform aor_validate_pin(p_pin);
+  update participants set pin_hash = aor_pin_hash(v_id, p_pin) where id = v_id;
+
+  return aor_participant_state(v_id);
+end
+$$;
+
+-- Log in with email + 6-digit code. Returns {"ok": true, "token": ..., <state>} or
+-- {"ok": false, "error": 'bad_login' | 'locked'}. Five wrong codes for one email lock it
+-- for 15 minutes. Failures are returned, not raised, so that the attempt stays recorded.
+create or replace function public.log_in(p_email text, p_pin text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_email    text := lower(btrim(coalesce(p_email, '')));
+  v_p        participants;
+  v_failures integer;
+begin
+  delete from login_attempts where attempted_at < now() - interval '1 day';
+
+  select count(*) into v_failures from login_attempts
+  where email = v_email and attempted_at > now() - interval '15 minutes';
+
+  if v_failures >= 5 then
+    return jsonb_build_object('ok', false, 'error', 'locked');
+  end if;
+
+  select * into v_p from participants where email = v_email;
+
+  if v_p.id is null or v_p.pin_hash is null or p_pin is null
+     or v_p.pin_hash <> aor_pin_hash(v_p.id, p_pin) then
+    insert into login_attempts (email) values (left(v_email, 254));
+    return jsonb_build_object('ok', false, 'error',
+      case when v_failures >= 4 then 'locked' else 'bad_login' end);
+  end if;
+
+  delete from login_attempts where email = v_email;
+  perform aor_sweep();
+
+  return jsonb_build_object('ok', true, 'token', v_p.token) || aor_participant_state(v_p.id);
 end
 $$;
 
@@ -685,8 +789,9 @@ $$;
 revoke all on function
   public.aor_now(), public.aor_today(), public.aor_phase(), public.aor_seconds_left(),
   public.aor_validate_commitment(numeric, integer, integer), public.aor_sweep(),
-  public.aor_participant_state(uuid),
-  public.sign_up(text, text, numeric, integer, integer), public.get_me(text),
+  public.aor_participant_state(uuid), public.aor_validate_pin(text),
+  public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
+  public.sign_up(text, text, numeric, integer, integer, text), public.get_me(text),
   public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
   public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text),
   public.aor_check_mailer_key(text), public.mailer_roster(text),
@@ -694,7 +799,8 @@ revoke all on function
 from public, anon, authenticated;
 
 grant execute on function
-  public.sign_up(text, text, numeric, integer, integer), public.get_me(text),
+  public.sign_up(text, text, numeric, integer, integer, text), public.get_me(text),
+  public.set_pin(text, text), public.log_in(text, text),
   public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
   public.leaderboard(), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)

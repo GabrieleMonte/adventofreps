@@ -132,6 +132,7 @@ a:hover {
   align-items: baseline;
   justify-content: space-between;
   gap: var(--gap);
+  flex-wrap: wrap;
   padding: 18px 0 14px;
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-small);
@@ -148,7 +149,7 @@ a:hover {
 }
 .topbar nav {
   display: flex;
-  gap: 18px;
+  gap: 16px;
 }
 .topbar nav a {
   color: var(--muted);
@@ -414,6 +415,13 @@ h2.display {
   color: var(--text);
   font: inherit;
   font-size: 24px;
+}
+.field input.pin {
+  letter-spacing: 0.3em;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.field input.pin::placeholder {
+  letter-spacing: 0;
 }
 .field input::placeholder {
   color: #5d636d;

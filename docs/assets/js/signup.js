@@ -30,21 +30,27 @@ function setFieldError(field, message) {
 function validate() {
   const name = $('name').value.trim().replace(/\s+/g, ' ');
   const email = $('email').value.trim();
+  const pin = $('pin').value.trim();
 
   const nameError = name.length < 1 || name.length > 30 ? 'Enter a name of 1 to 30 characters.'
     : /[<>]/.test(name) ? 'Leave out < and >.' : '';
   const emailError = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) ? ''
     : 'Enter a valid email address.';
 
+  const pinError = /^[0-9]{6}$/.test(pin) ? '' : 'Choose a code of exactly 6 digits.';
+
   setFieldError('name', nameError);
   setFieldError('email', emailError);
+  setFieldError('pin', pinError);
 
   if (nameError) {
     $('name').focus();
   } else if (emailError) {
     $('email').focus();
+  } else if (pinError) {
+    $('pin').focus();
   }
-  return nameError || emailError ? null : { name, email };
+  return nameError || emailError || pinError ? null : { name, email, pin };
 }
 
 function showWelcome(state) {
@@ -93,6 +99,9 @@ form.addEventListener('submit', async (event) => {
     } else if (error.code === 'bad_name') {
       setFieldError('name', error.message);
       $('name').focus();
+    } else if (error.code === 'bad_pin') {
+      setFieldError('pin', error.message);
+      $('pin').focus();
     } else if (error.code === 'signup_closed') {
       showClosed();
     } else {
@@ -104,7 +113,7 @@ form.addEventListener('submit', async (event) => {
   }
 });
 
-for (const field of ['name', 'email']) {
+for (const field of ['name', 'email', 'pin']) {
   $(field).addEventListener('input', () => setFieldError(field, ''));
 }
 

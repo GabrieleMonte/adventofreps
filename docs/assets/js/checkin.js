@@ -46,6 +46,11 @@ function show(view) {
   for (const name of VIEWS) {
     $(`view-${name}`).hidden = name !== view;
   }
+  if (view === 'nolink') {
+    for (const id of ['calendar-section', 'change-section', 'pin-section']) {
+      $(id).hidden = true;
+    }
+  }
 }
 
 function showError(id, message) {
@@ -107,6 +112,10 @@ function render({ celebrate = false } = {}) {
   if (s.next_commitment) {
     $('change-pending').textContent = `From tomorrow: ${describe(s.next_commitment)}.`;
   }
+
+  // The log-in code can be set or changed by anyone who is logged in.
+  $('pin-section').hidden = false;
+  $('pin-open').textContent = s.has_pin ? 'Change my 6-digit code' : 'Set my 6-digit code';
 
   if (celebrate) {
     celebrated = true;
@@ -367,6 +376,78 @@ $('change-save').addEventListener('click', async () => {
     showError('change-error', error.message);
   }
   button.disabled = false;
+});
+
+// ---------------------------------------------------------------------------------------
+// Log in with email + 6-digit code, set the code, log out
+// ---------------------------------------------------------------------------------------
+
+$('login-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const email = $('login-email').value.trim();
+  const pin = $('login-pin').value.trim();
+
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || !/^[0-9]{6}$/.test(pin)) {
+    showError('login-error', 'Enter your email and your 6-digit code.');
+    return;
+  }
+
+  $('login-submit').disabled = true;
+  showError('login-error', '');
+
+  try {
+    const result = await api.logIn(email, pin);
+    token = result.token;
+    rememberToken(token);
+    history.replaceState(null, '', 'checkin.html');
+    accept(result);
+  } catch (error) {
+    showError('login-error', error.message);
+  }
+  $('login-submit').disabled = false;
+});
+
+$('pin-open').addEventListener('click', () => {
+  showError('pin-error', '');
+  $('pin-saved').hidden = true;
+  $('pin-new').value = '';
+  $('pin-panel').hidden = false;
+  $('pin-open').hidden = true;
+  $('pin-new').focus();
+});
+
+function closePinPanel() {
+  $('pin-panel').hidden = true;
+  $('pin-open').hidden = false;
+}
+
+$('pin-cancel').addEventListener('click', closePinPanel);
+
+$('pin-panel').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const pin = $('pin-new').value.trim();
+
+  if (!/^[0-9]{6}$/.test(pin)) {
+    showError('pin-error', 'Choose a code of exactly 6 digits.');
+    return;
+  }
+
+  $('pin-save').disabled = true;
+  showError('pin-error', '');
+
+  try {
+    accept(await api.setPin(token, pin));
+    closePinPanel();
+    $('pin-saved').hidden = false;
+  } catch (error) {
+    showError('pin-error', error.message);
+  }
+  $('pin-save').disabled = false;
+});
+
+$('log-out').addEventListener('click', () => {
+  forgetToken();
+  location.href = 'checkin.html';
 });
 
 load();

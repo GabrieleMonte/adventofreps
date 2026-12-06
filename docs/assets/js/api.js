@@ -16,6 +16,9 @@ const MESSAGES = {
   email_taken: 'This email is already signed up. Use the link in your welcome email.',
   signup_closed: 'Sign-up closed at midnight on December 7.',
   signup_full: 'Sign-up is full.',
+  bad_pin: 'The code must be exactly 6 digits.',
+  bad_login: 'Email or code not recognised.',
+  locked: 'Too many wrong codes. Wait 15 minutes, or use the link in your email.',
   no_activity: 'Switch on at least one activity.',
   bad_miles: 'Running must be 2 to 10 miles.',
   bad_pushups: 'Push-ups must be 50 to 500.',
@@ -73,9 +76,19 @@ async function rpc(name, params = {}) {
 }
 
 export const api = {
-  signUp: ({ email, name, miles, pushups, situps }) => rpc('sign_up', {
+  signUp: ({ email, name, miles, pushups, situps, pin }) => rpc('sign_up', {
     p_email: email, p_name: name, p_miles: miles, p_pushups: pushups, p_situps: situps,
+    p_pin: pin,
   }),
+  setPin: (token, pin) => rpc('set_pin', { p_token: token, p_pin: pin }),
+  // Email + 6-digit code. Resolves with { token, ...state }; throws bad_login or locked.
+  logIn: async (email, pin) => {
+    const result = await rpc('log_in', { p_email: email, p_pin: pin });
+    if (!result.ok) {
+      throw new ApiError(result.error in MESSAGES ? result.error : 'bad_login');
+    }
+    return result;
+  },
   getMe: (token) => rpc('get_me', { p_token: token }),
   checkIn: (token, photoPath = null) => rpc('check_in', {
     p_token: token, p_photo_path: photoPath,

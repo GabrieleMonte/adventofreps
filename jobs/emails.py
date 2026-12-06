@@ -401,9 +401,17 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
     dates = _date_range(roster['start_date'], roster['end_date'])
 
     if roster['phase'] == 'during':
-        start_line = f"Day {roster['day_number']} is today. Log it before midnight Central."
+        start_line = (
+            f"Thank you for joining. Day {roster['day_number']} is already under way, so "
+            'today counts: do your target and log it before midnight Central. From here on it '
+            'is one small promise a day until December 31, and I am glad you are in.'
+        )
     else:
-        start_line = f"It starts on {_weekday_month_day(roster['start_date'])}."
+        start_line = (
+            f"Thank you for joining. We start on {_weekday_month_day(roster['start_date'])}, "
+            'and from then on it is one small promise a day until December 31: do your '
+            'target, tap the button, and that day is yours. I am glad you are in.'
+        )
 
     blocks = [
         Block('kicker', f'{BRAND}{SEPARATOR}{_days(total_days)}'),
@@ -411,7 +419,10 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
         Block('line', start_line),
         Block('target', target_of(person), label='Your daily target'),
         Block('button', 'Open check-in', url=checkin_url(site_url, person['token'])),
-        Block('note', 'This link is yours. It is how you log every day, so keep this email.'),
+        Block('note', (
+            'This link is yours alone, so keep this email somewhere easy to find. You can '
+            'also log in on the site with your email and your 6-digit code.'
+        )),
         Block('caption', 'The rules in short'),
         Block('list', items=(
             f'{_days(total_days)}, {dates}, Central Time.',
@@ -461,9 +472,11 @@ def render_last_call(person: dict, roster: dict, site_url: str) -> Email:
     blocks = [
         Block('kicker', kicker),
         Block('headline', f'{time_left} left.'),
-        Block('line', 'You have not logged today.'),
-        Block('line', 'The deadline is midnight Central.'),
-        Block('line', 'Log now or you are out.'),
+        Block('line', (
+            'Today is not logged yet, and the day closes at midnight Central. If the work is '
+            'already done, tap the button and you are safe. If it is not, there is still time '
+            'for a quick one. It would be a shame to lose you over a forgotten tap.'
+        )),
         Block('target', target_of(person), label=f"{person['name']}, your target today"),
         Block('button', 'Log today', url=checkin_url(site_url, person['token'])),
     ]
@@ -480,17 +493,18 @@ def render_eliminated(person: dict, roster: dict, site_url: str) -> Email:
     streak = person.get('streak') or 0
 
     if streak > 0:
-        streak_line = f'You logged {_days(streak)} before that. They still count.'
+        streak_line = f'You logged {_days(streak)} before that, and every one of them still counts.'
     else:
-        streak_line = 'There is always next year.'
+        streak_line = 'There is always next year, and I hope you will be back.'
 
     blocks = [
         Block('kicker', f"{BRAND}{SEPARATOR}day {missed_day} of {roster['total_days']}"),
-        Block('headline', 'You are out.'),
-        Block('line', f'Day {missed_day} was not logged before midnight Central.'),
-        Block('line', 'One missed day ends it. That is the rule.'),
-        Block('line', streak_line),
-        Block('line', 'Keep training anyway, and come cheer for the others.'),
+        Block('headline', f"You are out, {person['name']}."),
+        Block('line', (
+            f'Day {missed_day} went by without a check-in, and one missed day ends the '
+            f'challenge. It is a hard rule, and I am sorry to see you go. {streak_line} Keep '
+            'training anyway, and come cheer for the others on the leaderboard.'
+        )),
         Block('button', 'See leaderboard', url=leaderboard_url(site_url)),
     ]
     return _build(f'You are out of {BRAND}', blocks, site_url)
@@ -503,9 +517,12 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
     blocks = [
         Block('kicker', f'{BRAND}{SEPARATOR}final result'),
         Block('headline', f"You made it, {person['name']}."),
-        Block('line', f'{_days(total_days).capitalize()}. Zero misses.'),
-        Block('line', f"{roster['remaining']} of {roster['total']} athletes finished."),
-        Block('line', 'Take a rest day. You earned it.'),
+        Block('line', (
+            f'{_days(total_days).capitalize()} in a row, without a single miss. '
+            f"{roster['remaining']} of the {roster['total']} athletes who started made it to "
+            'the end, and you are one of them. Thank you for showing up every day. Take a '
+            'rest day now: you have more than earned it. Happy New Year.'
+        )),
         Block('target', target_of(person), label='What you did every day'),
         Block('button', 'See final standings', url=leaderboard_url(site_url)),
     ]

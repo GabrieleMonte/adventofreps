@@ -19,6 +19,7 @@
     <header class="topbar">
       <a class="mark" href="./">Advent <i>of</i> Reps</a>
       <nav aria-label="Pages">
+        <a href="checkin.html" aria-current="page">Check in</a>
         <a href="leaderboard.html">Leaderboard</a>
         <a href="rules.html">Rules</a>
       </nav>
@@ -29,9 +30,25 @@
 
       <!-- No valid link -->
       <section id="view-nolink" class="stack" hidden>
-        <h2 class="display">Use your link.</h2>
-        <p id="nolink-text">Open this page from the link in your email.</p>
-        <a class="btn block ghost" href="./">Go to sign-up</a>
+        <h2 class="display">Log in.</h2>
+        <p id="nolink-text">Use the link in your email, or log in with your email and 6-digit code.</p>
+
+        <form id="login-form" class="stack" novalidate>
+          <div class="field">
+            <label class="label" for="login-email">Email</label>
+            <input id="login-email" type="email" maxlength="254" autocomplete="email"
+                   inputmode="email" placeholder="The email you signed up with" required>
+          </div>
+          <div class="field">
+            <label class="label" for="login-pin">6-digit code</label>
+            <input id="login-pin" class="pin" type="text" inputmode="numeric" maxlength="6"
+                   pattern="[0-9]{6}" autocomplete="off" placeholder="Your code" required>
+          </div>
+          <p class="notice" id="login-error" role="alert" hidden></p>
+          <button class="btn block" id="login-submit" type="submit">Log in</button>
+        </form>
+
+        <p class="small muted">Not signed up yet? <a href="./">Sign up</a></p>
       </section>
 
       <!-- Signed up, challenge not started -->
@@ -130,6 +147,26 @@
           <button class="btn block" id="change-save" type="button">Save the change</button>
           <p><button class="linklike small" id="change-cancel" type="button">Cancel</button></p>
         </div>
+      </section>
+
+      <!-- Log-in code and this device -->
+      <section id="pin-section" class="stack" hidden>
+        <p><button class="linklike" id="pin-open" type="button">Set my 6-digit code</button></p>
+
+        <form id="pin-panel" class="stack" hidden novalidate>
+          <div class="field">
+            <label class="label" for="pin-new">New 6-digit code</label>
+            <input id="pin-new" class="pin" type="text" inputmode="numeric" maxlength="6"
+                   pattern="[0-9]{6}" autocomplete="off" placeholder="Choose 6 digits" required>
+            <p class="hint">With your email, it logs you in on any device. Keep it private.</p>
+          </div>
+          <p class="notice" id="pin-error" role="alert" hidden></p>
+          <button class="btn block" id="pin-save" type="submit">Save the code</button>
+          <p><button class="linklike small" id="pin-cancel" type="button">Cancel</button></p>
+        </form>
+
+        <p class="small muted" id="pin-saved" hidden>Code saved.</p>
+        <p><button class="linklike small muted" id="log-out" type="button">Log out of this device</button></p>
       </section>
     </main>
 

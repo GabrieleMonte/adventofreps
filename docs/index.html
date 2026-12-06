@@ -19,6 +19,7 @@
     <header class="topbar">
       <a class="mark" href="./">Advent <i>of</i> Reps</a>
       <nav aria-label="Pages">
+        <a href="checkin.html">Check in</a>
         <a href="leaderboard.html">Leaderboard</a>
         <a href="rules.html">Rules</a>
       </nav>
@@ -44,6 +45,7 @@
       <!-- Sign-up form -->
       <section id="signup" class="stack">
         <h2>Sign up</h2>
+        <p class="small muted">Already signed up? <a href="checkin.html">Log in</a></p>
 
         <form id="form" class="stack" novalidate>
           <div class="field" id="field-name">
@@ -58,6 +60,13 @@
             <input id="email" name="email" type="email" maxlength="254" autocomplete="email"
                    inputmode="email" placeholder="For your daily link" required>
             <p class="hint" id="hint-email">Never shown to anyone.</p>
+          </div>
+
+          <div class="field" id="field-pin">
+            <label class="label" for="pin">6-digit code</label>
+            <input id="pin" class="pin" name="pin" type="text" inputmode="numeric" maxlength="6"
+                   pattern="[0-9]{6}" autocomplete="off" placeholder="Choose 6 digits" required>
+            <p class="hint" id="hint-pin">To log in with your email if you lose your link. Keep it private.</p>
           </div>
 
           <div class="stack-s">
@@ -99,6 +108,7 @@
 
         <ul class="lines small">
           <li><span>Keep it</span><span>This link is your key. Bookmark it. Do not share it.</span></li>
+          <li><span>Or log in</span><span>On any device, with your email and your 6-digit code.</span></li>
           <li><span>Email</span><span>A welcome email with the link arrives within minutes. Check spam.</span></li>
           <li><span>Day 1</span><span>Monday, December 7. Log before midnight Central.</span></li>
         </ul>

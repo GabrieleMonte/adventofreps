@@ -43,6 +43,10 @@ select pg_temp.expect_error('select public.job_roster()',
                             'permission denied for function job_roster');
 select pg_temp.expect_error('select public.aor_participant_state(gen_random_uuid())',
                             'permission denied for function aor_participant_state');
+select pg_temp.expect_error('select * from public.login_attempts',
+                            'permission denied for table login_attempts');
+select pg_temp.expect_error($q$select public.aor_pin_hash(gen_random_uuid(), '123456')$q$,
+                            'permission denied for function aor_pin_hash');
 select public.leaderboard() is not null as anon_can_read_leaderboard \gset
 select pg_temp.expect_error($q$select public.mailer_roster('x')$q$, 'bad_key');
 reset role;
@@ -97,6 +101,35 @@ begin
   perform pg_temp.expect_error(
     $q$select sign_up('x@example.com', 'X', 2, null, null)$q$, 'signup_full');
   update config set max_participants = 100;
+
+  -- Log-in code: six digits, set at sign-up or later; five wrong tries lock the email.
+  perform pg_temp.expect_error(
+    $q$select sign_up('p@example.com', 'P', 2, null, null, '12345')$q$, 'bad_pin');
+  perform pg_temp.expect_error(
+    $q$select sign_up('p@example.com', 'P', 2, null, null, 'abcdef')$q$, 'bad_pin');
+  assert (a->>'has_pin')::boolean = false, 'no code yet';
+  assert (log_in('ada@example.com', '123456')->>'error') = 'bad_login', 'no code, no log-in';
+  s := set_pin(a->>'token', '424242');
+  assert (s->>'has_pin')::boolean, 'code set';
+  perform pg_temp.expect_error(format('select set_pin(%L, %L)', a->>'token', '12'), 'bad_pin');
+  delete from login_attempts;
+  s := log_in(' ADA@example.com ', '424242');
+  assert (s->>'ok')::boolean and s->>'token' = a->>'token' and s->>'name' = 'Ada L',
+    'log-in with email and code returns the token and the state';
+  assert (log_in('ada@example.com', '000000')->>'error') = 'bad_login', 'wrong code 1';
+  assert (log_in('ada@example.com', '000001')->>'error') = 'bad_login', 'wrong code 2';
+  assert (log_in('ada@example.com', '000002')->>'error') = 'bad_login', 'wrong code 3';
+  assert (log_in('ada@example.com', '000003')->>'error') = 'bad_login', 'wrong code 4';
+  assert (log_in('ada@example.com', '000004')->>'error') = 'locked', 'fifth wrong code locks';
+  assert (log_in('ada@example.com', '424242')->>'error') = 'locked',
+    'even the right code is refused while locked';
+  assert (log_in('nobody@example.com', '424242')->>'error') = 'bad_login',
+    'an unknown email looks the same as a wrong code';
+  update login_attempts set attempted_at = attempted_at - interval '16 minutes';
+  assert (log_in('ada@example.com', '424242')->>'ok')::boolean, 'the lock ends after 15 minutes';
+  assert (sign_up('pin@example.com', 'Pin', null, 50, null, '135790')->>'has_pin')::boolean,
+    'code chosen at sign-up';
+  delete from participants where email = 'pin@example.com';
 
   -- No check-in before day 1.
   perform pg_temp.expect_error(
