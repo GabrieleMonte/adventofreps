@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Leaderboard · Advent of Reps</title>
+  <meta name="description" content="Who is still standing in Advent of Reps.">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="leaderboard.html" aria-current="page">Leaderboard</a>
+        <a href="rules.html">Rules</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="muted" id="loading">Loading…</p>
+
+      <section id="head" class="stack" hidden>
+        <p class="label accent" id="head-label"></p>
+        <h2 class="display" id="head-title"></h2>
+        <p class="summary" id="head-count"></p>
+        <p class="notice" id="mine" hidden><a href="checkin.html">Open my check-in</a></p>
+      </section>
+
+      <section id="standing-section" class="stack-s" hidden>
+        <h2 id="standing-title">Still standing</h2>
+        <p class="small muted" id="standing-empty" hidden></p>
+        <ul class="board" id="standing"></ul>
+      </section>
+
+      <section id="out-section" class="stack-s" hidden>
+        <h2>Knocked out</h2>
+        <ul class="board out" id="out"></ul>
+      </section>
+
+      <section id="chart-section" class="stack-s" hidden>
+        <h2>Athletes standing, day by day</h2>
+        <p class="small muted" id="chart-readout">&nbsp;</p>
+        <div class="chart" id="chart"></div>
+      </section>
+
+      <section id="wall-section" class="stack-s" hidden>
+        <h2>Photo wall</h2>
+        <div id="wall"></div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="./">Sign up</a> &middot; <a href="rules.html">Rules</a></span>
+    </footer>
+  </div>
+
+  <dialog class="lightbox" id="lightbox">
+    <img id="lightbox-img" alt="">
+    <p id="lightbox-caption"></p>
+  </dialog>
+
+  <script type="module" src="assets/js/leaderboard.js"></script>
+</body>
+</html>

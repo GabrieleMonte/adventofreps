@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Check in · Advent of Reps</title>
+  <meta name="robots" content="noindex">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <canvas id="confetti" aria-hidden="true"></canvas>
+
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="leaderboard.html">Leaderboard</a>
+        <a href="rules.html">Rules</a>
+      </nav>
+    </header>
+
+    <main aria-live="polite">
+      <p class="muted" id="loading">Loading…</p>
+
+      <!-- No valid link -->
+      <section id="view-nolink" class="stack" hidden>
+        <h2 class="display">Use your link.</h2>
+        <p id="nolink-text">Open this page from the link in your email.</p>
+        <a class="btn block ghost" href="./">Go to sign-up</a>
+      </section>
+
+      <!-- Signed up, challenge not started -->
+      <section id="view-before" class="stack" hidden>
+        <p class="label accent">Starts Monday, December 7</p>
+        <h2 class="display" data-fill="hello-in"></h2>
+        <p>Your daily target:</p>
+        <ul class="targets" data-fill="targets"></ul>
+        <p>Come back here on Monday, do it, and tap <b>I did it</b> before midnight Central.</p>
+      </section>
+
+      <!-- Today is not logged yet -->
+      <section id="view-todo" class="stack" hidden>
+        <div class="daymark">
+          <p class="label accent" data-fill="day"></p>
+          <p class="label" data-fill="standing"></p>
+        </div>
+        <h2 class="display" data-fill="hello-today"></h2>
+        <ul class="targets" data-fill="targets"></ul>
+
+        <button class="btn block huge" id="did-it" type="button">I did it</button>
+
+        <div class="photo-pick">
+          <img class="thumb" id="photo-thumb" alt="Your photo for today" hidden>
+          <button class="btn block ghost" id="photo-add" type="button">
+            <span id="photo-add-icon"></span><span id="photo-add-text">Add a selfie or photo</span>
+          </button>
+        </div>
+        <p class="caption muted">Optional. Photos are visible to everyone on the leaderboard.</p>
+
+        <p class="notice" id="todo-error" role="alert" hidden></p>
+        <p class="small"><span class="accent" data-fill="time-left"></span> left today, Central Time.</p>
+      </section>
+
+      <!-- Today is logged -->
+      <section id="view-done" class="stack" hidden>
+        <div class="daymark">
+          <p class="label accent" data-fill="day-done"></p>
+          <p class="label" data-fill="standing"></p>
+        </div>
+        <h2 class="display pop" data-fill="done-title"></h2>
+
+        <div class="facts">
+          <div><span class="big" data-fill="streak"></span><span class="label" data-fill="streak-label"></span></div>
+          <div><span class="big" data-fill="days-left"></span><span class="label">days to go</span></div>
+          <div><span class="big" data-fill="remaining"></span><span class="label">still standing</span></div>
+        </div>
+
+        <img class="todays-photo" id="done-photo" alt="Your photo for today" hidden>
+        <div id="done-photo-add" hidden>
+          <button class="btn block ghost" id="photo-late" type="button">
+            <span id="photo-late-icon"></span><span>Add a selfie or photo</span>
+          </button>
+          <p class="caption muted" style="margin-top:8px">Optional. Photos are visible to everyone
+            on the leaderboard.</p>
+        </div>
+        <p class="notice" id="done-error" role="alert" hidden></p>
+
+        <p data-fill="next"></p>
+        <a class="btn block" href="leaderboard.html">See the leaderboard</a>
+      </section>
+
+      <!-- Knocked out -->
+      <section id="view-out" class="stack" hidden>
+        <p class="label" data-fill="out-label"></p>
+        <h2 class="display" data-fill="out-title"></h2>
+        <p data-fill="out-text"></p>
+        <a class="btn block" href="leaderboard.html">See who is standing</a>
+      </section>
+
+      <!-- Finished all 25 days -->
+      <section id="view-finisher" class="stack" hidden>
+        <p class="label accent">25 of 25</p>
+        <h2 class="display pop" data-fill="finisher-title"></h2>
+        <p>Every day, December 7 to 31. You did not miss one.</p>
+        <a class="btn block" href="leaderboard.html">See the finishers</a>
+      </section>
+
+      <!-- The 25 days -->
+      <section id="calendar-section" class="stack-s" hidden>
+        <p class="label">Your 25 days</p>
+        <div class="calendar" id="calendar" role="list"></div>
+      </section>
+
+      <!-- Change commitment -->
+      <section id="change-section" class="stack" hidden>
+        <p><button class="linklike" id="change-open" type="button">Change my commitment</button></p>
+        <p class="small muted" id="change-pending" hidden></p>
+
+        <div id="change-panel" class="stack" hidden>
+          <h2>Change my commitment</h2>
+          <p class="small muted" id="change-when"></p>
+          <div class="activities three" id="change-picker"></div>
+          <p class="summary" id="change-summary"></p>
+          <p class="notice" id="change-error" role="alert" hidden></p>
+          <button class="btn block" id="change-save" type="button">Save the change</button>
+          <p><button class="linklike small" id="change-cancel" type="button">Cancel</button></p>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="leaderboard.html">Leaderboard</a> &middot; <a href="rules.html">Rules</a></span>
+    </footer>
+  </div>
+
+  <input id="photo-input" type="file" accept="image/*" hidden>
+  <script type="module" src="assets/js/checkin.js"></script>
+</body>
+</html>
