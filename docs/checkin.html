@@ -57,7 +57,8 @@
         <h2 class="display" data-fill="hello-in"></h2>
         <p>Your daily target:</p>
         <ul class="targets" data-fill="targets"></ul>
-        <p>Come back here on Monday, do it, and tap <b>I did it</b> before midnight Central.</p>
+        <p>Come back here on Monday, do it, and tap <b>I did it</b> before midnight,
+          <span data-fill="zone-time">Central Time</span>.</p>
       </section>
 
       <!-- Today is not logged yet -->
@@ -67,7 +68,8 @@
           <p class="label" data-fill="standing"></p>
         </div>
         <h2 class="display" data-fill="hello-today"></h2>
-        <ul class="targets" data-fill="targets"></ul>
+        <ul class="targets" id="todo-targets" data-fill="targets"></ul>
+        <ul class="targets progress" id="todo-progress" aria-label="Today so far" hidden></ul>
 
         <button class="btn block huge" id="did-it" type="button">I did it</button>
 
@@ -80,7 +82,10 @@
         <p class="caption muted">Optional. Photos are visible to everyone on the leaderboard.</p>
 
         <p class="notice" id="todo-error" role="alert" hidden></p>
-        <p class="small"><span class="accent" data-fill="time-left"></span> left today, Central Time.</p>
+        <p class="caption muted" id="todo-hint" hidden>Log as you go. The day counts when every
+          target is reached.</p>
+        <p class="small"><span class="accent" data-fill="time-left"></span> left today,
+          <span data-fill="zone-time">Central Time</span>.</p>
       </section>
 
       <!-- Today is logged -->
@@ -95,6 +100,13 @@
           <div><span class="big" data-fill="streak"></span><span class="label" data-fill="streak-label"></span></div>
           <div><span class="big" data-fill="days-left"></span><span class="label">days to go</span></div>
           <div><span class="big" data-fill="remaining"></span><span class="label">still standing</span></div>
+        </div>
+
+        <div id="done-today" class="stack-s" hidden>
+          <p class="label">Today</p>
+          <ul class="targets progress compact" id="done-progress" aria-label="Today's totals"></ul>
+          <p><button class="linklike" id="more-open" type="button" aria-expanded="false"
+                     aria-controls="done-progress">Add more</button></p>
         </div>
 
         <img class="todays-photo" id="done-photo" alt="Your photo for today" hidden>
@@ -149,6 +161,25 @@
         </div>
       </section>
 
+      <!-- Time zone -->
+      <section id="tz-section" class="stack" hidden>
+        <p>Time zone: <span id="tz-current">Central</span>.
+          <button class="linklike" id="tz-open" type="button">Change</button></p>
+        <p class="small muted" id="tz-pending" hidden><span id="tz-pending-text"></span>
+          <button class="linklike" id="tz-keep" type="button"></button></p>
+        <p class="small muted" id="tz-saved" hidden></p>
+        <p class="notice" id="tz-keep-error" role="alert" hidden></p>
+
+        <div id="tz-panel" class="stack" hidden>
+          <h2>Change my time zone</h2>
+          <p class="small muted" id="tz-when"></p>
+          <div class="zones" id="tz-picker" role="radiogroup" aria-label="Time zone"></div>
+          <p class="notice" id="tz-error" role="alert" hidden></p>
+          <button class="btn block" id="tz-save" type="button">Save the zone</button>
+          <p><button class="linklike small" id="tz-cancel" type="button">Cancel</button></p>
+        </div>
+      </section>
+
       <!-- Log-in code and this device -->
       <section id="pin-section" class="stack" hidden>
         <p><button class="linklike" id="pin-open" type="button">Set my 6-digit code</button></p>
@@ -171,7 +202,7 @@
     </main>
 
     <footer class="foot">
-      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span>Advent of Reps &middot; December 7 to 31, 2026</span>
       <span><a href="leaderboard.html">Leaderboard</a> &middot; <a href="rules.html">Rules</a></span>
     </footer>
   </div>

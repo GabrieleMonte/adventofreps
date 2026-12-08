@@ -70,7 +70,7 @@ values
    'They say it takes twenty-one days to build a habit. They say a great many things, but here you are on day twenty-one, and it is clearly easier than it was on day three. Whatever the science says, something has changed, and you did that. Log today, creature of habit.',
    'https://media.giphy.com/media/l3q2NZAmvgZp1YuxW/giphy.gif', 'l3q2NZAmvgZp1YuxW', 'science nod', 'prewritten'),
   ('2026-12-28', 'Day 22: The week that does not exist', 'Nobody knows what day it is.',
-   'This is the strange week between the holidays, when nobody is sure what day it is and meals no longer have names. One thing remains fixed, though: midnight, Central Time. Let your target be the single appointment you keep today. Do it, tap the button, and drift happily through the rest.',
+   'This is the strange week between the holidays, when nobody is sure what day it is and meals no longer have names. One thing remains fixed, though: your own midnight. Let your target be the single appointment you keep today. Do it, tap the button, and drift happily through the rest.',
    'https://media.giphy.com/media/KDhBmKZ8769PhKYnlu/giphy-downsized.gif', 'KDhBmKZ8769PhKYnlu', 'confused what day is it', 'prewritten'),
   ('2026-12-29', 'Day 23: Three left. Do not get clever.', 'No heroics. Just show up.',
    'Three to go, counting today, and this is exactly where people relax. Relaxed people forget to tap the button, which would be a sad way to go after twenty-two days. So no heroics, just the usual: do the work, and log it straight away. Set an alarm if it helps. Set two.',

@@ -33,6 +33,37 @@ export function unitFor(activity, value) {
   return activity.key === 'miles' && Number(value) === 1 ? 'mile' : activity.unit;
 }
 
+// The five time zones an athlete can be on. Names, labels and tags match the database.
+export const ZONES = [
+  { tz: 'America/New_York', label: 'Eastern', tag: 'ET', city: 'New York' },
+  { tz: 'America/Chicago', label: 'Central', tag: 'CT', city: 'Chicago' },
+  { tz: 'America/Denver', label: 'Mountain', tag: 'MT', city: 'Denver' },
+  { tz: 'America/Los_Angeles', label: 'Pacific', tag: 'PT', city: 'Los Angeles' },
+  { tz: 'Europe/Rome', label: 'Italy', tag: 'IT', city: 'Rome' },
+];
+export const DEFAULT_TZ = 'America/Chicago';
+
+// The zone for an IANA name. Central when the name is missing or not one of the five.
+export function zoneOf(tz) {
+  return ZONES.find((zone) => zone.tz === tz) || ZONES.find((zone) => zone.tz === DEFAULT_TZ);
+}
+
+// How a deadline names its clock: "Central Time", "Italy time".
+export function zoneTime(tz) {
+  const zone = zoneOf(tz);
+  return zone.tz === 'Europe/Rome' ? 'Italy time' : `${zone.label} Time`;
+}
+
+// The browser's own zone if it is one of the five, otherwise Central.
+export function browserZone() {
+  try {
+    const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+    return ZONES.some((zone) => zone.tz === tz) ? tz : DEFAULT_TZ;
+  } catch (error) {
+    return DEFAULT_TZ;
+  }
+}
+
 // Small DOM builder. Text is always set as text, never as HTML.
 export function el(tag, attrs = {}, ...children) {
   const node = document.createElement(tag);
@@ -60,6 +91,22 @@ export function el(tag, attrs = {}, ...children) {
 
 export function formatValue(value) {
   return String(Number(value));
+}
+
+// A running total, to one decimal at most: 1.5, 60, 0.
+export function formatAmount(value) {
+  return String(Math.round(Number(value) * 10) / 10);
+}
+
+// "60 of 100 push-ups", "1.5 of 3 miles", for a { key, value, unit } from chosen().
+export function describeProgress(part, done) {
+  return `${formatAmount(done || 0)} of ${formatValue(part.value)} ${part.unit}`;
+}
+
+// Share of a target that is done, as a CSS width. Never more than the full bar.
+export function barWidth(done, target) {
+  const fraction = target > 0 ? Number(done || 0) / target : 0;
+  return `${Math.max(0, Math.min(1, fraction)) * 100}%`;
 }
 
 // [{ key, value, unit }] for the activities that are switched on.

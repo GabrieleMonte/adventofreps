@@ -5,6 +5,10 @@ database function) and returns an Email with a subject, an HTML body and a plain
 An email is described once as a list of blocks, and both bodies are rendered from that
 list, so they never drift apart.
 
+Every athlete has their own day: the day number, the time left and the deadline ("midnight,
+Italy time") come from the participant record (see common.local_clock), not from the
+roster's top-level day, which is the Central one.
+
 The HTML is written for the Gmail connector, which an AI agent calls with the HTML typed
 out as one argument. So it is one compact ASCII line with no double quotes (attributes use
 single quotes), no comments, no <style> block and no <head>. The connector strips the
@@ -23,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from jobs.common import Email
+from jobs.common import Email, local_clock
 
 # =============================================================================
 # Design constants (colours as on the site, sizes in px)
@@ -50,6 +54,9 @@ IMAGE_WIDTH = MAX_WIDTH - 2 * CARD_PADDING - 2     # card width minus padding an
 GIF_CONTENT_ID = 'att0'         # the Gmail connector names the first attachment att0
 
 ONE_HOUR_FLOOR_MINUTES = 50     # from 50 minutes up, the last call says "One hour left"
+
+ACTIVITIES = ('miles', 'pushups', 'situps')
+MILES_DECIMALS = 1              # progress in miles moves in steps of 0.1
 
 BRAND = 'Advent of Reps'
 SEPARATOR = ' · '          # middle dot between short items on one line
@@ -108,11 +115,12 @@ def _text_or_none(value: Any) -> str | None:
 # =============================================================================
 
 def format_target(miles: Any, pushups: Any, situps: Any) -> str:
-    """Daily target in words, for example '3 miles, 100 push-ups and 200 sit-ups'.
+    """Amounts in words, for example '3 miles, 100 push-ups and 200 sit-ups'.
 
-    None means the activity was not chosen. Miles lose a trailing '.0' ('2.5 miles',
-    '3 miles'). Raises ValueError when nothing is chosen or a value is not a positive
-    finite number.
+    Used for the daily target and for what is left of it. None means the activity was not
+    chosen. Miles lose a trailing '.0' ('2.5 miles', '3 miles'); an amount of exactly one
+    is singular ('1 mile', '1 push-up'). Raises ValueError when nothing is chosen or a
+    value is not a positive finite number.
     """
     parts = []
 
@@ -122,10 +130,14 @@ def format_target(miles: Any, pushups: Any, situps: Any) -> str:
         parts.append(f'{miles_value:g} {unit}')
 
     if pushups is not None:
-        parts.append(f"{_positive_count(pushups, 'pushups')} push-ups")
+        pushups_value = _positive_count(pushups, 'pushups')
+        unit = 'push-up' if pushups_value == 1 else 'push-ups'
+        parts.append(f'{pushups_value} {unit}')
 
     if situps is not None:
-        parts.append(f"{_positive_count(situps, 'situps')} sit-ups")
+        situps_value = _positive_count(situps, 'situps')
+        unit = 'sit-up' if situps_value == 1 else 'sit-ups'
+        parts.append(f'{situps_value} {unit}')
 
     if not parts:
         raise ValueError('no activity chosen')
@@ -136,14 +148,18 @@ def format_target(miles: Any, pushups: Any, situps: Any) -> str:
     return ', '.join(parts[:-1]) + ' and ' + parts[-1]
 
 
-def _positive_number(value: Any, name: str) -> float:
+def _number(value: Any, name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f'{name} must be a number, got {value!r}')
 
     try:
-        number = float(value)
+        return float(value)
     except (TypeError, ValueError):
         raise ValueError(f'{name} must be a number, got {value!r}') from None
+
+
+def _positive_number(value: Any, name: str) -> float:
+    number = _number(value, name)
 
     if not math.isfinite(number) or number <= 0:
         raise ValueError(f'{name} must be positive and finite, got {value!r}')
@@ -160,8 +176,58 @@ def _positive_count(value: Any, name: str) -> int:
     return int(number)
 
 
+def _non_negative_number(value: Any, name: str) -> float:
+    """A finite number that is zero or more; None counts as zero (nothing logged)."""
+    if value is None:
+        return 0.0
+
+    number = _number(value, name)
+
+    if not math.isfinite(number) or number < 0:
+        raise ValueError(f'{name} must be zero or more and finite, got {value!r}')
+
+    return number
+
+
 def target_of(person: dict) -> str:
     return format_target(person.get('miles'), person.get('pushups'), person.get('situps'))
+
+
+def remaining_work(person: dict) -> str:
+    """What is still missing from today's target, for example '1 mile and 40 push-ups'.
+
+    The target is the record's miles, pushups and situps (None: not chosen); `progress`
+    holds what the athlete has logged so far today for each activity. Returns '' when
+    every chosen activity has reached its target. Raises ValueError when `progress` is not
+    an object or holds a value that is not a number.
+    """
+    progress = person.get('progress')
+
+    if not isinstance(progress, dict):
+        raise ValueError("participant field 'progress' must be an object")
+
+    missing = {}
+
+    for name in ACTIVITIES:
+        target = person.get(name)
+
+        if target is None:
+            missing[name] = None
+            continue
+
+        done = _non_negative_number(progress.get(name), f'progress.{name}')
+        left = round(_positive_number(target, name) - done, MILES_DECIMALS)
+        missing[name] = left if left > 0 else None
+
+    if all(amount is None for amount in missing.values()):
+        return ''
+
+    return format_target(missing['miles'], missing['pushups'], missing['situps'])
+
+
+def deadline_phrase(label: str) -> str:
+    """The athlete's deadline in words: 'midnight, Italy time'."""
+    return f'midnight, {label} time'
 
 
 def checkin_url(site_url: str, token: str) -> str:
@@ -396,14 +462,20 @@ def _build(subject: str, blocks: list[Block], site_url: str,
 # =============================================================================
 
 def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
-    """Sent once after sign-up: the personal check-in link, the target, the rules in short."""
+    """Sent once after sign-up: the personal check-in link, the target, the rules in short.
+
+    Whether the challenge is under way, and on which day, is read on the athlete's own
+    clock; the rules name the athlete's zone.
+    """
+    clock = local_clock(person)
     total_days = roster['total_days']
     dates = _date_range(roster['start_date'], roster['end_date'])
+    deadline = deadline_phrase(clock.label)
 
-    if roster['phase'] == 'during':
+    if clock.phase == 'during':
         start_line = (
-            f"Thank you for joining. Day {roster['day_number']} is already under way, so "
-            'today counts: do your target and log it before midnight Central. From here on it '
+            f'Thank you for joining. Day {clock.day_number} is already under way, so '
+            f'today counts: do your target and log it before {deadline}. From here on it '
             'is one small promise a day until December 31, and I am glad you are in.'
         )
     else:
@@ -425,12 +497,14 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
         )),
         Block('caption', 'The rules in short'),
         Block('list', items=(
-            f'{_days(total_days)}, {dates}, Central Time.',
+            f'{_days(total_days)}, {dates}.',
             'Do your target every day.',
-            'Log it before midnight Central.',
+            'Log progress during the day, or tap once when it is all done.',
+            f'Your day ends at {deadline}.',
             'Miss one day and you are out for good.',
             'Honor system. A photo is optional and public.',
-            'Change your target on the check-in page. It applies from the next day.',
+            'Change your target or your time zone on the check-in page. Changes apply '
+            'from the next day.',
             'Emails: one at 7:00 AM, and a last call at 11:00 PM if you have not logged.',
         )),
     ]
@@ -439,13 +513,15 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
 
 def render_morning(person: dict, roster: dict, content: DailyContent, site_url: str,
                    gif_attached: bool = False) -> Email:
-    """The 7:00 AM email around the day's shared content.
+    """The 7:00 AM email around the shared content of the athlete's own day.
 
-    The GIF block is only rendered when `gif_attached` is true, that is when the caller
-    attaches the GIF inline to the email as its first attachment.
+    `content` is the content of the athlete's local day. The GIF block is only rendered
+    when `gif_attached` is true, that is when the caller attaches the GIF inline to the
+    email as its first attachment.
     """
+    clock = local_clock(person)
     kicker = (
-        f"Day {roster['day_number']} of {roster['total_days']}"
+        f"Day {clock.day_number} of {roster['total_days']}"
         f"{SEPARATOR}{roster['remaining']} still standing"
     )
     blocks = [Block('kicker', kicker)]
@@ -465,15 +541,24 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
 
 def render_last_call(person: dict, roster: dict, site_url: str) -> Email:
-    """The 11:00 PM email for athletes who have not logged: log now or you are out."""
-    time_left = time_left_phrase(roster['seconds_left'])
-    kicker = f"Day {roster['day_number']} of {roster['total_days']}{SEPARATOR}last call"
+    """The 11:00 PM email for athletes who have not logged: log now or you are out.
+
+    The time left and the deadline are the athlete's own; the text says what is still
+    missing from today's progress.
+    """
+    clock = local_clock(person)
+    time_left = time_left_phrase(clock.seconds_left)
+    kicker = f"Day {clock.day_number} of {roster['total_days']}{SEPARATOR}last call"
+
+    still_to_do = remaining_work(person)
+    missing_line = f' Still to do: {still_to_do}.' if still_to_do else ''
 
     blocks = [
         Block('kicker', kicker),
         Block('headline', f'{time_left} left.'),
         Block('line', (
-            'Today is not logged yet, and the day closes at midnight Central. If the work is '
+            'Today is not logged yet, and your day closes at '
+            f'{deadline_phrase(clock.label)}.{missing_line} If the work is '
             'already done, tap the button and you are safe. If it is not, there is still time '
             'for a quick one. It would be a shame to lose you over a forgotten tap.'
         )),

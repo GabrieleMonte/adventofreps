@@ -27,6 +27,9 @@ const MESSAGES = {
   eliminated: 'You are out of the challenge.',
   not_started: 'The challenge starts on Monday, December 7.',
   challenge_over: 'The challenge is over.',
+  bad_activity: 'That activity is not in your target today.',
+  bad_amount: 'That amount does not work. Use a whole number, or miles to one decimal.',
+  bad_tz: 'Pick one of the five time zones.',
   bad_photo: 'That photo could not be attached.',
   photo_failed: 'The photo did not upload.',
   not_configured: 'The site is not connected to its database yet.',
@@ -76,9 +79,10 @@ async function rpc(name, params = {}) {
 }
 
 export const api = {
-  signUp: ({ email, name, miles, pushups, situps, pin }) => rpc('sign_up', {
+  // `tz` is one of the five IANA names in ui.js.
+  signUp: ({ email, name, miles, pushups, situps, pin, tz }) => rpc('sign_up', {
     p_email: email, p_name: name, p_miles: miles, p_pushups: pushups, p_situps: situps,
-    p_pin: pin,
+    p_pin: pin, p_tz: tz,
   }),
   setPin: (token, pin) => rpc('set_pin', { p_token: token, p_pin: pin }),
   // Email + 6-digit code. Resolves with { token, ...state }; throws bad_login or locked.
@@ -96,6 +100,13 @@ export const api = {
   changeCommitment: (token, { miles, pushups, situps }) => rpc('change_commitment', {
     p_token: token, p_miles: miles, p_pushups: pushups, p_situps: situps,
   }),
+  // Adds `amount` (negative to correct a mistake) to today's total of 'miles', 'pushups' or
+  // 'situps'. Resolves with the state plus `completed_now`.
+  logProgress: (token, activity, amount) => rpc('log_progress', {
+    p_token: token, p_activity: activity, p_amount: amount,
+  }),
+  // Switches zone from the athlete's next day. Their current zone cancels a pending switch.
+  setTimezone: (token, tz) => rpc('set_timezone', { p_token: token, p_tz: tz }),
   leaderboard: () => rpc('leaderboard'),
 };
 

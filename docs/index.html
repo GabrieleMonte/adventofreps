@@ -69,6 +69,12 @@
             <p class="hint" id="hint-pin">To log in with your email if you lose your link. Keep it private.</p>
           </div>
 
+          <div class="field" id="field-tz">
+            <label class="label" for="tz">Time zone</label>
+            <select id="tz" name="tz"></select>
+            <p class="hint" id="hint-tz">Your day ends at midnight in this zone. You can change it later.</p>
+          </div>
+
           <div class="stack-s">
             <p class="label">Pick your daily target</p>
             <p class="small muted">Choose one, two or all three. Slide to raise the bar.</p>
@@ -79,7 +85,7 @@
           <p class="summary" id="summary" aria-live="polite"></p>
 
           <ul class="lines small" aria-label="The rules in short">
-            <li><span>Every day</span><span>Do it, then tap &ldquo;I did it&rdquo; before midnight Central.</span></li>
+            <li><span>Every day</span><span>Do it, then tap &ldquo;I did it&rdquo; before midnight in your time zone.</span></li>
             <li><span>One miss</span><span>You are out for good.</span></li>
             <li><span>Honor system</span><span>No proof needed. A photo is optional.</span></li>
           </ul>
@@ -110,7 +116,7 @@
           <li><span>Keep it</span><span>This link is your key. Bookmark it. Do not share it.</span></li>
           <li><span>Or log in</span><span>On any device, with your email and your 6-digit code.</span></li>
           <li><span>Email</span><span>A welcome email with the link arrives within minutes. Check spam.</span></li>
-          <li><span>Your start</span><span>Monday, December 7, or the day you join if later. Log before midnight Central.</span></li>
+          <li><span>Your start</span><span>Monday, December 7, or the day you join if later. Log before midnight, <span id="welcome-zone">Central Time</span>.</span></li>
         </ul>
       </section>
 
@@ -123,7 +129,7 @@
     </main>
 
     <footer class="foot">
-      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span>Advent of Reps &middot; December 7 to 31, 2026</span>
       <span><a href="leaderboard.html">Leaderboard</a> &middot; <a href="rules.html">Rules</a></span>
     </footer>
   </div>

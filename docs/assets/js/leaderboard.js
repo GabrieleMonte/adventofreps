@@ -1,7 +1,9 @@
 // Leaderboard: who is standing, who is out, the survival curve and the photo wall.
 
 import { api, photoUrl, readToken } from './api.js';
-import { describeShort, el, formatDate, plural } from './ui.js';
+import {
+  barWidth, chosen, describeProgress, describeShort, el, formatDate, plural, zoneOf, zoneTime,
+} from './ui.js';
 
 const REFRESH_MS = 60000;
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -35,7 +37,9 @@ function renderHead() {
     $('head-title').textContent = 'The start list';
     $('head-count').textContent = `${plural(b.total, 'athlete', 'athletes')} signed up.`;
   } else if (b.phase === 'during') {
+    // The header runs on one clock for everyone; each row below is on the athlete's own.
     $('head-label').textContent = formatDate(b.today);
+    $('head-zone').textContent = zoneTime(b.tz);
     $('head-title').textContent = `Day ${b.day_number} of ${b.total_days}`;
     $('head-count').textContent = `${b.remaining} of ${b.total} still standing.`;
   } else {
@@ -44,6 +48,7 @@ function renderHead() {
     $('head-count').textContent = `${b.remaining} of ${b.total} did all ${b.total_days} days.`;
   }
 
+  $('head-zone').hidden = b.phase !== 'during';
   $('mine').hidden = !readToken();
   $('head').hidden = false;
 }
@@ -60,6 +65,36 @@ function avatar(person) {
     }, image);
   }
   return el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...person.name][0] || '?');
+}
+
+// "IT" for an athlete who is not on the header's clock, with their own day number when it
+// differs from the header's ("IT · day 3"). Plain small text. Null for everyone else.
+function zoneMark(person) {
+  const b = board;
+  const zone = zoneOf(person.tz);
+  if (zone.tz === zoneOf(b.tz).tz) {
+    return null;
+  }
+
+  const ownDay = Number.isInteger(person.day_number) && person.day_number >= 1
+    && person.day_number <= b.total_days && person.day_number !== b.day_number
+    ? ` · day ${person.day_number}` : '';
+  return el('span', { class: 'zone', title: zoneTime(zone.tz) }, `${zone.tag}${ownDay}`);
+}
+
+// Today's progress under the targets: "60 of 100 push-ups" over a hairline bar, one per
+// activity. Null when the database sends no progress.
+function dayProgress(person) {
+  if (!person.progress || typeof person.progress !== 'object') {
+    return null;
+  }
+  return el('div', { class: 'day-progress' }, chosen(person).map((part) => {
+    const done = person.progress[part.key];
+    return el('div', {},
+      el('span', { class: 'num' }, describeProgress(part, done)),
+      el('div', { class: 'bar', 'aria-hidden': 'true' },
+        el('span', { style: `width: ${barWidth(done, part.value)}` })));
+  }));
 }
 
 function renderStanding() {
@@ -82,9 +117,10 @@ function renderStanding() {
     return el('li', {},
       avatar(person),
       el('div', { class: 'who' },
-        el('div', { class: 'name' }, person.name),
+        el('div', { class: 'name' }, person.name, during && zoneMark(person)),
         el('div', { class: 'what' }, describeShort(person))),
-      state);
+      state,
+      during && dayProgress(person));
   }));
 
   const empty = b.standing.length === 0;

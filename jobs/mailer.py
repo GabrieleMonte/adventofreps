@@ -3,7 +3,7 @@
 A scheduled task runs this script; its agent sends each prepared email with the Gmail
 connector and then calls the script again to record it.
 
-    python3 -m jobs.mailer prepare <welcome|morning|last_call> --out DIR [--fixture PATH]
+    python3 -m jobs.mailer prepare <due|welcome|morning|last_call> --out DIR [--fixture PATH]
     python3 -m jobs.mailer sent DIR/NNN.json --message-id ID [--dry-run]
 
 `prepare` asks the database for the roster, decides who gets which email, and writes one
@@ -11,6 +11,12 @@ file per email: DIR/001.json, DIR/002.json, ... with the keys participant_id, ki
 subject, text, html and attachments. It prints one JSON object to stdout (job, today,
 phase, day_number, count, files, note) and logs to stderr. It exits 0 when there is nothing
 to send; a non-zero exit means a real error (wrong key, network, bad roster).
+
+Every athlete has their own day, in the zone they picked, so every decision is taken on
+the athlete's own clock as the roster reports it (local day, local hour, seconds left).
+`prepare due` is the job to run every hour: it prepares whatever each athlete is due at
+that moment (welcome, the 7:00 AM email, the 11:00 PM last call). The other three jobs
+prepare one kind for everyone it applies to, whatever the hour.
 
 `sent` records one prepared email as sent, so that it is never prepared again.
 
@@ -35,22 +41,31 @@ from jobs.common import log
 # Settings
 # =============================================================================
 
-JOBS = ('welcome', 'morning', 'last_call')
+JOBS = ('due', 'welcome', 'morning', 'last_call')
+
+# The `due` job sends the morning emails when the athlete's local hour is in this range
+# (both ends included). The window is wide for two reasons: a run that failed at 7:00 is
+# made up by the next one, and the first day after a move east starts late (it begins at
+# 9:00 AM Italy time for someone coming from the Pacific coast).
+MORNING_FIRST_HOUR = 7
+MORNING_LAST_HOUR = 11
 
 LAST_CALL_WINDOW_SECONDS = 5400     # the last call only goes out in the last 90 minutes
 
-GIF_FILE_NAME = 'gif.gif'
+MORNING_KINDS = ('morning', 'eliminated', 'finisher')
+
+GIF_FILE_PATTERN = 'gif_{day}.gif'  # one file per local day, for example gif_2026-12-15.gif
+OLD_GIF_FILE_NAME = 'gif.gif'       # written by earlier versions; removed with the rest
 GIF_ATTACHMENT_NAME = 'today.gif'
 GIF_MAX_BYTES = 4 * 1024 * 1024     # a larger GIF is left out of the email
 GIF_TIMEOUT_SECONDS = 30.0          # for the connection, and for the download as a whole
 GIF_SIGNATURES = (b'GIF87a', b'GIF89a')
 
-# Used when a challenge day has no row in daily_content.
+# Used when a challenge day has no row in daily_content (see generic_content).
 GENERIC_HEADLINE = 'Today counts too.'
 GENERIC_LINES = (
     'Same target as every day.',
     'Do it early, then log it.',
-    'The deadline is midnight Central.',
 )
 
 
@@ -66,88 +81,141 @@ def _standing(person: dict) -> bool:
     return person.get('eliminated_on') is None
 
 
+def split_readable(people: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Separate the records whose own clock can be read from those where it cannot.
+
+    Without a zone, a local day and a local hour nobody can say what an athlete is due, so
+    such a record is set aside (and reported by `prepare`) instead of being guessed at.
+    """
+    readable = []
+    unreadable = []
+
+    for person in people:
+        try:
+            common.local_clock(person)
+        except ValueError as exc:
+            log.error(
+                'cannot read the clock of participant %s (%s): %s',
+                person.get('id', '?'), common.mask_email(person.get('email')), exc,
+            )
+            unreadable.append(person)
+        else:
+            readable.append(person)
+
+    return readable, unreadable
+
+
 def select_welcome(roster: dict) -> list[dict]:
     """Athletes still in who have never received the welcome email.
 
-    Nothing once the challenge is over. Athletes who are already out are left alone:
+    Nobody whose own challenge is over. Athletes who are already out are left alone:
     "You are in" would be wrong for them.
     """
-    if roster['phase'] == 'after':
-        return []
-
     return [
         person for person in roster['participants']
-        if _standing(person) and 'welcome' not in (person.get('emails_sent') or [])
+        if _standing(person)
+        and common.local_clock(person).phase != 'after'
+        and 'welcome' not in (person.get('emails_sent') or [])
     ]
 
 
-def plan_morning(roster: dict) -> dict[str, list[dict]]:
+def in_morning_window(clock: common.LocalClock) -> bool:
+    """True when the athlete's local hour is 7, 8, 9, 10 or 11."""
+    return MORNING_FIRST_HOUR <= clock.hour <= MORNING_LAST_HOUR
+
+
+def morning_kind(person: dict, total_days: int) -> str | None:
+    """The morning-time email this athlete gets on their current day, if any.
+
+    During their challenge: 'morning' if they are standing, 'eliminated' if they fell on
+    their yesterday. On their day after the last day: 'finisher' if they never missed,
+    'eliminated' if they fell on the last day. Otherwise None. 'Yesterday' is the
+    athlete's own day number minus 1.
+    """
+    clock = common.local_clock(person)
+    fell_yesterday = (
+        not _standing(person) and person.get('eliminated_day') == clock.day_number - 1
+    )
+
+    if clock.phase == 'during':
+        if _standing(person):
+            return 'morning'
+
+        return 'eliminated' if fell_yesterday else None
+
+    if clock.phase == 'after' and clock.day_number == total_days + 1:
+        if _standing(person):
+            return 'finisher'
+
+        return 'eliminated' if fell_yesterday else None
+
+    return None
+
+
+def plan_morning(roster: dict, window_only: bool = False) -> dict[str, list[dict]]:
     """Morning plan: {'morning': [...], 'eliminated': [...], 'finisher': [...]}.
 
-    During the challenge: the morning email to everyone standing and 'eliminated' to
-    whoever fell yesterday. On the day after the last day: 'eliminated' to those who fell
-    on the last day and 'finisher' to everyone who never missed. Otherwise nothing.
-    'Yesterday' is day_number - 1.
+    Each athlete is placed by `morning_kind` on their own clock. With `window_only`, only
+    athletes whose local hour is in the morning window (7 to 11) are considered.
     """
-    people = roster['participants']
-    day_number = roster['day_number']
+    morning = {kind: [] for kind in MORNING_KINDS}
 
-    standing = [person for person in people if _standing(person)]
-    fell_yesterday = [
-        person for person in people
-        if not _standing(person) and person.get('eliminated_day') == day_number - 1
-    ]
+    for person in roster['participants']:
+        if window_only and not in_morning_window(common.local_clock(person)):
+            continue
 
-    if roster['phase'] == 'during':
-        return {'morning': standing, 'eliminated': fell_yesterday, 'finisher': []}
+        kind = morning_kind(person, roster['total_days'])
 
-    if roster['phase'] == 'after' and day_number == roster['total_days'] + 1:
-        return {'morning': [], 'eliminated': fell_yesterday, 'finisher': standing}
+        if kind:
+            morning[kind].append(person)
 
-    return {'morning': [], 'eliminated': [], 'finisher': []}
+    return morning
 
 
-def in_last_call_window(roster: dict) -> bool:
-    """True during the challenge when 0 < seconds_left <= 5400 (database clock)."""
-    return (
-        roster['phase'] == 'during'
-        and 0 < roster['seconds_left'] <= LAST_CALL_WINDOW_SECONDS
-    )
+def in_last_call_window(clock: common.LocalClock) -> bool:
+    """True during the athlete's challenge when 0 < seconds_left <= 5400 (database clock)."""
+    return clock.phase == 'during' and 0 < clock.seconds_left <= LAST_CALL_WINDOW_SECONDS
 
 
 def select_last_call(roster: dict) -> list[dict]:
-    """Athletes standing who have not logged today; nobody outside the window."""
-    if not in_last_call_window(roster):
-        return []
-
+    """Athletes standing, in the last 90 minutes of their own day, who have not logged."""
     return [
         person for person in roster['participants']
-        if _standing(person) and person.get('checked_in_today') is False
+        if in_last_call_window(common.local_clock(person))
+        and _standing(person)
+        and person.get('checked_in_today') is False
     ]
 
 
 def plan(job: str, roster: dict) -> list[tuple[str, dict]]:
-    """Every (kind, participant) pair the job covers today, in sending order.
+    """Every (kind, participant) pair the job covers now, in sending order.
 
-    The morning job starts with the pending welcomes, so that a new athlete reads the
-    welcome before the first morning email.
+    'due' is everything each athlete is due at this moment on their own clock: a welcome
+    that was never sent, the morning-time emails inside the morning window, and the last
+    call inside its window. 'morning' is the same morning-time emails for everyone,
+    whatever the hour. Both start with the pending welcomes, so that a new athlete reads
+    the welcome before the first morning email.
     """
-    if job == 'welcome':
-        return [('welcome', person) for person in select_welcome(roster)]
+    if job not in JOBS:
+        raise ValueError(f'unknown job {job!r}')
 
     if job == 'last_call':
         return [('last_call', person) for person in select_last_call(roster)]
 
-    if job == 'morning':
-        morning = plan_morning(roster)
-        pairs = [('welcome', person) for person in select_welcome(roster)]
+    pairs = [('welcome', person) for person in select_welcome(roster)]
 
-        for kind in ('morning', 'eliminated', 'finisher'):
-            pairs.extend((kind, person) for person in morning[kind])
-
+    if job == 'welcome':
         return pairs
 
-    raise ValueError(f'unknown job {job!r}')
+    morning = plan_morning(roster, window_only=(job == 'due'))
+
+    for kind in MORNING_KINDS:
+        pairs.extend((kind, person) for person in morning[kind])
+
+    if job == 'due':
+        pairs.extend(('last_call', person) for person in select_last_call(roster))
+
+    return pairs
 
 
 def pending(pairs: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
@@ -162,24 +230,55 @@ def pending(pairs: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
 # Daily content and its GIF
 # =============================================================================
 
-def daily_content(roster: dict) -> tuple[emails.DailyContent, str]:
-    """Today's content from the roster, or the generic text. Returns (content, note)."""
-    row = roster.get('content')
+def daily_content(roster: dict, day: str) -> tuple[emails.DailyContent | None, str]:
+    """The content of one local day from the roster's `contents`. Returns (content, note).
+
+    The content is None, and the note says why, when the day has no row or the row is
+    unusable; the morning email then falls back to `generic_content`.
+    """
+    row = roster['contents'].get(day)
 
     if row is None:
-        problem = f"no content row for {roster['today']}"
-    else:
-        try:
-            return emails.DailyContent.from_row(row), ''
-        except ValueError as exc:
-            problem = f"unusable content row for {roster['today']} ({exc})"
+        return None, f'no content row for {day}: generic text used'
 
-    generic = emails.DailyContent(
-        subject=f"Day {roster['day_number']}: your target is waiting",
+    try:
+        return emails.DailyContent.from_row(row), ''
+    except ValueError as exc:
+        return None, f'unusable content row for {day} ({exc}): generic text used'
+
+
+def generic_content(clock: common.LocalClock) -> emails.DailyContent:
+    """Short morning text for a day without content, with the athlete's own deadline."""
+    return emails.DailyContent(
+        subject=f'Day {clock.day_number}: your target is waiting',
         headline=GENERIC_HEADLINE,
-        lines=GENERIC_LINES,
+        lines=GENERIC_LINES + (f'The deadline is {emails.deadline_phrase(clock.label)}.',),
     )
-    return generic, f'{problem}: generic text used'
+
+
+def prepare_day(roster: dict, day: str, out_dir: Path) -> tuple[
+        emails.DailyContent | None, list[dict], list[str]]:
+    """Content and GIF attachment of one local day. Returns (content, attachments, notes).
+
+    The GIF is downloaded once to DIR/gif_<day>.gif. `attachments` is empty when the day
+    has no GIF or the download fails; the notes say which.
+    """
+    content, content_note = daily_content(roster, day)
+
+    if content is None:
+        return None, [], [content_note]
+
+    if not content.gif_url:
+        return content, [], [f'no GIF for {day}']
+
+    gif_path = out_dir / GIF_FILE_PATTERN.format(day=day)
+
+    try:
+        size = download_gif(content.gif_url, gif_path)
+    except GifError as exc:
+        return content, [], [f'no GIF for {day}: {exc}']
+
+    return content, [gif_attachment(gif_path)], [f'GIF for {day} attached ({size / 1e6:.1f} MB)']
 
 
 def download_gif(url: str, path: Path) -> int:
@@ -245,29 +344,36 @@ def gif_attachment(path: Path) -> dict:
 # =============================================================================
 
 def clear_out_dir(out_dir: Path) -> None:
-    """Create the folder and remove the files of an earlier run (NNN.json and the GIF)."""
+    """Create the folder and remove the files of an earlier run (NNN.json and the GIFs)."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for old in out_dir.glob('[0-9][0-9][0-9].json'):
         old.unlink()
 
-    (out_dir / GIF_FILE_NAME).unlink(missing_ok=True)
+    for old in out_dir.glob(GIF_FILE_PATTERN.format(day='*')):
+        old.unlink()
+
+    (out_dir / OLD_GIF_FILE_NAME).unlink(missing_ok=True)
 
 
 def _nothing_to_send_note(job: str, roster: dict) -> str:
-    phase = roster['phase']
+    """Why a job with nothing planned has nothing to send."""
+    clocks = [common.local_clock(person) for person in roster['participants']]
 
-    if job == 'last_call' and not in_last_call_window(roster):
-        return (
-            f"outside the last-call window (phase {phase}, "
-            f"{roster['seconds_left']} s left in the day)"
-        )
+    if job == 'due':
+        return 'nothing is due right now'
+
+    if job == 'last_call' and not any(in_last_call_window(clock) for clock in clocks):
+        return 'nobody is in the last 90 minutes of their day'
 
     if job == 'last_call':
-        return 'everyone still standing has logged today'
+        return 'everyone still standing in their last 90 minutes has logged today'
 
     if job == 'morning':
-        return f"no morning email today (phase {phase}, day {roster['day_number']})"
+        return (
+            f"no morning email today (Central: phase {roster['phase']}, "
+            f"day {roster['day_number']})"
+        )
 
     return 'nobody new to welcome'
 
@@ -275,42 +381,40 @@ def _nothing_to_send_note(job: str, roster: dict) -> str:
 def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
     """Write one file per email to send and return the summary printed to stdout.
 
-    A participant whose email cannot be rendered (a broken record) is left out and named
-    in the note; the others are still prepared.
+    A participant whose clock cannot be read, or whose email cannot be rendered (a broken
+    record), is left out and named in the note; the others are still prepared. The
+    summary's today, phase and day_number are the roster's (Central) ones.
     """
-    planned = plan(job, roster)
+    readable, unreadable = split_readable(roster['participants'])
+    readable_roster = dict(roster, participants=readable)
+
+    planned = plan(job, readable_roster)
     todo = pending(planned)
     notes = []
 
     clear_out_dir(out_dir)
 
-    # ---- Morning content and GIF (only when a morning email is going out) ----
-    content = None
-    attachments = []
+    # ---- Morning content and GIF, once per local day that gets a morning email ----
+    morning_days = sorted({
+        common.local_clock(person).today for kind, person in todo if kind == 'morning'
+    })
+    contents = {}
+    attachments = {}
 
-    if any(kind == 'morning' for kind, _ in todo):
-        content, content_note = daily_content(roster)
+    for day in morning_days:
+        contents[day], attachments[day], day_notes = prepare_day(roster, day, out_dir)
+        notes.extend(day_notes)
 
-        if content_note:
-            notes.append(content_note)
-
-        if content.gif_url:
-            gif_path = out_dir / GIF_FILE_NAME
-
-            try:
-                size = download_gif(content.gif_url, gif_path)
-                attachments = [gif_attachment(gif_path)]
-                notes.append(f'GIF attached ({size / 1e6:.1f} MB)')
-            except GifError as exc:
-                notes.append(f'no GIF: {exc}')
-        else:
-            notes.append('no GIF today')
+    def render_morning(person: dict) -> emails.Email:
+        clock = common.local_clock(person)
+        content = contents[clock.today] or generic_content(clock)
+        return emails.render_morning(
+            person, roster, content, site_url, gif_attached=bool(attachments[clock.today])
+        )
 
     renderers = {
         'welcome': lambda person: emails.render_welcome(person, roster, site_url),
-        'morning': lambda person: emails.render_morning(
-            person, roster, content, site_url, gif_attached=bool(attachments)
-        ),
+        'morning': render_morning,
         'last_call': lambda person: emails.render_last_call(person, roster, site_url),
         'eliminated': lambda person: emails.render_eliminated(person, roster, site_url),
         'finisher': lambda person: emails.render_finisher(person, roster, site_url),
@@ -335,6 +439,11 @@ def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
             )
             continue
 
+        if kind == 'morning':
+            email_attachments = attachments[common.local_clock(person).today]
+        else:
+            email_attachments = []
+
         record = {
             'participant_id': person['id'],
             'kind': kind,
@@ -342,7 +451,7 @@ def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
             'subject': email.subject,
             'text': email.text,
             'html': email.html,
-            'attachments': attachments if kind == 'morning' else [],
+            'attachments': email_attachments,
         }
         path = out_dir.resolve() / f'{len(files) + 1:03d}.json'
         path.write_text(json.dumps(record, ensure_ascii=False, indent=1), encoding='utf-8')
@@ -356,13 +465,17 @@ def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
     if counts:
         notes.insert(0, ', '.join(f'{count} {kind}' for kind, count in counts.items()))
     elif not planned:
-        notes.insert(0, _nothing_to_send_note(job, roster))
+        notes.insert(0, _nothing_to_send_note(job, readable_roster))
 
     if skipped:
         notes.append(f'{skipped} skipped (already sent)')
 
     if broken:
         notes.append(f"{len(broken)} could not be rendered (participant {', '.join(broken)})")
+
+    if unreadable:
+        ids = ', '.join(str(person.get('id', '?')) for person in unreadable)
+        notes.append(f'{len(unreadable)} left out, clock unreadable (participant {ids})')
 
     return {
         'job': job,

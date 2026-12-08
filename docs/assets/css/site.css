@@ -404,7 +404,9 @@ h2.display {
   margin-bottom: 6px;
 }
 .field input[type="text"],
-.field input[type="email"] {
+.field input[type="email"],
+.field input[type="number"],
+.field select {
   width: 100%;
   min-height: 56px;
   padding: 10px 0;
@@ -920,6 +922,225 @@ dialog.lightbox img {
 dialog.lightbox p {
   padding: 10px 14px;
   font-size: var(--fs-small);
+}
+
+/* ---------------------------------------------------------------------------------------
+   Progress during the day and time zones (check-in, sign-up and leaderboard)
+   --------------------------------------------------------------------------------------- */
+
+/* A hairline track with the done share drawn over it in the accent colour. */
+.bar {
+  height: 3px;
+  background: linear-gradient(var(--line-strong), var(--line-strong)) center / 100% 1px no-repeat;
+}
+.bar span {
+  display: block;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--accent);
+  transition: width 240ms ease;
+}
+
+/* Check-in: one row per activity. Target as before, then bar and count, then the buttons. */
+.progress li {
+  display: block;
+}
+.progress-head {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+}
+.progress-meter {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin-top: 8px;
+  line-height: 1.15;
+}
+.progress-meter .bar {
+  flex: 1;
+}
+.progress-count {
+  color: var(--muted);
+  font-size: var(--fs-small);
+  white-space: nowrap;
+}
+.progress-count b {
+  color: var(--text);
+  font-size: var(--fs-body);
+}
+.progress-count.reached b {
+  color: var(--accent);
+}
+
+.progress-controls {
+  margin-top: 12px;
+}
+.progress-controls > * + * {
+  margin-top: 12px;
+}
+.progress-quick {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 8px;
+}
+.progress-quick .btn {
+  min-height: 52px;
+  padding: 8px 4px;
+}
+.progress-quick .btn.num {
+  font-weight: 700;
+}
+.wide-only {
+  display: none;
+}
+.progress-other-row {
+  display: flex;
+  align-items: flex-end;
+  gap: 14px;
+}
+.progress-other-row input {
+  flex: 1;
+  min-width: 0;
+}
+.progress-other-row .btn {
+  min-height: 52px;
+}
+.progress-undo .linklike {
+  /* A full-height tap target around one short word. */
+  padding: 13px 0;
+}
+
+/* The done view: name, bar and count on one calm line. */
+.progress.compact {
+  margin-top: 10px;
+}
+.progress.compact li {
+  padding: 13px 0;
+}
+.progress.compact .progress-meter {
+  margin-top: 0;
+  line-height: inherit;
+}
+.progress.compact .progress-count {
+  /* Wide enough for "100 of 100", so that the bars of every row end together. */
+  min-width: 5.6em;
+  text-align: right;
+}
+.progress-name {
+  flex: none;
+  width: 5.2em;
+}
+
+/* Number field and drop-down, set like the text fields. */
+.field input[type="number"] {
+  appearance: textfield;
+  -moz-appearance: textfield;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.field input[type="number"]::-webkit-outer-spin-button,
+.field input[type="number"]::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 30px;
+  /* A hairline chevron in the muted colour. */
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' \
+viewBox='0 0 16 10' fill='none' stroke='%23a7abb3' stroke-width='1.4' \
+stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 4px center;
+  background-size: 16px 10px;
+  cursor: pointer;
+}
+.field select:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+  box-shadow: 0 1px 0 0 var(--accent);
+}
+.field select option {
+  background: var(--panel);
+  color: var(--text);
+}
+
+/* Check-in: the five zones as plain rows between hairlines. */
+.zones {
+  border-top: 1px solid var(--line);
+}
+.zone-option {
+  position: relative;
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  min-height: 56px;
+  padding: 14px 0 12px;
+  border-bottom: 1px solid var(--line);
+  cursor: pointer;
+}
+.zone-option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.zone-option .dot {
+  flex: none;
+  align-self: center;
+  width: 22px;
+  height: 22px;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  transition: border-color 160ms ease, background 160ms ease, box-shadow 160ms ease;
+}
+.zone-option input:checked + .dot {
+  border-color: var(--accent);
+  background: var(--accent);
+  box-shadow: inset 0 0 0 5px var(--bg);
+}
+.zone-option input:checked ~ .zone-name {
+  font-weight: 700;
+}
+.zone-option input:focus-visible + .dot {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.zone-note {
+  margin-left: auto;
+}
+
+/* Leaderboard: the zone of an athlete who is not on Central, and today's progress. */
+.board .zone {
+  margin-left: 8px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.1em;
+  color: var(--muted);
+  white-space: nowrap;
+}
+.board .day-progress {
+  grid-column: 2 / -1;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(8.4em, 1fr));
+  gap: 8px 16px;
+  margin-top: 4px;
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+.board .day-progress .bar {
+  margin-top: 4px;
+}
+
+@media (min-width: 520px) {
+  .wide-only {
+    display: inline;
+  }
 }
 
 /* ---------------------------------------------------------------------------------------

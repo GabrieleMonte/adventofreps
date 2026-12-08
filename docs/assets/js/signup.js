@@ -1,7 +1,10 @@
-// Sign-up page: name, email, three activity cards, summary, submit, confirmation.
+// Sign-up page: name, email, code, time zone, three activity cards, summary, submit,
+// confirmation.
 
 import { api, checkinLink, readToken, rememberToken } from './api.js';
-import { animateNumber, buildPicker, writeSummary } from './ui.js';
+import {
+  ZONES, animateNumber, browserZone, buildPicker, el, writeSummary, zoneTime,
+} from './ui.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -11,6 +14,11 @@ const summary = $('summary');
 const formError = $('form-error');
 
 const picker = buildPicker($('picker'), { miles: null, pushups: null, situps: null }, refresh);
+
+// The five zones, with the browser's own preselected when it is one of them.
+$('tz').replaceChildren(...ZONES.map((zone) => el('option', { value: zone.tz },
+  `${zone.label} (${zone.city})`)));
+$('tz').value = browserZone();
 
 function refresh(commitment) {
   const valid = writeSummary(summary, commitment);
@@ -50,7 +58,7 @@ function validate() {
   } else if (pinError) {
     $('pin').focus();
   }
-  return nameError || emailError || pinError ? null : { name, email, pin };
+  return nameError || emailError || pinError ? null : { name, email, pin, tz: $('tz').value };
 }
 
 function showWelcome(state) {
@@ -59,6 +67,7 @@ function showWelcome(state) {
 
   $('welcome-title').textContent = `Welcome, ${state.name}.`;
   writeSummary($('welcome-summary'), state.commitment, 'You committed to');
+  $('welcome-zone').textContent = zoneTime(state.tz || $('tz').value);
   $('welcome-open').href = link;
   $('welcome-link').textContent = link;
 
@@ -102,6 +111,9 @@ form.addEventListener('submit', async (event) => {
     } else if (error.code === 'bad_pin') {
       setFieldError('pin', error.message);
       $('pin').focus();
+    } else if (error.code === 'bad_tz') {
+      setFieldError('tz', error.message);
+      $('tz').focus();
     } else if (error.code === 'signup_closed') {
       showClosed();
     } else {
@@ -113,7 +125,7 @@ form.addEventListener('submit', async (event) => {
   }
 });
 
-for (const field of ['name', 'email', 'pin']) {
+for (const field of ['name', 'email', 'pin', 'tz']) {
   $(field).addEventListener('input', () => setFieldError(field, ''));
 }
 

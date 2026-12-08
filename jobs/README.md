@@ -6,11 +6,15 @@ with the Gmail connector, then tells the script it was sent.
 ## The two commands
 
 ```sh
-python3 -m jobs.mailer prepare <welcome|morning|last_call> --out DIR
+python3 -m jobs.mailer prepare <due|welcome|morning|last_call> --out DIR
 python3 -m jobs.mailer sent DIR/NNN.json --message-id ID
 ```
 
 Run them from the repository root. Install once with `pip install -r jobs/requirements.txt`.
+
+`prepare due` is the one to schedule: run it at the top of every hour. Each athlete has
+their own day, in the time zone they picked, and `due` prepares whatever each one is due
+at that moment on their own clock.
 
 ### prepare
 
@@ -22,9 +26,13 @@ Each file has: `participant_id`, `kind`, `to`, `subject`, `text`, `html`, `attac
 It prints one JSON object to stdout and nothing else. Logs go to stderr.
 
 ```json
-{"job": "morning", "today": "2026-12-15", "phase": "during", "day_number": 9,
- "count": 14, "files": ["/abs/DIR/001.json", "..."], "note": "14 morning; GIF attached (0.5 MB)"}
+{"job": "due", "today": "2026-12-15", "phase": "during", "day_number": 9,
+ "count": 3, "files": ["/abs/DIR/001.json", "..."],
+ "note": "3 morning; GIF for 2026-12-15 attached (0.5 MB)"}
 ```
+
+`today`, `phase` and `day_number` are the Central ones (the header of the challenge).
+The emails themselves use each athlete's own day.
 
 Exit code 0 means it worked, even with `count` 0. Anything else is a real error:
 2 for a missing or wrong key, 1 for the network, the database or a bad roster.
@@ -36,22 +44,44 @@ An email that is recorded is never prepared again.
 
 ## Who gets what
 
-| Job | When to run (Central) | Emails |
+| Job | When to run | Emails |
 | --- | --- | --- |
+| `due` | every hour, on the hour, December 7 to January 1 | Everything below, for each athlete at the right time on their own clock. |
 | `welcome` | every few minutes while sign-up is open | Welcome to each new athlete. |
-| `morning` | 7:00 AM, December 7 to January 1 | Pending welcomes first. Then the morning email to everyone still standing, and "You are out" to whoever fell yesterday. On January 1: the finisher email. |
-| `last_call` | 10:50 PM, December 7 to 31 | Last call to everyone still standing who has not logged today. |
+| `morning` | by hand only | The morning emails for everyone, whatever the hour. |
+| `last_call` | by hand only | Last call to everyone in the last 90 minutes of their day who has not logged. |
 
-- The database decides what day it is and how long is left until midnight.
-- The last call is only prepared during the last 90 minutes of the day. Run at any other
-  time, it prepares nothing.
-- The morning text comes from the `daily_content` table (`supabase/daily_content.sql`).
-  If a day has no row, a short generic text is used and the `note` says so.
+What `due` prepares for one athlete, in their own time zone:
+
+| Email | When |
+| --- | --- |
+| Welcome | At any hour, if it was never sent and their challenge is not over. |
+| Morning | From 7:00 to 11:59 AM, if they are still standing. |
+| "You are out" | From 7:00 to 11:59 AM on the day after the day they missed. |
+| Finisher | From 7:00 to 11:59 AM on the day after the last day, if they never missed. |
+| Last call | In the last 90 minutes of their day, if they are standing and have not logged. |
+
+- With a run on the hour, the morning email goes out at 7:00 AM and the last call at
+  11:00 PM, in each athlete's zone. The five zones are Eastern, Central, Mountain, Pacific
+  and Italy, so there is something to do at up to ten different hours of the day.
+- The morning window is five hours wide so that a run that failed is made up by the next
+  one. An email that is recorded as sent is never prepared again that day.
+- The database decides what day it is for each athlete, what hour it is for them, and how
+  long is left until their midnight. The roster carries this per athlete: `tz`,
+  `local_today`, `local_day_number`, `local_phase`, `local_hour`, `seconds_left`.
+- The emails name the athlete's own deadline ("midnight, Italy time"). The last call says
+  what is still missing from the day's progress ("Still to do: 1 mile and 40 push-ups.").
+- The morning text comes from the `daily_content` table (`supabase/daily_content.sql`),
+  through the roster's `contents`, which has one entry per local day in use. If a day has
+  no row, a short generic text is used and the `note` says so.
+- A record whose clock cannot be read is left out, and the `note` names it.
 
 ## The GIF
 
 The Gmail connector removes remote images, so the day's GIF is attached to the email.
-`prepare` downloads it once to `DIR/gif.gif`. Each morning file then carries:
+`prepare` downloads it once per local day to `DIR/gif_<date>.gif` (one run can cover two
+dates, for example `gif_2026-12-15.gif` and `gif_2026-12-16.gif`). Each morning file then
+carries the GIF of that athlete's own day:
 
 ```json
 "attachments": [{"content": "sha256:<digest>:<absolute path>", "filename": "today.gif",
@@ -78,12 +108,16 @@ The database address and the publishable key are read from `docs/assets/js/confi
 From a roster file, with no key and no database:
 
 ```sh
-python3 -m jobs.mailer prepare morning --fixture roster.json --out out
+python3 -m jobs.mailer prepare due --fixture roster.json --out out
 python3 -m jobs.mailer sent out/001.json --message-id test --dry-run
 ```
 
 `roster.json` has the shape returned by the `mailer_roster` database function, including
-`content`. `sent --dry-run` checks the file and records nothing.
+`contents` and the clock fields of every participant. `sent --dry-run` checks the file and
+records nothing.
+
+Against a local PostgREST, set `AOR_REST_URL` (and `AOR_PUBLIC_KEY=` if it needs no key),
+otherwise the address in `docs/assets/js/config.js` is used.
 
 ## The HTML
 

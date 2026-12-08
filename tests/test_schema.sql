@@ -26,6 +26,24 @@ begin
 end
 $$;
 
+-- Token of the athlete with this email.
+create or replace function pg_temp.token_of(p_email text) returns text
+language sql as $$
+  select token from public.participants where email = p_email
+$$;
+
+-- One athlete's record in a roster (job_roster or mailer_roster), by email.
+create or replace function pg_temp.in_roster(p_roster jsonb, p_email text) returns jsonb
+language sql as $$
+  select p from jsonb_array_elements(p_roster->'participants') p where p->>'email' = p_email
+$$;
+
+-- One athlete's row among those standing on a leaderboard, by name.
+create or replace function pg_temp.standing_row(p_board jsonb, p_name text) returns jsonb
+language sql as $$
+  select s from jsonb_array_elements(p_board->'standing') s where s->>'name' = p_name
+$$;
+
 truncate public.participants cascade;
 truncate public.daily_content;
 
@@ -47,6 +65,32 @@ select pg_temp.expect_error('select * from public.login_attempts',
                             'permission denied for table login_attempts');
 select pg_temp.expect_error($q$select public.aor_pin_hash(gen_random_uuid(), '123456')$q$,
                             'permission denied for function aor_pin_hash');
+select pg_temp.expect_error('select * from public.timezones',
+                            'permission denied for table timezones');
+select pg_temp.expect_error('select * from public.progress',
+                            'permission denied for table progress');
+select pg_temp.expect_error($q$insert into public.progress (participant_id, day)
+                               values (gen_random_uuid(), current_date)$q$,
+                            'permission denied for table progress');
+select pg_temp.expect_error('select public.aor_zone(gen_random_uuid(), current_date)',
+                            'permission denied for function aor_zone');
+select pg_temp.expect_error('select public.aor_day_end(gen_random_uuid(), current_date)',
+                            'permission denied for function aor_day_end');
+select pg_temp.expect_error('select public.aor_local_today(gen_random_uuid())',
+                            'permission denied for function aor_local_today');
+select pg_temp.expect_error('select public.aor_local_seconds_left(gen_random_uuid())',
+                            'permission denied for function aor_local_seconds_left');
+select pg_temp.expect_error('select public.aor_local_phase(gen_random_uuid())',
+                            'permission denied for function aor_local_phase');
+select pg_temp.expect_error($q$select public.aor_validate_tz('Europe/Rome')$q$,
+                            'permission denied for function aor_validate_tz');
+select pg_temp.expect_error(
+  'select public.aor_progress_json(1, 1, 1, 0, 0, 0)',
+  'permission denied for function aor_progress_json');
+select pg_temp.expect_error($q$select public.log_progress('nope', 'miles', 1)$q$,
+                            'unknown_token');
+select pg_temp.expect_error($q$select public.set_timezone('nope', 'Europe/Rome')$q$,
+                            'unknown_token');
 select public.leaderboard() is not null as anon_can_read_leaderboard \gset
 select pg_temp.expect_error($q$select public.mailer_roster('x')$q$, 'bad_key');
 reset role;
@@ -356,7 +400,701 @@ begin
 end
 $$;
 
+-- =====================================================================================
+-- Time zones and partial progress. Clock times below are Central, as everywhere in this
+-- file: Italy (Europe/Rome) is 7 hours ahead, Eastern 1 hour ahead, Pacific 2 hours behind.
+-- =====================================================================================
+truncate public.participants cascade;
+truncate public.daily_content;
+
+-- -------------------------------------------------------------------------------------
+-- Sunday December 6, 10:00: sign-up with and without a zone
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-06 10:00');
+
+do $$
+declare
+  s jsonb;
+begin
+  -- Italy: 17:00 on December 6, seven hours before the athlete's midnight.
+  s := sign_up(p_email => 'rita@example.com', p_name => 'Rita', p_miles => 2,
+               p_pushups => 50, p_tz => 'Europe/Rome');
+  assert s->>'tz' = 'Europe/Rome' and s->'next_tz' = 'null'::jsonb, 'Rita is on Italy time';
+  assert s->>'today' = '2026-12-06' and s->>'phase' = 'before', 'Rita: the day before day 1';
+  assert (s->>'seconds_left')::int between 25190 and 25200, 'seven hours to midnight in Italy';
+  assert s->'progress' = '{"miles": 0, "pushups": 0, "situps": null}'::jsonb,
+    'progress starts at 0 for chosen activities and is null for the others';
+  assert not (s ? 'completed_now'), 'completed_now only comes from check_in and log_progress';
+
+  -- The call the old page makes: six named parameters, no p_tz.
+  s := sign_up(p_email => 'carl@example.com', p_name => 'Carl', p_miles => null,
+               p_pushups => 50, p_situps => null, p_pin => '123456');
+  assert s->>'tz' = 'America/Chicago' and s->'next_tz' = 'null'::jsonb,
+    'without p_tz the athlete is on Central';
+  assert (s->>'has_pin')::boolean, 'the old call shape still sets the code';
+  assert (s->>'seconds_left')::int between 50390 and 50400, 'fourteen hours to Central midnight';
+
+  s := sign_up(p_email => 'sam@example.com', p_name => 'Sam', p_miles => 1,
+               p_tz => 'America/Chicago');
+  assert s->>'tz' = 'America/Chicago', 'Central can be chosen explicitly';
+  assert (select count(*) from timezones) = 1, 'only a zone other than Central needs a row';
+
+  perform sign_up(p_email => 'remo@example.com', p_name => 'Remo', p_pushups => 50,
+                  p_tz => 'Europe/Rome');
+  perform sign_up(p_email => 'paco@example.com', p_name => 'Paco', p_pushups => 20,
+                  p_tz => 'America/Los_Angeles');
+  perform sign_up(p_email => 'pia@example.com', p_name => 'Pia', p_pushups => 20,
+                  p_tz => 'America/Los_Angeles');
+  perform sign_up('pat@example.com', 'Pat', 2, 50, null);
+  perform sign_up('ida@example.com', 'Ida', 3, null, 100);
+  perform sign_up('pre@example.com', 'Pre', 1, null, null);
+
+  perform pg_temp.expect_error(
+    $q$select sign_up(p_email => 'x@example.com', p_name => 'X', p_miles => 2,
+                      p_tz => 'Europe/Paris')$q$, 'bad_tz');
+  perform pg_temp.expect_error(
+    $q$select sign_up(p_email => 'x@example.com', p_name => 'X', p_miles => 2,
+                      p_tz => '')$q$, 'bad_tz');
+  perform pg_temp.expect_error(
+    $q$select sign_up(p_email => 'x@example.com', p_name => 'X', p_miles => 2,
+                      p_tz => 'Central')$q$, 'bad_tz');
+  assert (select count(*) from participants where email = 'x@example.com') = 0,
+    'a refused zone signs nobody up';
+
+  -- A switch before the start applies from day 1; until then the old zone holds.
+  s := set_timezone(pg_temp.token_of('pre@example.com'), 'Europe/Rome');
+  assert s->>'tz' = 'America/Chicago', 'before the start the zone of today does not change';
+  assert s->'next_tz' = '{"tz": "Europe/Rome", "effective_date": "2026-12-07"}'::jsonb,
+    'a switch before the start waits for day 1';
+
+  -- Nothing can be logged before the athlete's own day 1.
+  perform pg_temp.expect_error(format(
+    $q$select log_progress(%L, 'pushups', 10)$q$, pg_temp.token_of('pat@example.com')),
+    'not_started');
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 6, 16:59 and 17:01: day 1 starts in Italy at 17:00 Central
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-06 16:59');
+
+do $$
+declare
+  tr text := pg_temp.token_of('rita@example.com');
+begin
+  assert get_me(tr)->>'phase' = 'before', 'one minute before midnight in Italy: not started';
+  perform pg_temp.expect_error(format('select check_in(%L)', tr), 'not_started');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'miles', 1)$q$, tr), 'not_started');
+end
+$$;
+
+select pg_temp.set_clock('2026-12-06 17:01');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('rita@example.com'));
+  c jsonb := get_me(pg_temp.token_of('carl@example.com'));
+begin
+  assert s->>'phase' = 'during' and s->>'today' = '2026-12-07' and (s->>'day_number')::int = 1,
+    'day 1 has started in Italy';
+  assert (s->>'seconds_left')::int between 86330 and 86340, 'a whole day minus a minute left';
+  assert c->>'phase' = 'before' and c->>'today' = '2026-12-06' and (c->>'day_number')::int = 0,
+    'Central is still on the day before';
+  assert leaderboard()->>'phase' = 'before' and leaderboard()->>'tz' = 'America/Chicago',
+    'the leaderboard header stays on Central';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- Monday December 7, 00:00:30: a switch made before the start applies on day 1
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-07 00:00:30');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('pre@example.com'));
+begin
+  assert s->>'today' = '2026-12-07' and s->>'tz' = 'Europe/Rome' and s->'next_tz' = 'null'::jsonb,
+    'day 1 runs on the zone chosen before the start';
+  assert (s->>'seconds_left')::int between 61160 and 61170,
+    'that day 1 began at Central midnight and ends at midnight in Italy, 17 hours later';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 7, 10:00: partial progress
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-07 10:00');
+
+do $$
+declare
+  tp text := pg_temp.token_of('pat@example.com');     -- 2 miles and 50 push-ups
+  ti text := pg_temp.token_of('ida@example.com');     -- 3 miles and 100 sit-ups
+  s  jsonb;
+  l  jsonb;
+  r  jsonb;
+begin
+  s := get_me(tp);
+  assert s->'progress' = '{"miles": 0, "pushups": 0, "situps": null}'::jsonb, 'nothing done yet';
+
+  -- Add, add again, correct, and never go below zero.
+  s := log_progress(tp, 'pushups', 25);
+  assert (s->'progress'->>'pushups')::int = 25 and (s->>'completed_now')::boolean = false,
+    'first 25 push-ups';
+  assert (s->>'checked_in_today')::boolean = false, 'a partial day is not logged';
+  s := log_progress(tp, 'pushups', 10);
+  assert (s->'progress'->>'pushups')::int = 35, 'amounts add up';
+  s := log_progress(tp, 'pushups', -5);
+  assert (s->'progress'->>'pushups')::int = 30, 'a negative amount is a correction';
+  s := log_progress(tp, 'pushups', -1000);
+  assert (s->'progress'->>'pushups')::int = 0, 'the total never goes below zero';
+
+  -- Miles move in steps of 0.1.
+  s := log_progress(tp, 'miles', 0.1);
+  assert (s->'progress'->>'miles')::numeric = 0.1, 'a tenth of a mile';
+  s := log_progress(tp, 'miles', 1.4);
+  assert (s->'progress'->>'miles')::numeric = 1.5, 'tenths add up exactly';
+
+  -- Unknown or unchosen activities, and amounts that make no sense.
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'situps', 10)$q$, tp), 'bad_activity');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'squats', 10)$q$, tp), 'bad_activity');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, null, 10)$q$, tp), 'bad_activity');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 0)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', null)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 'NaN')$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 2.5)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'miles', 0.25)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 5001)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', -5001)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'miles', 100.1)$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'miles', 'Infinity')$q$, tp), 'bad_amount');
+  perform pg_temp.expect_error($q$select log_progress('nope', 'miles', 1)$q$, 'unknown_token');
+  s := get_me(tp);
+  assert s->'progress' = '{"miles": 1.5, "pushups": 0, "situps": null}'::jsonb,
+    'refused amounts change nothing';
+
+  -- The day logs itself when the last target is reached, and says so exactly once.
+  s := log_progress(tp, 'pushups', 50);
+  assert (s->>'completed_now')::boolean = false and (s->>'checked_in_today')::boolean = false,
+    'one target reached is not the whole day';
+  s := log_progress(tp, 'miles', 0.5);
+  assert (s->>'completed_now')::boolean and (s->>'checked_in_today')::boolean,
+    'every target reached: the day is logged by that call';
+  assert (s->>'streak')::int = 1 and s->'days_done' = '[1]'::jsonb, 'day 1 counts';
+  s := log_progress(tp, 'miles', 0.1);
+  assert (s->>'completed_now')::boolean = false and (s->'progress'->>'miles')::numeric = 2.1,
+    'more than the target is kept, and the day is not announced twice';
+
+  -- A correction after the day is logged does not unlog it.
+  s := log_progress(tp, 'miles', -1);
+  assert (s->'progress'->>'miles')::numeric = 1.1 and (s->>'checked_in_today')::boolean,
+    'a logged day stays logged';
+  s := log_progress(tp, 'miles', 0.9);
+  assert (s->>'completed_now')::boolean = false and (s->>'streak')::int = 1,
+    'reaching the target a second time logs nothing new';
+
+  -- Totals above the target are shown; a day's total stops at 20000 reps or 200 miles.
+  s := log_progress(tp, 'pushups', 100);
+  assert (s->'progress'->>'pushups')::int = 150, '150 push-ups on a target of 50';
+  perform log_progress(tp, 'pushups', 5000);
+  perform log_progress(tp, 'pushups', 5000);
+  s := log_progress(tp, 'pushups', 5000);
+  assert (s->'progress'->>'pushups')::int = 15150, 'large totals are allowed';
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 5000)$q$, tp), 'bad_amount');
+  perform log_progress(tp, 'miles', 100);
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'miles', 98.1)$q$, tp), 'bad_amount');
+  s := log_progress(tp, 'miles', 98);
+  assert (s->'progress'->>'miles')::numeric = 200, 'exactly 200 miles is the ceiling';
+  perform log_progress(tp, 'pushups', -5000);
+  perform log_progress(tp, 'pushups', -5000);
+  perform log_progress(tp, 'pushups', -5000);
+  s := log_progress(tp, 'miles', -100);
+  s := log_progress(tp, 'miles', -98);
+  assert s->'progress' = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb,
+    'back to sensible numbers';
+
+  -- "I did it" fills every chosen activity up to its target, and never lowers a total.
+  s := log_progress(ti, 'situps', 130);
+  assert (s->>'completed_now')::boolean = false, 'Ida has not run yet';
+  s := check_in(ti);
+  assert (s->>'completed_now')::boolean and (s->>'checked_in_today')::boolean,
+    'one tap logs the day';
+  assert s->'progress' = '{"miles": 3.0, "pushups": null, "situps": 130}'::jsonb,
+    'the tap raises miles to the target and keeps the 130 sit-ups';
+  s := check_in(ti);
+  assert (s->>'completed_now')::boolean = false and (s->>'streak')::int = 1,
+    'a second tap logs nothing new';
+  s := log_progress(ti, 'miles', -3);
+  assert (s->'progress'->>'miles')::numeric = 0 and (s->>'checked_in_today')::boolean,
+    'Ida stays logged after a correction too';
+
+  -- Progress is public on the leaderboard and goes to the email scripts.
+  l := leaderboard();
+  assert pg_temp.standing_row(l, 'Pat')->'progress'
+    = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb, 'leaderboard row carries progress';
+  assert (pg_temp.standing_row(l, 'Pat')->>'logged_today')::boolean, 'Pat is logged';
+  assert pg_temp.standing_row(l, 'Carl')->'progress'
+    = '{"miles": null, "pushups": 0, "situps": null}'::jsonb, 'Carl has done nothing yet';
+  r := job_roster();
+  assert pg_temp.in_roster(r, 'pat@example.com')->'progress'
+    = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb, 'roster carries progress';
+  assert (pg_temp.in_roster(r, 'ida@example.com')->>'checked_in_today')::boolean,
+    'roster knows Ida is logged';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 7, 16:59: the last minute of day 1 in Italy
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-07 16:59');
+
+do $$
+declare
+  s jsonb;
+begin
+  s := check_in(pg_temp.token_of('rita@example.com'));
+  assert s->>'today' = '2026-12-07' and s->'days_done' = '[1]'::jsonb,
+    'a check-in at 16:59 Central counts for December 7 in Italy';
+  assert (s->>'seconds_left')::int between 50 and 60, 'under a minute left on her clock';
+  assert (s->>'completed_now')::boolean, 'that tap logged the day';
+  assert get_me(pg_temp.token_of('remo@example.com'))->>'status' = 'active',
+    'Remo has not logged, but his day is not over';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 7, 17:01: midnight has passed in Italy, not in Central
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-07 17:01');
+
+insert into public.daily_content (day, subject, headline, body, source)
+values ('2026-12-07', 'Day 1', 'One', 'Text for day one.', 'prewritten'),
+       ('2026-12-08', 'Day 2', 'Two', 'Text for day two.', 'prewritten'),
+       ('2026-12-09', 'Day 3', 'Three', 'Text for day three.', 'prewritten');
+
+do $$
+declare
+  tr text := pg_temp.token_of('rita@example.com');
+  tm text := pg_temp.token_of('remo@example.com');
+  tc text := pg_temp.token_of('carl@example.com');
+  s  jsonb;
+  l  jsonb;
+  r  jsonb;
+  p  jsonb;
+begin
+  -- Rita is on her day 2; a check-in now counts for December 8.
+  s := get_me(tr);
+  assert s->>'today' = '2026-12-08' and (s->>'day_number')::int = 2, 'Rita is on day 2';
+  assert (s->>'checked_in_today')::boolean = false, 'her day 2 is not logged yet';
+  assert s->'progress' = '{"miles": 0, "pushups": 0, "situps": null}'::jsonb,
+    'progress starts again at 0 on a new day';
+  assert (s->>'seconds_left')::int between 86330 and 86340, 'a whole day minus a minute';
+  perform pg_temp.expect_error(
+    format('select check_in(%L, %L)', tr, '2026-12-07/123e4567-e89b-12d3-a456-426614174000.jpg'),
+    'bad_photo');
+  s := check_in(tr, '2026-12-08/123e4567-e89b-12d3-a456-426614174000.jpg');
+  assert s->'days_done' = '[1, 2]'::jsonb, 'a check-in at 17:01 Central counts for December 8';
+  assert s->>'photo_path' like '2026-12-08/%', 'photos are filed under her own day';
+
+  -- Her changes apply from her own next day.
+  s := change_commitment(tr, 3, null, null);
+  assert s->'next_commitment'->>'effective_date' = '2026-12-09',
+    'a new commitment starts on her December 9';
+
+  -- Remo missed day 1 and is out at midnight in Italy.
+  s := get_me(tm);
+  assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07',
+    'Remo is out as soon as his day 1 is over';
+  perform pg_temp.expect_error(format('select check_in(%L)', tm), 'eliminated');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 10)$q$, tm), 'eliminated');
+  perform pg_temp.expect_error(
+    format($q$select set_timezone(%L, 'America/Chicago')$q$, tm), 'eliminated');
+
+  -- Carl, on Central, has not logged either, and still has seven hours.
+  s := get_me(tc);
+  assert s->>'status' = 'active' and s->>'today' = '2026-12-07', 'Central is still on day 1';
+  assert (s->>'seconds_left')::int between 25130 and 25140, 'Carl has until Central midnight';
+
+  -- The leaderboard: header on Central, each row on the athlete's own day.
+  l := leaderboard();
+  assert (l->>'day_number')::int = 1 and l->>'today' = '2026-12-07' and l->>'phase' = 'during',
+    'header: day 1';
+  assert l->>'tz' = 'America/Chicago', 'header names its zone';
+  assert (l->>'seconds_left')::int between 25130 and 25140, 'header counts to Central midnight';
+  p := pg_temp.standing_row(l, 'Rita');
+  assert p->>'tz' = 'Europe/Rome' and (p->>'day_number')::int = 2, 'Rita''s row: Italy, day 2';
+  assert (p->>'logged_today')::boolean and p->>'photo_path' like '2026-12-08/%',
+    'Rita''s row shows her own day';
+  assert p->'progress' = '{"miles": 2.0, "pushups": 50, "situps": null}'::jsonb
+    and (p->>'miles')::numeric = 2 and (p->>'pushups')::int = 50,
+    'the tap filled her progress; targets are those of her day';
+  p := pg_temp.standing_row(l, 'Carl');
+  assert p->>'tz' = 'America/Chicago' and (p->>'day_number')::int = 1,
+    'Carl''s row: Central, day 1';
+  assert (p->>'logged_today')::boolean = false, 'Carl has not logged';
+  assert pg_temp.standing_row(l, 'Remo') is null, 'Remo is no longer standing';
+  assert (select (o->>'day_number')::int from jsonb_array_elements(l->'out') o
+          where o->>'name' = 'Remo') = 1, 'Remo is in the out list, day 1';
+  assert l->'curve' = format('[{"day_number": 0, "remaining": %s}]', l->>'total')::jsonb,
+    'the curve waits for the Central day to finish';
+  assert l::text not like '%example.com%' and l::text not like '%' || tr || '%',
+    'still no emails or tokens';
+
+  -- The roster describes each athlete on their own clock.
+  r := job_roster();
+  p := pg_temp.in_roster(r, 'rita@example.com');
+  assert p->>'tz' = 'Europe/Rome' and p->>'local_today' = '2026-12-08'
+    and (p->>'local_day_number')::int = 2 and p->>'local_phase' = 'during',
+    'roster: Rita is on her day 2';
+  assert (p->>'local_hour')::int = 0, 'just past midnight in Italy';
+  assert (p->>'seconds_left')::int between 86330 and 86340, 'roster: seconds on her clock';
+  assert (p->>'checked_in_today')::boolean and (p->>'streak')::int = 2, 'roster: Rita is logged';
+  assert (p->>'miles')::numeric = 2 and p->'progress'->>'pushups' = '50', 'roster: day 2 target';
+  p := pg_temp.in_roster(r, 'carl@example.com');
+  assert p->>'tz' = 'America/Chicago' and p->>'local_today' = '2026-12-07'
+    and (p->>'local_day_number')::int = 1 and (p->>'local_hour')::int = 17,
+    'roster: Carl is on day 1 at 5 PM';
+  assert (p->>'checked_in_today')::boolean = false, 'roster: Carl has not logged';
+  p := pg_temp.in_roster(r, 'paco@example.com');
+  assert p->>'tz' = 'America/Los_Angeles' and (p->>'local_hour')::int = 15,
+    'roster: 3 PM on the Pacific coast';
+  assert (r->>'day_number')::int = 1 and r->>'today' = '2026-12-07', 'roster header on Central';
+  assert (select array_agg(k order by k) from jsonb_object_keys(r->'contents') k)
+    = array['2026-12-07', '2026-12-08'], 'contents has one entry per day in use';
+  assert r->'contents'->'2026-12-08'->>'subject' = 'Day 2', 'contents carries the row';
+
+  -- Emails are recorded and reported under the athlete's own day.
+  assert job_log_email((select id from participants where token = tr), 'morning'), 'Rita morning';
+  assert job_log_email((select id from participants where token = tc), 'morning'), 'Carl morning';
+  assert not job_log_email((select id from participants where token = tr), 'morning'),
+    'not twice on the same day of hers';
+  assert (select day from email_log e join participants q on q.id = e.participant_id
+          where q.token = tr) = date '2026-12-08', 'Rita''s email is filed under December 8';
+  assert (select day from email_log e join participants q on q.id = e.participant_id
+          where q.token = tc) = date '2026-12-07', 'Carl''s email is filed under December 7';
+
+  update config set mailer_key_hash =
+    encode(sha256(convert_to('test-mailer-key-0123456789abcdef0123', 'UTF8')), 'hex');
+  r := mailer_roster('test-mailer-key-0123456789abcdef0123');
+  assert r->'content'->>'subject' = 'Day 1', 'content is still the Central day';
+  assert r->'contents'->'2026-12-08'->>'headline' = 'Two', 'the mailer gets contents too';
+  assert pg_temp.in_roster(r, 'rita@example.com')->'emails_sent' = '["morning"]'::jsonb
+    and pg_temp.in_roster(r, 'carl@example.com')->'emails_sent' = '["morning"]'::jsonb,
+    'both mornings are reported';
+  update config set mailer_key_hash = null;
+
+  -- A pending switch: replaced by another choice, cancelled by choosing the current zone.
+  perform check_in(tc);
+  s := set_timezone(tc, 'Europe/Rome');
+  assert s->>'tz' = 'America/Chicago'
+    and s->'next_tz' = '{"tz": "Europe/Rome", "effective_date": "2026-12-08"}'::jsonb,
+    'the switch waits for his next day';
+  s := set_timezone(tc, 'America/New_York');
+  assert s->'next_tz' = '{"tz": "America/New_York", "effective_date": "2026-12-08"}'::jsonb,
+    'a second choice replaces the first';
+  assert (select count(*) from timezones z join participants q on q.id = z.participant_id
+          where q.token = tc) = 1, 'one pending switch at most';
+  s := set_timezone(tc, 'America/Chicago');
+  assert s->>'tz' = 'America/Chicago' and s->'next_tz' = 'null'::jsonb,
+    'choosing the current zone cancels the switch';
+  assert (select count(*) from timezones z join participants q on q.id = z.participant_id
+          where q.token = tc) = 0, 'nothing is left pending';
+  s := set_timezone(tc, 'America/Chicago');
+  assert s->'next_tz' = 'null'::jsonb, 'choosing the current zone again is harmless';
+
+  perform pg_temp.expect_error(
+    format($q$select set_timezone(%L, 'Asia/Tokyo')$q$, tc), 'bad_tz');
+  perform pg_temp.expect_error(format($q$select set_timezone(%L, null)$q$, tc), 'bad_tz');
+  perform pg_temp.expect_error(
+    $q$select set_timezone('nope', 'Europe/Rome')$q$, 'unknown_token');
+
+  perform check_in(pg_temp.token_of('sam@example.com'));
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- Tuesday December 8, 00:00:30: Central moves to day 2, Italy is still on its December 8
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-08 00:00:30');
+
+do $$
+declare
+  s jsonb;
+  r jsonb;
+begin
+  s := get_me(pg_temp.token_of('pat@example.com'));
+  assert s->>'today' = '2026-12-08' and (s->>'streak')::int = 1, 'Pat is on day 2';
+  assert s->'progress' = '{"miles": 0, "pushups": 0, "situps": null}'::jsonb
+    and (s->>'checked_in_today')::boolean = false, 'yesterday''s progress does not carry over';
+
+  r := job_roster();
+  assert pg_temp.in_roster(r, 'carl@example.com')->'emails_sent' = '[]'::jsonb,
+    'Carl''s new day has no morning email yet';
+  assert pg_temp.in_roster(r, 'rita@example.com')->'emails_sent' = '["morning"]'::jsonb,
+    'Rita''s day has not changed, so her morning email still shows';
+  assert (pg_temp.in_roster(r, 'rita@example.com')->>'local_hour')::int = 7, '7 AM in Italy';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 8, 01:30: the Pacific coast is still on December 7
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-08 01:30');
+
+do $$
+declare
+  tp text := pg_temp.token_of('paco@example.com');
+  s  jsonb;
+  l  jsonb;
+  p  jsonb;
+begin
+  s := get_me(tp);
+  assert s->>'today' = '2026-12-07' and (s->>'day_number')::int = 1 and s->>'status' = 'active',
+    'Paco is still on day 1 at 01:30 Central';
+  assert (s->>'seconds_left')::int between 1790 and 1800, 'half an hour left on his clock';
+  assert get_me(pg_temp.token_of('pia@example.com'))->>'status' = 'active',
+    'Pia has not logged, but her day 1 is not over';
+
+  s := check_in(tp);
+  assert s->'days_done' = '[1]'::jsonb, 'his check-in counts for December 7';
+
+  l := leaderboard();
+  assert (l->>'day_number')::int = 2, 'the header is on day 2';
+  p := pg_temp.standing_row(l, 'Paco');
+  assert p->>'tz' = 'America/Los_Angeles' and (p->>'day_number')::int = 1
+    and (p->>'logged_today')::boolean, 'Paco''s row is his day 1, logged';
+  p := pg_temp.in_roster(job_roster(), 'paco@example.com');
+  assert p->>'local_today' = '2026-12-07' and (p->>'local_hour')::int = 23,
+    'roster: 11 PM on December 7 for Paco';
+
+  -- A Pacific athlete who joins now owes their own December 7, which is still running.
+  s := sign_up(p_email => 'lpac@example.com', p_name => 'Lpac', p_miles => 1,
+               p_tz => 'America/Los_Angeles');
+  assert s->>'today' = '2026-12-07' and (s->>'first_day_number')::int = 1,
+    'first day is the local date in the chosen zone';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-08 02:01');
+
+do $$
+declare
+  s jsonb;
+begin
+  s := get_me(pg_temp.token_of('paco@example.com'));
+  assert s->>'today' = '2026-12-08' and s->>'status' = 'active' and (s->>'streak')::int = 1,
+    'Paco moves to day 2 at Pacific midnight';
+  s := get_me(pg_temp.token_of('pia@example.com'));
+  assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07',
+    'Pia is out at Pacific midnight, two hours after Central';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 8, 16:00 (11 PM in Italy): Rita moves to the Pacific coast
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-08 16:00');
+
+do $$
+declare
+  tr text := pg_temp.token_of('rita@example.com');
+  s  jsonb;
+begin
+  s := set_timezone(tr, 'America/Los_Angeles');
+  assert s->>'today' = '2026-12-08' and s->>'tz' = 'Europe/Rome', 'today stays on Italy time';
+  assert (s->>'seconds_left')::int between 3590 and 3600,
+    'today is not extended: one hour left, as before the switch';
+  assert s->'next_tz' = '{"tz": "America/Los_Angeles", "effective_date": "2026-12-09"}'::jsonb,
+    'the Pacific coast starts tomorrow';
+
+  perform check_in(pg_temp.token_of('sam@example.com'));
+end
+$$;
+
+select pg_temp.set_clock('2026-12-08 17:01');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('rita@example.com'));
+begin
+  assert s->>'today' = '2026-12-09' and s->>'tz' = 'America/Los_Angeles'
+    and s->'next_tz' = 'null'::jsonb, 'her December 9 is on Pacific time';
+  assert (s->>'seconds_left')::int between 118730 and 118740,
+    'the first day after a move west is long: 33 hours, to Pacific midnight';
+  assert s->>'status' = 'active' and (s->>'streak')::int = 2, 'nothing was lost in the move';
+  assert (s->'commitment'->>'miles')::numeric = 3 and s->'commitment'->>'pushups' is null,
+    'the commitment changed yesterday applies on her December 9';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 8, 18:00: sign-up is still open (Central); in Italy it is already December 9
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-08 18:00');
+
+do $$
+declare
+  s jsonb;
+  r jsonb;
+begin
+  s := sign_up(p_email => 'lrom@example.com', p_name => 'Lrom', p_situps => 50,
+               p_tz => 'Europe/Rome');
+  assert s->>'today' = '2026-12-09' and (s->>'first_day_number')::int = 3
+    and (s->>'day_number')::int = 3, 'joining from Italy now starts on December 9';
+
+  r := job_roster();
+  assert (select array_agg(k order by k) from jsonb_object_keys(r->'contents') k)
+    = array['2026-12-08', '2026-12-09'], 'contents follows the days in use';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-09 00:30');
+
+select pg_temp.expect_error(
+  $q$select sign_up(p_email => 'toolate@example.com', p_name => 'Too Late', p_miles => 1,
+                    p_tz => 'America/Los_Angeles')$q$, 'signup_closed');
+
+-- -------------------------------------------------------------------------------------
+-- Wednesday December 9, 10:00: Sam moves from Central to Italy
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-09 10:00');
+
+do $$
+declare
+  ts text := pg_temp.token_of('sam@example.com');
+  s  jsonb;
+begin
+  s := set_timezone(ts, 'Europe/Rome');
+  assert s->>'today' = '2026-12-09' and s->>'tz' = 'America/Chicago', 'today stays on Central';
+  assert (s->>'seconds_left')::int between 50390 and 50400, 'today still ends at Central midnight';
+  assert s->'next_tz' = '{"tz": "Europe/Rome", "effective_date": "2026-12-10"}'::jsonb,
+    'Italy starts tomorrow';
+
+  -- 17:01 Central is past midnight in Italy, but his December 9 is a Central day.
+  perform pg_temp.set_clock('2026-12-09 17:01');
+  s := get_me(ts);
+  assert s->>'today' = '2026-12-09' and s->>'tz' = 'America/Chicago'
+    and s->'next_tz'->>'tz' = 'Europe/Rome', 'the switch stays pending until it applies';
+  assert (s->>'seconds_left')::int between 25130 and 25140, 'seven hours left, on Central';
+  perform check_in(ts);
+
+  perform pg_temp.set_clock('2026-12-10 00:00:30');
+  s := get_me(ts);
+  assert s->>'today' = '2026-12-10' and s->>'tz' = 'Europe/Rome' and s->'next_tz' = 'null'::jsonb,
+    'the next day is on Italy time and nothing is pending';
+  assert (s->>'seconds_left')::int between 61160 and 61170,
+    'that day ends at midnight in Italy, 17 hours after it began';
+  assert s->>'status' = 'active' and (s->>'checked_in_today')::boolean = false, 'a fresh day';
+end
+$$;
+
+-- Walk the clock in half-hour steps across the switch: Sam's day only ever moves forward
+-- by one, at Central midnight for the last Central day and at 17:00 Central from then on.
+do $$
+declare
+  ts      text := pg_temp.token_of('sam@example.com');
+  v_clock timestamp := '2026-12-09 23:00';
+  v_seen  date := date '2026-12-09';
+  v_today date;
+  v_turns text := '';
+  s       jsonb;
+begin
+  while v_clock <= timestamp '2026-12-12 00:00' loop
+    perform pg_temp.set_clock(v_clock);
+    s := get_me(ts);
+    v_today := (s->>'today')::date;
+
+    assert v_today in (v_seen, v_seen + 1), format('at %s the day jumped to %s', v_clock, v_today);
+
+    if v_today <> v_seen then
+      v_turns := v_turns || to_char(v_clock, 'MM-DD HH24:MI') || ' ';
+      v_seen := v_today;
+    end if;
+
+    if not (s->>'checked_in_today')::boolean then
+      s := check_in(ts);
+    end if;
+
+    v_clock := v_clock + interval '30 minutes';
+  end loop;
+
+  assert v_turns = '12-10 00:00 12-10 17:00 12-11 17:00 ',
+    format('days turned at %s', v_turns);
+  assert s->'days_done' = '[1, 2, 3, 4, 5, 6]'::jsonb and s->>'status' = 'active',
+    'no day was skipped or doubled across the switch';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- The last day and after, on an athlete's own clock: Lena, in Italy, logs all 25 days
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-06 12:00');
+
+do $$
+declare
+  tl text;
+  d  date;
+  s  jsonb;
+  l  jsonb;
+begin
+  tl := sign_up(p_email => 'lena@example.com', p_name => 'Lena', p_pushups => 20,
+                p_tz => 'Europe/Rome')->>'token';
+
+  for d in select generate_series(date '2026-12-07', date '2026-12-31', interval '1 day')::date
+  loop
+    perform pg_temp.set_clock(d + time '12:00');
+    s := log_progress(tl, 'pushups', 20);
+    assert (s->>'completed_now')::boolean, format('Lena logged %s by reaching her target', d);
+  end loop;
+
+  assert (s->>'streak')::int = 25 and s->>'status' = 'active', '25 days logged';
+
+  -- No next day is left for a switch; choosing the current zone is still harmless.
+  perform pg_temp.expect_error(
+    format($q$select set_timezone(%L, 'America/Chicago')$q$, tl), 'challenge_over');
+  assert set_timezone(tl, 'Europe/Rome')->'next_tz' = 'null'::jsonb, 'nothing to cancel';
+  perform pg_temp.expect_error(
+    format('select change_commitment(%L, null, 30, null)', tl), 'challenge_over');
+
+  -- 17:01 Central on December 31: the challenge is over in Italy, not yet in Central.
+  perform pg_temp.set_clock('2026-12-31 17:01');
+  s := get_me(tl);
+  assert s->>'phase' = 'after' and s->>'status' = 'finisher' and s->>'today' = '2027-01-01',
+    'Lena finished at midnight in Italy';
+  perform pg_temp.expect_error(format('select check_in(%L)', tl), 'challenge_over');
+  perform pg_temp.expect_error(
+    format($q$select log_progress(%L, 'pushups', 20)$q$, tl), 'challenge_over');
+  perform pg_temp.expect_error(
+    format($q$select set_timezone(%L, 'America/Chicago')$q$, tl), 'challenge_over');
+
+  l := leaderboard();
+  assert l->>'phase' = 'during' and (l->>'day_number')::int = 25, 'the header is on day 25';
+  assert (pg_temp.standing_row(l, 'Lena')->>'day_number')::int = 26, 'Lena''s row is past the end';
+  s := pg_temp.in_roster(job_roster(), 'lena@example.com');
+  assert s->>'local_phase' = 'after' and (s->>'local_day_number')::int = 26
+    and s->>'eliminated_on' is null, 'roster: Lena is a finisher on her clock';
+end
+$$;
+
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
+truncate public.daily_content;
 
 \echo 'All schema rule checks passed.'

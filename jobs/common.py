@@ -5,8 +5,10 @@ config file (docs/assets/js/config.js), so there is one source of truth. The env
 variables AOR_REST_URL and AOR_PUBLIC_KEY replace them for local tests. The only secret is
 AOR_MAILER_KEY, which the database checks; it is never logged.
 
-The current day and the time left until midnight always come from the roster returned by
-the database (Central Time, database clock), never from the clock of this machine.
+Every athlete has their own day, in the time zone they picked. An athlete's current day,
+local hour and time left until their midnight always come from the roster returned by the
+database (database clock), never from the clock of this machine. The roster's top-level
+day is the Central one, which is only the header of the challenge.
 """
 
 from __future__ import annotations
@@ -40,6 +42,16 @@ BAD_KEY_MESSAGE = 'bad_key'       # what the database raises for a wrong mailer 
 
 EMAIL_KINDS = ('welcome', 'morning', 'last_call', 'eliminated', 'finisher')
 PHASES = ('before', 'during', 'after')
+
+# The five zones an athlete can pick (IANA name: label), as in the database and on the site.
+# Emails say "midnight, <label> time".
+ZONE_LABELS = {
+    'America/New_York': 'Eastern',
+    'America/Chicago': 'Central',
+    'America/Denver': 'Mountain',
+    'America/Los_Angeles': 'Pacific',
+    'Europe/Rome': 'Italy',
+}
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -270,7 +282,70 @@ def validate_roster(roster: Any) -> dict:
     if content is not None and not isinstance(content, dict):
         raise RosterError("Roster field 'content' must be an object or null.")
 
+    if not isinstance(roster.get('contents'), dict):
+        raise RosterError(
+            "Roster field 'contents' must be an object keyed by date. Is the database "
+            'on the schema with time zones (supabase/schema.sql)?'
+        )
+
     return roster
+
+
+@dataclass(frozen=True)
+class LocalClock:
+    """Where one athlete is in their own day, as the database sees it."""
+
+    tz: str                 # IANA name of the zone in effect today
+    label: str              # zone label for prose, for example 'Italy'
+    today: str              # the athlete's current day, 'YYYY-MM-DD'
+    day_number: int         # 1 on the first challenge day, 0 or less before it
+    phase: str              # 'before', 'during' or 'after', by the athlete's own day
+    hour: int               # wall-clock hour in tz, 0 to 23
+    seconds_left: int       # seconds until the athlete's own midnight
+
+
+def local_clock(person: dict) -> LocalClock:
+    """The athlete's own clock from a participant record.
+
+    Raises ValueError naming the field when the zone is not one of the five, the day is
+    not a date, the phase is unknown, the hour is outside 0 to 23, or a count is not an
+    integer.
+    """
+    tz = person.get('tz')
+
+    if tz not in ZONE_LABELS:
+        raise ValueError(f"participant field 'tz' must be one of {tuple(ZONE_LABELS)}")
+
+    today = person.get('local_today')
+
+    try:
+        datetime.date.fromisoformat(today)
+    except (TypeError, ValueError):
+        raise ValueError("participant field 'local_today' must be a YYYY-MM-DD date") from None
+
+    phase = person.get('local_phase')
+
+    if phase not in PHASES:
+        raise ValueError(f"participant field 'local_phase' must be one of {PHASES}")
+
+    for name in ('local_day_number', 'local_hour', 'seconds_left'):
+        value = person.get(name)
+
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ValueError(f"participant field '{name}' must be an integer")
+
+    if not 0 <= person['local_hour'] <= 23:
+        raise ValueError("participant field 'local_hour' must be between 0 and 23")
+
+    return LocalClock(
+        tz=tz,
+        label=ZONE_LABELS[tz],
+        today=today,
+        day_number=person['local_day_number'],
+        phase=phase,
+        hour=person['local_hour'],
+        seconds_left=person['seconds_left'],
+    )
 
 
 def check_participant(person: dict) -> None:

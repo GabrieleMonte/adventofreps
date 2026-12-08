@@ -11,10 +11,15 @@
 --   * The scheduled jobs use the service key and the functions in section 5.
 --
 -- Time
---   * Every "day" is a calendar day in config.tz (America/Chicago).
---   * A check-in belongs to the day on which the database receives it.
+--   * Every athlete has their own day. Day D ends at local midnight (the end of calendar
+--     day D) in the zone in effect for D: the latest row of the timezones table on or
+--     before D, or config.tz (America/Chicago) when there is none. A day begins when the
+--     previous one ends, so an athlete's current day is the first one whose end is still
+--     in the future. An athlete who never leaves Central has plain Central calendar days.
+--   * A check-in belongs to the athlete's day on which the database receives it.
 --   * Elimination is derived from the check-ins (aor_sweep), so it does not depend on
 --     the moment a scheduled job happens to run.
+--   * The leaderboard header and the sign-up deadline stay on config.tz.
 -- =====================================================================================
 
 
@@ -67,7 +72,7 @@ create table if not exists public.commitments (
 
 create table if not exists public.checkins (
   participant_id uuid not null references public.participants (id) on delete cascade,
-  day            date not null,                               -- Central Time calendar day
+  day            date not null,                               -- the athlete's own day
   logged_at      timestamptz not null default now(),
   photo_path     text,                                        -- path inside the photos bucket
   primary key (participant_id, day)
@@ -113,6 +118,34 @@ create table if not exists public.login_attempts (
 create index if not exists login_attempts_email_idx
   on public.login_attempts (email, attempted_at);
 
+-- One row per zone change, like commitments. The zone that applies on a day is the row
+-- with the latest effective_date on or before that day; an athlete with no such row is on
+-- config.tz (Central). The zone chosen at sign-up is stored with effective_date
+-- '-infinity', so that it covers every day. Only the five zones below are offered (the
+-- same list is in aor_validate_tz); none of them changes its clocks before January.
+create table if not exists public.timezones (
+  participant_id uuid not null references public.participants (id) on delete cascade,
+  effective_date date not null,                 -- first day that ends at midnight in tz
+  tz             text not null
+                 check (tz in ('America/New_York', 'America/Chicago', 'America/Denver',
+                               'America/Los_Angeles', 'Europe/Rome')),
+  created_at     timestamptz not null default now(),
+  primary key (participant_id, effective_date)
+);
+
+-- What an athlete has done so far on one of their days: one row per athlete per day.
+-- Units: miles in steps of 0.1, push-ups and sit-ups as whole numbers. An activity that
+-- is not in that day's commitment stays at 0. Totals may exceed the targets.
+create table if not exists public.progress (
+  participant_id uuid not null references public.participants (id) on delete cascade,
+  day            date not null,                               -- the athlete's own day
+  miles          numeric(5, 1) not null default 0 check (miles >= 0),
+  pushups        integer not null default 0 check (pushups >= 0),
+  situps         integer not null default 0 check (situps >= 0),
+  updated_at     timestamptz not null default now(),
+  primary key (participant_id, day)
+);
+
 
 -- =====================================================================================
 -- 2. Row level security: no direct table access for the public key
@@ -125,13 +158,17 @@ alter table public.checkins      enable row level security;
 alter table public.daily_content enable row level security;
 alter table public.email_log     enable row level security;
 alter table public.login_attempts enable row level security;
+alter table public.timezones     enable row level security;
+alter table public.progress      enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
-              public.daily_content, public.email_log, public.login_attempts
+              public.daily_content, public.email_log, public.login_attempts,
+              public.timezones, public.progress
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
-             public.daily_content, public.email_log, public.login_attempts
+             public.daily_content, public.email_log, public.login_attempts,
+             public.timezones, public.progress
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -149,6 +186,7 @@ as $$
   select now() + clock_offset from config
 $$;
 
+-- Today on the Central clock (config.tz): the leaderboard header and the sign-up deadline.
 create or replace function public.aor_today()
 returns date
 language sql stable security definer set search_path = public
@@ -156,7 +194,7 @@ as $$
   select (aor_now() at time zone tz)::date from config
 $$;
 
--- 'before', 'during' or 'after' the challenge.
+-- 'before', 'during' or 'after' the challenge, on the Central clock.
 create or replace function public.aor_phase()
 returns text
 language sql stable security definer set search_path = public
@@ -177,6 +215,95 @@ as $$
   select floor(extract(epoch from
     ((aor_today() + 1)::timestamp at time zone tz) - aor_now()))::integer
   from config
+$$;
+
+-- Raises unless the zone is one of the five on offer (IANA names, as in the timezones
+-- table): Eastern, Central, Mountain, Pacific, Italy.
+create or replace function public.aor_validate_tz(p_tz text)
+returns void
+language plpgsql immutable
+as $$
+begin
+  if p_tz is null or p_tz not in ('America/New_York', 'America/Chicago', 'America/Denver',
+                                  'America/Los_Angeles', 'Europe/Rome') then
+    raise exception 'bad_tz';
+  end if;
+end
+$$;
+
+-- Zone in effect for one athlete on day p_day: the latest timezones row on or before that
+-- day, else config.tz.
+create or replace function public.aor_zone(p_id uuid, p_day date)
+returns text
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(
+    (select z.tz from timezones z
+     where z.participant_id = p_id and z.effective_date <= p_day
+     order by z.effective_date desc limit 1),
+    (select tz from config))
+$$;
+
+-- The instant at which day p_day ends for one athlete: local midnight at the end of that
+-- calendar day, in the zone in effect for it.
+create or replace function public.aor_day_end(p_id uuid, p_day date)
+returns timestamptz
+language sql stable security definer set search_path = public
+as $$
+  select (p_day + 1)::timestamp at time zone aor_zone(p_id, p_day)
+$$;
+
+-- The athlete's current day: the smallest day whose end is still in the future. In
+-- December the five zones lie between UTC-8 and UTC+1, so it is always the UTC date or
+-- one day either side of it, and the ends of consecutive days are at least 15 hours apart
+-- (a switch from Pacific to Italy).
+create or replace function public.aor_local_today(p_id uuid)
+returns date
+language sql stable security definer set search_path = public
+as $$
+  select min(c.day)
+  from (
+    select (aor_now() at time zone 'UTC')::date + n as day
+    from generate_series(-1, 1) as n
+  ) c
+  where aor_day_end(p_id, c.day) > aor_now()
+$$;
+
+-- Seconds until the athlete's current day ends.
+create or replace function public.aor_local_seconds_left(p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select floor(extract(epoch from
+    aor_day_end(p_id, aor_local_today(p_id)) - aor_now()))::integer
+$$;
+
+-- 'before', 'during' or 'after' the challenge, by the athlete's own current day.
+create or replace function public.aor_local_phase(p_id uuid)
+returns text
+language sql stable security definer set search_path = public
+as $$
+  select case
+    when aor_local_today(p_id) < start_date then 'before'
+    when aor_local_today(p_id) > end_date then 'after'
+    else 'during'
+  end
+  from config
+$$;
+
+-- Progress as the pages and the email scripts read it: null for an activity that is not
+-- in the day's commitment (null target), 0 for a chosen one with nothing logged.
+create or replace function public.aor_progress_json(
+  p_target_miles numeric, p_target_pushups integer, p_target_situps integer,
+  p_miles numeric, p_pushups integer, p_situps integer
+)
+returns jsonb
+language sql immutable
+as $$
+  select jsonb_build_object(
+    'miles', case when p_target_miles is not null then coalesce(p_miles, 0) end,
+    'pushups', case when p_target_pushups is not null then coalesce(p_pushups, 0) end,
+    'situps', case when p_target_situps is not null then coalesce(p_situps, 0) end)
 $$;
 
 -- Raises unless the three targets form a valid commitment.
@@ -229,33 +356,34 @@ as $$
 $$;
 
 -- Marks every athlete who missed a finished day as eliminated on the first day missed.
--- Days before an athlete's first day do not count. Idempotent. Returns the number of
--- athletes newly eliminated.
+-- Each athlete is judged on their own clock: every day from their first day up to their
+-- own last finished day (never past the last challenge day). Days before an athlete's
+-- first day do not count. Idempotent. Returns the number of athletes newly eliminated.
 create or replace function public.aor_sweep()
 returns integer
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_start     date;
-  v_last_done date;      -- last challenge day that is completely over
-  v_count     integer;
+  v_start date;
+  v_end   date;
+  v_count integer;
 begin
-  select start_date, least(aor_today() - 1, end_date) into v_start, v_last_done from config;
-
-  if v_last_done < v_start then
-    return 0;
-  end if;
+  select start_date, end_date into v_start, v_end from config;
 
   update participants p
   set eliminated_on = m.first_missed
   from (
     select q.id, min(d.day::date) as first_missed
     from participants q
-    cross join generate_series(v_start::timestamp, v_last_done::timestamp, interval '1 day')
-      as d (day)
+    cross join lateral (
+      -- last day of this athlete that is completely over
+      select least(aor_local_today(q.id) - 1, v_end) as last_done
+    ) t
+    cross join lateral generate_series(
+      greatest(coalesce(q.first_day, v_start), v_start)::timestamp,
+      t.last_done::timestamp, interval '1 day') as d (day)
     left join checkins c on c.participant_id = q.id and c.day = d.day::date
     where q.eliminated_on is null and c.participant_id is null
-      and d.day::date >= coalesce(q.first_day, v_start)
     group by q.id
   ) m
   where p.id = m.id;
@@ -265,7 +393,8 @@ begin
 end
 $$;
 
--- Everything the check-in page needs to know about one athlete.
+-- Everything the check-in page needs to know about one athlete. The day, the phase, the
+-- time left, the check-in and the progress are on the athlete's own clock.
 create or replace function public.aor_participant_state(p_id uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -273,12 +402,14 @@ as $$
 declare
   v_cfg     config;
   v_p       participants;
-  v_today   date := aor_today();
-  v_phase   text := aor_phase();
+  v_today   date := aor_local_today(p_id);
+  v_phase   text := aor_local_phase(p_id);
   v_ref     date;            -- challenge day whose commitment is shown
   v_cur     commitments;
   v_next    commitments;
+  v_next_tz timezones;       -- pending zone switch, if any
   v_checkin checkins;
+  v_done    progress;
   v_days    jsonb;
 begin
   select * into v_cfg from config;
@@ -294,7 +425,12 @@ begin
   where participant_id = p_id and effective_date > v_ref
   order by effective_date limit 1;
 
+  select * into v_next_tz from timezones
+  where participant_id = p_id and effective_date > v_today
+  order by effective_date limit 1;
+
   select * into v_checkin from checkins where participant_id = p_id and day = v_today;
+  select * into v_done from progress where participant_id = p_id and day = v_today;
 
   select coalesce(jsonb_agg(day - v_cfg.start_date + 1 order by day), '[]'::jsonb)
   into v_days from checkins where participant_id = p_id;
@@ -314,7 +450,11 @@ begin
     'total_days', v_cfg.end_date - v_cfg.start_date + 1,
     'start_date', v_cfg.start_date,
     'end_date', v_cfg.end_date,
-    'seconds_left', aor_seconds_left(),
+    'seconds_left', aor_local_seconds_left(p_id),
+    'tz', aor_zone(p_id, v_today),
+    'next_tz', case when v_next_tz.participant_id is null then null else
+      jsonb_build_object('tz', v_next_tz.tz, 'effective_date', v_next_tz.effective_date)
+    end,
     'commitment', jsonb_build_object(
       'miles', v_cur.miles, 'pushups', v_cur.pushups, 'situps', v_cur.situps),
     'next_commitment', case when v_next.participant_id is null then null else
@@ -322,6 +462,8 @@ begin
         'miles', v_next.miles, 'pushups', v_next.pushups, 'situps', v_next.situps,
         'effective_date', v_next.effective_date)
     end,
+    'progress', aor_progress_json(
+      v_cur.miles, v_cur.pushups, v_cur.situps, v_done.miles, v_done.pushups, v_done.situps),
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
     'streak', jsonb_array_length(v_days),
@@ -342,8 +484,11 @@ $$;
 -- =====================================================================================
 
 -- Sign up. Returns the personal token and the athlete's state. p_pin is the optional
--- 6-digit code for logging in later with email + code.
+-- 6-digit code for logging in later with email + code. p_tz is the athlete's zone (one of
+-- the five in aor_validate_tz); null means Central. The athlete owes every day from their
+-- own calendar day of joining; the sign-up deadline itself is a Central day.
 drop function if exists public.sign_up(text, text, numeric, integer, integer);
+drop function if exists public.sign_up(text, text, numeric, integer, integer, text);
 
 create or replace function public.sign_up(
   p_email   text,
@@ -351,7 +496,8 @@ create or replace function public.sign_up(
   p_miles   numeric default null,
   p_pushups integer default null,
   p_situps  integer default null,
-  p_pin     text default null
+  p_pin     text default null,
+  p_tz      text default null
 )
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -360,6 +506,7 @@ declare
   v_cfg   config;
   v_email text := lower(btrim(coalesce(p_email, '')));
   v_name  text := btrim(regexp_replace(coalesce(p_name, ''), '\s+', ' ', 'g'));
+  v_tz    text;
   v_p     participants;
 begin
   select * into v_cfg from config;
@@ -386,9 +533,13 @@ begin
     perform aor_validate_pin(p_pin);
   end if;
 
+  v_tz := coalesce(p_tz, v_cfg.tz);
+  perform aor_validate_tz(v_tz);
+
   begin
     insert into participants (email, display_name, first_day)
-    values (v_email, v_name, greatest(aor_today(), v_cfg.start_date))
+    values (v_email, v_name,
+            greatest((aor_now() at time zone v_tz)::date, v_cfg.start_date))
     returning * into v_p;
   exception when unique_violation then
     raise exception 'email_taken';
@@ -396,6 +547,12 @@ begin
 
   if p_pin is not null then
     update participants set pin_hash = aor_pin_hash(v_p.id, p_pin) where id = v_p.id;
+  end if;
+
+  -- An athlete with no timezones row is on config.tz, so Central needs none.
+  if v_tz <> v_cfg.tz then
+    insert into timezones (participant_id, effective_date, tz)
+    values (v_p.id, '-infinity', v_tz);
   end if;
 
   insert into commitments (participant_id, effective_date, miles, pushups, situps)
@@ -424,16 +581,21 @@ begin
 end
 $$;
 
--- Log today. Calling it again is harmless; a photo can be added or replaced later the
--- same day. p_photo_path is '<today>/<uuid>.jpg' inside the photos bucket, or null.
+-- Log today (the athlete's own current day) in one tap: "I did it". Calling it again is
+-- harmless; a photo can be added or replaced later the same day. p_photo_path is
+-- '<today>/<uuid>.jpg' inside the photos bucket, or null. Today's progress of every chosen
+-- activity is raised to at least its target. Returns the state plus completed_now, which
+-- is true when this very call logged the day.
 create or replace function public.check_in(p_token text, p_photo_path text default null)
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_p     participants;
-  v_today date := aor_today();
-  v_phase text := aor_phase();
+  v_p        participants;
+  v_today    date;
+  v_phase    text;
+  v_cur      commitments;
+  v_inserted integer;
 begin
   perform aor_sweep();
   select * into v_p from participants where token = p_token;
@@ -445,6 +607,9 @@ begin
   if v_p.eliminated_on is not null then
     raise exception 'eliminated';
   end if;
+
+  v_today := aor_local_today(v_p.id);
+  v_phase := aor_local_phase(v_p.id);
 
   if v_phase = 'before' then
     raise exception 'not_started';
@@ -462,15 +627,151 @@ begin
 
   insert into checkins (participant_id, day, logged_at, photo_path)
   values (v_p.id, v_today, aor_now(), p_photo_path)
-  on conflict (participant_id, day) do update
-    set photo_path = coalesce(excluded.photo_path, checkins.photo_path);
+  on conflict (participant_id, day) do nothing;
 
-  return aor_participant_state(v_p.id);
+  get diagnostics v_inserted = row_count;
+
+  if v_inserted = 0 and p_photo_path is not null then
+    update checkins set photo_path = p_photo_path
+    where participant_id = v_p.id and day = v_today;
+  end if;
+
+  select * into v_cur from commitments
+  where participant_id = v_p.id and effective_date <= v_today
+  order by effective_date desc limit 1;
+
+  insert into progress (participant_id, day, miles, pushups, situps)
+  values (v_p.id, v_today,
+          coalesce(v_cur.miles, 0), coalesce(v_cur.pushups, 0), coalesce(v_cur.situps, 0))
+  on conflict (participant_id, day) do update
+    set miles = greatest(progress.miles, excluded.miles),
+        pushups = greatest(progress.pushups, excluded.pushups),
+        situps = greatest(progress.situps, excluded.situps),
+        updated_at = now();
+
+  return aor_participant_state(v_p.id) || jsonb_build_object('completed_now', v_inserted = 1);
 end
 $$;
 
--- Change the commitment. It applies from tomorrow (or from day 1 if the challenge has
--- not started), so today is always judged on the commitment it started with.
+-- Add to today's progress of one activity (the athlete's own current day). p_activity is
+-- 'miles', 'pushups' or 'situps' and must be in today's commitment. p_amount is added to
+-- the day's total; a negative amount is a correction, and the total never goes below 0.
+--   miles:   steps of 0.1, one amount up to 100, a day's total up to 200
+--   reps:    whole numbers, one amount up to 5000, a day's total up to 20000
+-- As soon as every chosen activity has reached its target the day is logged, and it stays
+-- logged if a later correction lowers a total. Returns the state plus completed_now, which
+-- is true when this very call logged the day.
+create or replace function public.log_progress(p_token text, p_activity text, p_amount numeric)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p         participants;
+  v_today     date;
+  v_phase     text;
+  v_cur       commitments;
+  v_done      progress;
+  v_target    numeric;       -- today's target for p_activity; null when it is not chosen
+  v_scale     integer;       -- smallest step is 1 / v_scale
+  v_max_step  integer;       -- largest single amount, in miles or reps
+  v_max_total integer;       -- largest total for one day
+  v_total     numeric;
+  v_inserted  integer := 0;
+begin
+  perform aor_sweep();
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  if v_p.eliminated_on is not null then
+    raise exception 'eliminated';
+  end if;
+
+  v_today := aor_local_today(v_p.id);
+  v_phase := aor_local_phase(v_p.id);
+
+  if v_phase = 'before' then
+    raise exception 'not_started';
+  end if;
+
+  if v_phase = 'after' then
+    raise exception 'challenge_over';
+  end if;
+
+  select * into v_cur from commitments
+  where participant_id = v_p.id and effective_date <= v_today
+  order by effective_date desc limit 1;
+
+  v_target := case p_activity
+    when 'miles' then v_cur.miles
+    when 'pushups' then v_cur.pushups
+    when 'situps' then v_cur.situps
+  end;
+
+  if v_target is null then
+    raise exception 'bad_activity';
+  end if;
+
+  if p_activity = 'miles' then
+    v_scale := 10;
+    v_max_step := 100;
+    v_max_total := 200;
+  else
+    v_scale := 1;
+    v_max_step := 5000;
+    v_max_total := 20000;
+  end if;
+
+  if p_amount is null or p_amount = 'NaN'::numeric or p_amount = 0
+     or abs(p_amount) > v_max_step
+     or p_amount * v_scale <> trunc(p_amount * v_scale) then
+    raise exception 'bad_amount';
+  end if;
+
+  -- Lock the day's row, so that two taps at the same moment are both counted.
+  insert into progress (participant_id, day) values (v_p.id, v_today)
+  on conflict (participant_id, day) do nothing;
+
+  select * into v_done from progress
+  where participant_id = v_p.id and day = v_today
+  for update;
+
+  v_total := greatest(p_amount + case p_activity
+    when 'miles' then v_done.miles
+    when 'pushups' then v_done.pushups
+    else v_done.situps
+  end, 0);
+
+  if v_total > v_max_total then
+    raise exception 'bad_amount';
+  end if;
+
+  update progress
+  set miles = case when p_activity = 'miles' then v_total else miles end,
+      pushups = case when p_activity = 'pushups' then v_total::integer else pushups end,
+      situps = case when p_activity = 'situps' then v_total::integer else situps end,
+      updated_at = now()
+  where participant_id = v_p.id and day = v_today
+  returning * into v_done;
+
+  if (v_cur.miles is null or v_done.miles >= v_cur.miles)
+     and (v_cur.pushups is null or v_done.pushups >= v_cur.pushups)
+     and (v_cur.situps is null or v_done.situps >= v_cur.situps) then
+    insert into checkins (participant_id, day, logged_at)
+    values (v_p.id, v_today, aor_now())
+    on conflict (participant_id, day) do nothing;
+
+    get diagnostics v_inserted = row_count;
+  end if;
+
+  return aor_participant_state(v_p.id) || jsonb_build_object('completed_now', v_inserted = 1);
+end
+$$;
+
+-- Change the commitment. It applies from the athlete's next day (or from day 1 if their
+-- challenge has not started), so today is always judged on the commitment it started with.
 create or replace function public.change_commitment(
   p_token   text,
   p_miles   numeric default null,
@@ -483,7 +784,6 @@ as $$
 declare
   v_cfg       config;
   v_p         participants;
-  v_today     date := aor_today();
   v_effective date;
 begin
   perform aor_sweep();
@@ -498,7 +798,7 @@ begin
     raise exception 'eliminated';
   end if;
 
-  v_effective := greatest(v_today + 1, v_cfg.start_date);
+  v_effective := greatest(aor_local_today(v_p.id) + 1, v_cfg.start_date);
 
   if v_effective > v_cfg.end_date then
     raise exception 'challenge_over';
@@ -511,6 +811,55 @@ begin
   on conflict (participant_id, effective_date) do update
     set miles = excluded.miles, pushups = excluded.pushups, situps = excluded.situps,
         created_at = now();
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Change the athlete's time zone. The switch applies from the athlete's next day (or from
+-- day 1 if their challenge has not started): today still ends at midnight in the zone it
+-- started in. Choosing the zone already in effect today cancels a pending switch.
+create or replace function public.set_timezone(p_token text, p_tz text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_cfg       config;
+  v_p         participants;
+  v_today     date;
+  v_effective date;
+begin
+  perform aor_sweep();
+  select * into v_cfg from config;
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  if v_p.eliminated_on is not null then
+    raise exception 'eliminated';
+  end if;
+
+  perform aor_validate_tz(p_tz);
+
+  v_today := aor_local_today(v_p.id);
+
+  -- Whatever was pending is replaced by this choice.
+  delete from timezones where participant_id = v_p.id and effective_date > v_today;
+
+  if p_tz = aor_zone(v_p.id, v_today) then
+    return aor_participant_state(v_p.id);
+  end if;
+
+  v_effective := greatest(v_today + 1, v_cfg.start_date);
+
+  if v_effective > v_cfg.end_date then
+    raise exception 'challenge_over';
+  end if;
+
+  insert into timezones (participant_id, effective_date, tz)
+  values (v_p.id, v_effective, p_tz);
 
   return aor_participant_state(v_p.id);
 end
@@ -574,17 +923,19 @@ begin
 end
 $$;
 
--- Public standings: names, targets, streaks, photos. No emails, no tokens.
+-- Public standings: names, targets, progress, streaks, photos. No emails, no tokens.
+-- The header (phase, today, day_number, seconds_left, sign-up, curve) is on the Central
+-- clock. Each standing row is on that athlete's own current day: targets, progress,
+-- logged_today, photo_path, plus their zone (tz) and their own day_number.
 create or replace function public.leaderboard()
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
   v_cfg      config;
-  v_today    date;
-  v_phase    text;
-  v_ref      date;
-  v_done     integer;      -- number of challenge days completely over
+  v_today    date;         -- Central
+  v_phase    text;         -- Central
+  v_done     integer;      -- number of challenge days completely over on the Central clock
   v_standing jsonb;
   v_out      jsonb;
   v_photos   jsonb;
@@ -595,7 +946,6 @@ begin
 
   v_today := aor_today();
   v_phase := aor_phase();
-  v_ref := least(greatest(v_today, v_cfg.start_date), v_cfg.end_date);
   v_done := greatest(least(v_today - 1, v_cfg.end_date) - v_cfg.start_date + 1, 0);
 
   select coalesce(jsonb_agg(to_jsonb(s) order by s.logged_today desc, lower(s.name)), '[]')
@@ -604,14 +954,21 @@ begin
     select p.display_name as name, c.miles, c.pushups, c.situps,
            (select count(*) from checkins k where k.participant_id = p.id) as streak,
            t.participant_id is not null as logged_today,
-           t.photo_path
+           t.photo_path,
+           aor_zone(p.id, l.today) as tz,
+           l.today - v_cfg.start_date + 1 as day_number,
+           aor_progress_json(c.miles, c.pushups, c.situps, g.miles, g.pushups, g.situps)
+             as progress
     from participants p
+    cross join lateral (select aor_local_today(p.id) as today) l
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
-      where m.participant_id = p.id and m.effective_date <= v_ref
+      where m.participant_id = p.id
+        and m.effective_date <= least(greatest(l.today, v_cfg.start_date), v_cfg.end_date)
       order by m.effective_date desc limit 1
     ) c on true
-    left join checkins t on t.participant_id = p.id and t.day = v_today
+    left join checkins t on t.participant_id = p.id and t.day = l.today
+    left join progress g on g.participant_id = p.id and g.day = l.today
     where p.eliminated_on is null
   ) s;
 
@@ -655,6 +1012,7 @@ begin
     'start_date', v_cfg.start_date,
     'end_date', v_cfg.end_date,
     'seconds_left', aor_seconds_left(),
+    'tz', v_cfg.tz,
     'signup_open', v_today <= v_cfg.signup_deadline,
     'signup_deadline', v_cfg.signup_deadline,
     'remaining', jsonb_array_length(v_standing),
@@ -672,24 +1030,29 @@ $$;
 -- 5. Job API: service key only (scheduled email jobs)
 -- =====================================================================================
 
--- Runs the elimination sweep, then returns every athlete with what the jobs need:
--- email, token, today's commitment, whether today is logged, and which emails were sent.
+-- Runs the elimination sweep, then returns every athlete with what the jobs need. The
+-- top-level keys are on the Central clock. Each athlete is described on their own clock:
+--   tz, local_today, local_day_number, local_phase, local_hour (0 to 23, wall clock in tz),
+--   seconds_left (until the end of their current day),
+--   miles, pushups, situps (commitment), progress and checked_in_today for that day,
+--   emails_sent: kinds sent on that day, plus 'welcome' if it was ever sent.
+-- contents maps each date in use (the athletes' local days and the Central day) to its
+-- daily_content row; a date with no row is absent.
 create or replace function public.job_roster()
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_cfg         config;
-  v_today       date;
-  v_ref         date;
-  v_swept       integer;
-  v_people      jsonb;
+  v_cfg      config;
+  v_today    date;         -- Central
+  v_swept    integer;
+  v_people   jsonb;
+  v_contents jsonb;
 begin
   v_swept := aor_sweep();
   select * into v_cfg from config;
 
   v_today := aor_today();
-  v_ref := least(greatest(v_today, v_cfg.start_date), v_cfg.end_date);
 
   select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at), '[]')
   into v_people
@@ -697,21 +1060,44 @@ begin
     select p.id, p.email, p.display_name as name, p.token, p.created_at,
            p.eliminated_on,
            p.eliminated_on - v_cfg.start_date + 1 as eliminated_day,
+           z.tz,
+           l.today as local_today,
+           l.today - v_cfg.start_date + 1 as local_day_number,
+           case
+             when l.today < v_cfg.start_date then 'before'
+             when l.today > v_cfg.end_date then 'after'
+             else 'during'
+           end as local_phase,
+           extract(hour from aor_now() at time zone z.tz)::integer as local_hour,
+           floor(extract(epoch from aor_day_end(p.id, l.today) - aor_now()))::integer
+             as seconds_left,
            c.miles, c.pushups, c.situps,
-           exists (select 1 from checkins k where k.participant_id = p.id and k.day = v_today)
+           aor_progress_json(c.miles, c.pushups, c.situps, g.miles, g.pushups, g.situps)
+             as progress,
+           exists (select 1 from checkins k where k.participant_id = p.id and k.day = l.today)
              as checked_in_today,
            (select count(*) from checkins k where k.participant_id = p.id) as streak,
            coalesce((
              select jsonb_agg(distinct e.kind) from email_log e
-             where e.participant_id = p.id and (e.day = v_today or e.kind = 'welcome')
+             where e.participant_id = p.id and (e.day = l.today or e.kind = 'welcome')
            ), '[]'::jsonb) as emails_sent
     from participants p
+    cross join lateral (select aor_local_today(p.id) as today) l
+    cross join lateral (select aor_zone(p.id, l.today) as tz) z
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
-      where m.participant_id = p.id and m.effective_date <= v_ref
+      where m.participant_id = p.id
+        and m.effective_date <= least(greatest(l.today, v_cfg.start_date), v_cfg.end_date)
       order by m.effective_date desc limit 1
     ) c on true
+    left join progress g on g.participant_id = p.id and g.day = l.today
   ) r;
+
+  select coalesce(jsonb_object_agg(d.day::text, to_jsonb(d)), '{}'::jsonb)
+  into v_contents
+  from daily_content d
+  where d.day = v_today
+     or d.day in (select (e->>'local_today')::date from jsonb_array_elements(v_people) e);
 
   return jsonb_build_object(
     'phase', aor_phase(),
@@ -724,12 +1110,14 @@ begin
     'newly_eliminated', v_swept,
     'remaining', (select count(*) from participants where eliminated_on is null),
     'total', (select count(*) from participants),
-    'participants', v_people
+    'participants', v_people,
+    'contents', v_contents
   );
 end
 $$;
 
--- Records that an email was sent. Returns false if it was already recorded.
+-- Records that an email was sent, under the athlete's own current day. Returns false if
+-- it was already recorded.
 create or replace function public.job_log_email(
   p_participant_id uuid, p_kind text, p_provider_id text default null
 )
@@ -740,7 +1128,7 @@ declare
   v_count integer;
 begin
   insert into email_log (participant_id, day, kind, provider_id)
-  values (p_participant_id, aor_today(), p_kind, p_provider_id)
+  values (p_participant_id, aor_local_today(p_participant_id), p_kind, p_provider_id)
   on conflict do nothing;
 
   get diagnostics v_count = row_count;
@@ -770,7 +1158,8 @@ begin
 end
 $$;
 
--- The roster (see job_roster) plus today's pre-written morning content, or null.
+-- The roster (see job_roster) plus content: the pre-written morning content of the
+-- Central day, or null. The athletes' own days are in contents.
 create or replace function public.mailer_roster(p_key text)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -802,20 +1191,28 @@ $$;
 
 revoke all on function
   public.aor_now(), public.aor_today(), public.aor_phase(), public.aor_seconds_left(),
+  public.aor_validate_tz(text), public.aor_zone(uuid, date), public.aor_day_end(uuid, date),
+  public.aor_local_today(uuid), public.aor_local_seconds_left(uuid),
+  public.aor_local_phase(uuid),
+  public.aor_progress_json(numeric, integer, integer, numeric, integer, integer),
   public.aor_validate_commitment(numeric, integer, integer), public.aor_sweep(),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
-  public.sign_up(text, text, numeric, integer, integer, text), public.get_me(text),
-  public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
+  public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
+  public.check_in(text, text), public.log_progress(text, text, numeric),
+  public.change_commitment(text, numeric, integer, integer),
+  public.set_timezone(text, text),
   public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text),
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)
 from public, anon, authenticated;
 
 grant execute on function
-  public.sign_up(text, text, numeric, integer, integer, text), public.get_me(text),
+  public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
   public.set_pin(text, text), public.log_in(text, text),
-  public.check_in(text, text), public.change_commitment(text, numeric, integer, integer),
+  public.check_in(text, text), public.log_progress(text, text, numeric),
+  public.change_commitment(text, numeric, integer, integer),
+  public.set_timezone(text, text),
   public.leaderboard(), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)
 to anon, authenticated;
@@ -826,7 +1223,28 @@ to service_role;
 
 
 -- =====================================================================================
--- 7. Photo storage (Supabase only): public bucket, uploads allowed, JPEG up to 3 MB
+-- 7. Progress for the check-ins made before progress existed
+--    Placed after the functions, so that it also covers a check-in made while this file
+--    was being applied.
+-- =====================================================================================
+
+-- Every check-in made before progress existed was an "I did it": give each of them a
+-- progress row at that day's targets, which is what check_in writes now. This only adds
+-- rows for check-ins that have none; it never changes a row that exists.
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select k.participant_id, k.day,
+       coalesce(c.miles, 0), coalesce(c.pushups, 0), coalesce(c.situps, 0)
+from public.checkins k
+join lateral (
+  select m.miles, m.pushups, m.situps from public.commitments m
+  where m.participant_id = k.participant_id and m.effective_date <= k.day
+  order by m.effective_date desc limit 1
+) c on true
+on conflict (participant_id, day) do nothing;
+
+
+-- =====================================================================================
+-- 8. Photo storage (Supabase only): public bucket, uploads allowed, JPEG up to 3 MB
 -- =====================================================================================
 
 do $$

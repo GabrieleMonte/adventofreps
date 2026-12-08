@@ -1,12 +1,14 @@
-// Check-in page: today's target, the "I did it" button, optional photo, change commitment.
+// Check-in page: today's target and progress, the "I did it" button, optional photo, change
+// commitment, change time zone.
 
 import {
   api, forgetToken, photoUrl, readToken, rememberToken, storedToken, uploadPhoto,
 } from './api.js';
 import { confetti } from './confetti.js';
+import { buildProgress } from './progress.js';
 import {
-  ICONS, buildCalendar, buildPicker, chosen, describe, el, formatDate, formatTimeLeft,
-  formatValue, plural, writeSummary,
+  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatDate, formatTimeLeft,
+  formatValue, plural, writeSummary, zoneOf, zoneTime,
 } from './ui.js';
 
 const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
@@ -19,8 +21,12 @@ const VIEWS = ['nolink', 'before', 'todo', 'done', 'out', 'finisher'];
 let token = readToken();
 let state = null;
 let loadedAt = 0;            // performance.now() when `state` arrived
-let pendingPhoto = null;     // JPEG blob chosen before tapping "I did it"
+let pendingPhoto = null;     // JPEG blob chosen before the day was logged
 let celebrated = false;
+let busy = false;            // a check-in or progress call is in flight
+let lastChange = null;       // { key, amount, day }: what "Undo" would take back
+let addingMore = false;      // done view: the "Add more" buttons are open
+const progressLists = {};    // view name -> { signature, update, fail, clearErrors }
 
 // ---------------------------------------------------------------------------------------
 // Small render helpers
@@ -47,7 +53,7 @@ function show(view) {
     $(`view-${name}`).hidden = name !== view;
   }
   if (view === 'nolink') {
-    for (const id of ['calendar-section', 'change-section', 'pin-section']) {
+    for (const id of ['calendar-section', 'change-section', 'tz-section', 'pin-section']) {
       $(id).hidden = true;
     }
   }
@@ -71,7 +77,9 @@ function render({ celebrate = false } = {}) {
   const during = s.phase === 'during';
 
   fill('standing', `${s.remaining} still standing`);
+  fill('zone-time', zoneTime(s.tz));
   fillTargets(s.commitment);
+  renderProgress();
 
   if (s.status === 'eliminated') {
     fill('out-label', `Out on day ${s.eliminated_day}`);
@@ -114,6 +122,8 @@ function render({ celebrate = false } = {}) {
     $('change-pending').textContent = `From tomorrow: ${describe(s.next_commitment)}.`;
   }
 
+  renderZone(canChange);
+
   // The log-in code can be set or changed by anyone who is logged in.
   $('pin-section').hidden = false;
   $('pin-open').textContent = s.has_pin ? 'Change my 6-digit code' : 'Set my 6-digit code';
@@ -146,11 +156,52 @@ function renderDone() {
   }
 }
 
+// Today's progress rows. They are built once per view, day and commitment and then only
+// updated, so an open "Other amount" field and the keyboard focus survive a refresh.
+function renderProgress() {
+  const s = state;
+  const view = s.checked_in_today ? 'done' : 'todo';
+
+  // An older database sends no progress: the plain targets stay and the rows are hidden.
+  const tracked = Boolean(s.progress) && typeof s.progress === 'object';
+  $('todo-targets').hidden = tracked;
+  $('todo-progress').hidden = !tracked;
+  $('todo-hint').hidden = !tracked;
+  $('done-today').hidden = !tracked;
+  if (!tracked || s.status !== 'active' || s.phase !== 'during') {
+    return;
+  }
+
+  const signature = JSON.stringify([s.today, s.commitment]);
+  if (!progressLists[view] || progressLists[view].signature !== signature) {
+    progressLists[view] = {
+      signature,
+      ...buildProgress($(`${view}-progress`), s.commitment, {
+        compact: view === 'done', onAdd: addProgress, onUndo: undoLastChange,
+      }),
+    };
+  }
+
+  progressLists[view].update(s.progress, {
+    busy,
+    open: view === 'todo' || addingMore,
+    undo: lastChange && lastChange.day === s.today ? lastChange : null,
+  });
+
+  $('more-open').textContent = addingMore ? 'Close' : 'Add more';
+  $('more-open').setAttribute('aria-expanded', String(addingMore));
+}
+
 // ---------------------------------------------------------------------------------------
 // Load and keep fresh
 // ---------------------------------------------------------------------------------------
 
 function accept(newState, options) {
+  // A new day starts clean: nothing to undo, and the done view is calm again.
+  if (state && newState.today !== state.today) {
+    lastChange = null;
+    addingMore = false;
+  }
   state = newState;
   loadedAt = performance.now();
   render(options);
@@ -187,7 +238,7 @@ async function load() {
 
 // The countdown, and a reload when midnight passes or the tab comes back to the front.
 setInterval(() => {
-  if (!state || state.phase !== 'during') {
+  if (!state || state.phase !== 'during' || busy) {
     return;
   }
   if (secondsLeft() <= 0) {
@@ -198,7 +249,7 @@ setInterval(() => {
 }, CLOCK_TICK_MS);
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible' && state) {
+  if (document.visibilityState === 'visible' && state && !busy) {
     load();
   }
 });
@@ -265,13 +316,19 @@ $('photo-input').addEventListener('change', async () => {
     return;
   }
 
-  // Not logged yet: keep the photo and send it with "I did it".
+  // Not logged yet: keep the photo and send it when the day is logged.
   pendingPhoto = blob;
   showError('todo-error', '');
   $('photo-thumb').src = URL.createObjectURL(blob);
   $('photo-thumb').hidden = false;
   $('photo-add-text').textContent = 'Change the photo';
 });
+
+function clearPendingPhoto() {
+  pendingPhoto = null;
+  $('photo-thumb').hidden = true;
+  $('photo-add-text').textContent = 'Add a selfie or photo';
+}
 
 async function addPhotoToLoggedDay(blob) {
   showError('done-error', '');
@@ -292,7 +349,7 @@ async function addPhotoToLoggedDay(blob) {
 
 $('did-it').addEventListener('click', async () => {
   const button = $('did-it');
-  button.disabled = true;
+  setBusy(true);
   button.textContent = 'Logging…';
   showError('todo-error', '');
 
@@ -309,7 +366,7 @@ $('did-it').addEventListener('click', async () => {
 
   try {
     accept(await api.checkIn(token, photoPath), { celebrate: true });
-    pendingPhoto = null;
+    clearPendingPhoto();
     window.scrollTo({ top: 0, behavior: 'smooth' });
     if (photoFailed) {
       showError('done-error',
@@ -322,8 +379,87 @@ $('did-it').addEventListener('click', async () => {
     }
   }
 
-  button.disabled = false;
   button.textContent = 'I did it';
+  setBusy(false);
+});
+
+// ---------------------------------------------------------------------------------------
+// Progress during the day: quick-add buttons, "Other amount", "Undo", "Add more"
+// ---------------------------------------------------------------------------------------
+
+// One call at a time: "I did it" and every progress button wait for the one in flight.
+function setBusy(on) {
+  busy = on;
+  $('did-it').disabled = on;
+  if (state) {
+    renderProgress();
+  }
+}
+
+// Adds `amount` (negative to take some off) to today's total. Resolves true when saved.
+async function addProgress(key, amount, { isUndo = false } = {}) {
+  if (busy) {
+    return false;
+  }
+
+  const before = state;
+  const list = progressLists[before.checked_in_today ? 'done' : 'todo'];
+  list.clearErrors();
+  setBusy(true);
+
+  let result;
+  try {
+    result = await api.logProgress(token, key, amount);
+  } catch (error) {
+    setBusy(false);
+    list.fail(key, error.message);
+    if (['eliminated', 'challenge_over', 'not_started'].includes(error.code)) {
+      load();
+    }
+    return false;
+  }
+
+  // "Undo" takes back what the total really moved by: a total never goes below zero.
+  const sameDay = result.today === before.today;
+  const moved = sameDay && result.progress && before.progress
+    ? Math.round((Number(result.progress[key]) - Number(before.progress[key] ?? 0)) * 10) / 10
+    : 0;
+  lastChange = isUndo || !moved ? null : { key, amount: moved, day: result.today };
+
+  // Reaching the last target logs the day: celebrate exactly as "I did it" does.
+  const completed = result.completed_now === true
+    || (sameDay && !before.checked_in_today && result.checked_in_today === true);
+
+  busy = false;
+  $('did-it').disabled = false;
+  accept(result, { celebrate: completed });
+
+  if (completed) {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    await attachPendingPhoto();
+  }
+  return true;
+}
+
+function undoLastChange() {
+  if (lastChange) {
+    addProgress(lastChange.key, -lastChange.amount, { isUndo: true });
+  }
+}
+
+// A photo picked before the day was complete is attached as a late photo would be.
+async function attachPendingPhoto() {
+  if (!pendingPhoto) {
+    return;
+  }
+  const blob = pendingPhoto;
+  clearPendingPhoto();
+  await addPhotoToLoggedDay(blob);
+}
+
+$('more-open').addEventListener('click', () => {
+  addingMore = !addingMore;
+  renderProgress();
 });
 
 // ---------------------------------------------------------------------------------------
@@ -377,6 +513,121 @@ $('change-save').addEventListener('click', async () => {
     showError('change-error', error.message);
   }
   button.disabled = false;
+});
+
+// ---------------------------------------------------------------------------------------
+// Time zone: a switch starts the next day; the current zone again cancels it
+// ---------------------------------------------------------------------------------------
+
+// "tomorrow" during the challenge; before it starts a switch applies from the first day.
+function zoneStart() {
+  return state.phase === 'before' ? 'day 1' : 'tomorrow';
+}
+
+function renderZone(canSwitch) {
+  const s = state;
+
+  // An older database sends no zone: everyone is on Central and there is nothing to change.
+  const shown = canSwitch && Boolean(s.tz);
+  $('tz-section').hidden = !shown;
+  if (!shown) {
+    return;
+  }
+
+  const current = zoneOf(s.tz);
+  const pending = s.next_tz && s.next_tz.tz !== s.tz ? s.next_tz : null;
+
+  $('tz-current').textContent = current.label;
+  $('tz-pending').hidden = !pending;
+  if (pending) {
+    const start = zoneStart();
+    $('tz-pending-text').textContent = `From ${start}: ${zoneTime(pending.tz)}.`;
+    $('tz-keep').textContent = `Stay on ${current.label}`;
+    $('tz-saved').hidden = true;
+  }
+}
+
+function selectedZone() {
+  const picked = $('tz-picker').querySelector('input:checked');
+  return picked ? picked.value : null;
+}
+
+// Nothing to save while the choice is the zone that is already set to apply.
+function refreshZoneSave() {
+  const s = state;
+  const applies = s.next_tz ? s.next_tz.tz : s.tz;
+  $('tz-save').disabled = selectedZone() === applies;
+}
+
+$('tz-open').addEventListener('click', () => {
+  const s = state;
+  const current = zoneOf(s.tz);
+  const pending = s.next_tz && s.next_tz.tz !== s.tz ? s.next_tz.tz : null;
+
+  $('tz-picker').replaceChildren(...ZONES.map((zone) => {
+    const note = zone.tz === s.tz ? 'today' : zone.tz === pending ? `from ${zoneStart()}` : '';
+    return el('label', { class: 'zone-option' },
+      el('input', {
+        type: 'radio', name: 'tz-choice', value: zone.tz, checked: zone.tz === (pending || s.tz),
+        onchange: refreshZoneSave,
+      }),
+      el('span', { class: 'dot', 'aria-hidden': 'true' }),
+      el('span', { class: 'zone-name' }, zone.label),
+      el('span', { class: 'small muted' }, zone.city),
+      note && el('span', { class: 'zone-note caption muted' }, note));
+  }));
+
+  const rule = s.phase === 'before'
+    ? 'It applies from day 1.'
+    : `It starts tomorrow. Today still ends at midnight, ${zoneTime(s.tz)}.`;
+  $('tz-when').textContent = pending
+    ? `${rule} Pick ${current.label} again to cancel the change.` : rule;
+
+  showError('tz-error', '');
+  showError('tz-keep-error', '');
+  refreshZoneSave();
+  $('tz-saved').hidden = true;
+  $('tz-panel').hidden = false;
+  $('tz-open').hidden = true;
+  $('tz-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
+});
+
+function closeZone() {
+  $('tz-panel').hidden = true;
+  $('tz-open').hidden = false;
+}
+
+$('tz-cancel').addEventListener('click', closeZone);
+
+async function saveZone(tz, button, errorId) {
+  button.disabled = true;
+  showError('tz-error', '');
+  showError('tz-keep-error', '');
+
+  try {
+    accept(await api.setTimezone(token, tz));
+    closeZone();
+    if (!state.next_tz) {
+      $('tz-saved').textContent = `Saved. You are on ${zoneTime(state.tz)}.`;
+      $('tz-saved').hidden = false;
+    }
+    $('tz-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } catch (error) {
+    showError(errorId, error.message);
+    if (['eliminated', 'challenge_over'].includes(error.code)) {
+      load();
+    }
+  }
+  button.disabled = false;
+}
+
+$('tz-save').addEventListener('click', () => {
+  saveZone(selectedZone(), $('tz-save'), 'tz-error');
+});
+
+// The shortcut next to "From tomorrow: ...": the current zone again cancels the switch.
+$('tz-keep').addEventListener('click', () => {
+  saveZone(state.tz, $('tz-keep'), 'tz-keep-error');
 });
 
 // ---------------------------------------------------------------------------------------

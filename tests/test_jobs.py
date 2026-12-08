@@ -23,6 +23,12 @@ PUBLIC_KEY = 'sb_publishable_test'
 DB_URL = 'https://db.example.test'
 GIF_URL = 'https://media.giphy.com/media/abc123/giphy.gif'
 GIF_BYTES = b'GIF89a' + bytes(range(256)) * 8
+NEXT_GIF_URL = 'https://media.giphy.com/media/def456/giphy.gif'     # the following day's GIF
+NEXT_GIF_BYTES = b'GIF89a' + bytes(range(255, -1, -1)) * 4
+TODAY = '2026-12-15'            # day 9 of the challenge
+TOMORROW = '2026-12-16'
+CLOCK_FIELDS = ('tz', 'local_today', 'local_day_number', 'local_phase', 'local_hour',
+                'seconds_left')
 ENV_NAMES = ('AOR_MAILER_KEY', 'AOR_REST_URL', 'AOR_PUBLIC_KEY', 'SITE_URL')
 HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'eliminated': 3000,
                'finisher': 3000}
@@ -33,7 +39,11 @@ HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'eliminated'
 # =============================================================================
 
 def person(number, name='Ada', **fields):
-    """One participant record, standing and not logged unless told otherwise."""
+    """One participant record, standing and not logged unless told otherwise.
+
+    The record has no clock of its own (tz, local_today, ...) unless `fields` gives one:
+    make_roster puts every such athlete on Central, on the roster's day.
+    """
     record = {
         'id': f'00000000-0000-4000-8000-{number:012d}',
         'email': f'user{number}@example.com',
@@ -74,10 +84,33 @@ def content_row(**fields):
     return row
 
 
-def make_roster(people, phase='during', day_number=9, seconds_left=4200, content='default'):
+def on_own_clock(record, phase, day_number, seconds_left, hour):
+    """A copy of the record with the Central clock of the roster where it has none."""
+    central = {
+        'tz': 'America/Chicago',
+        'local_today': TODAY,
+        'local_day_number': day_number,
+        'local_phase': phase,
+        'local_hour': hour,
+        'seconds_left': seconds_left,
+        'progress': {
+            name: None if record[name] is None else 0 for name in ('miles', 'pushups', 'situps')
+        },
+    }
+    return {**central, **record}
+
+
+def make_roster(people, phase='during', day_number=9, seconds_left=4200, content='default',
+                hour=7, contents=None):
+    """A roster on the Central day 2026-12-15. `contents` defaults to that day's `content`."""
+    row = content_row() if content == 'default' else content
+
+    if contents is None:
+        contents = {} if row is None else {TODAY: row}
+
     return {
         'phase': phase,
-        'today': '2026-12-15',
+        'today': TODAY,
         'day_number': day_number,
         'total_days': 25,
         'start_date': '2026-12-07',
@@ -86,8 +119,25 @@ def make_roster(people, phase='during', day_number=9, seconds_left=4200, content
         'newly_eliminated': 0,
         'remaining': sum(p['eliminated_on'] is None for p in people),
         'total': len(people),
-        'participants': people,
-        'content': content_row() if content == 'default' else content,
+        'participants': [
+            on_own_clock(p, phase, day_number, seconds_left, hour) for p in people
+        ],
+        'content': row,
+        'contents': contents,
+    }
+
+
+def in_zone(tz, hour, seconds_left=None, today=TODAY, day_number=9, phase='during'):
+    """Clock fields of an athlete in another zone, to pass to person().
+
+    Unless given, seconds_left is the time from `hour` o'clock to midnight.
+    """
+    if seconds_left is None:
+        seconds_left = (24 - hour) * 3600
+
+    return {
+        'tz': tz, 'local_today': today, 'local_day_number': day_number, 'local_phase': phase,
+        'local_hour': hour, 'seconds_left': seconds_left,
     }
 
 
@@ -139,6 +189,9 @@ class FakeHttp:
                 raise self.gif_reply
             return self.gif_reply
 
+        if url == NEXT_GIF_URL:
+            return FakeResponse(200, raw=NEXT_GIF_BYTES)
+
         if kwargs['json'].get('p_key') != MAILER_KEY:
             return FakeResponse(400, {'code': 'P0001', 'message': 'bad_key', 'details': None})
 
@@ -189,11 +242,14 @@ def prepare(job, roster, out_dir):
     return summary, records
 
 
-def render_all(name='Ada', gif=True):
+def render_all(name='Ada', gif=True, tz='America/Chicago'):
     """One email of each kind, keyed by kind."""
-    somebody = person(1, name=name, miles=10.0, pushups=500, situps=500,
-                      eliminated_day=8, streak=7)
-    roster = make_roster([somebody, person(2)])
+    roster = make_roster([
+        person(1, name=name, miles=10.0, pushups=500, situps=500, eliminated_day=8, streak=7,
+               tz=tz),
+        person(2),
+    ])
+    somebody = roster['participants'][0]
     content = emails.DailyContent.from_row(roster['content'])
 
     return {
@@ -328,8 +384,9 @@ def test_last_call_goes_to_standing_athletes_who_have_not_logged():
 ])
 def test_last_call_window(phase, seconds_left, expected):
     roster = make_roster([person(1)], phase=phase, seconds_left=seconds_left)
+    clock = common.local_clock(roster['participants'][0])
 
-    assert mailer.in_last_call_window(roster) is expected
+    assert mailer.in_last_call_window(clock) is expected
     assert bool(mailer.select_last_call(roster)) is expected
 
 
@@ -365,6 +422,8 @@ def test_prepare_morning_writes_numbered_files_and_a_summary(monkeypatch, tmp_pa
     out_dir = tmp_path / 'out'
     out_dir.mkdir()
     (out_dir / '007.json').write_text('{}')          # left over from an earlier run
+    (out_dir / 'gif.gif').write_bytes(b'old')        # written by the version before zones
+    (out_dir / 'gif_2026-12-14.gif').write_bytes(b'old')
     (out_dir / 'notes.txt').write_text('keep me')
 
     summary, records = prepare('morning', make_roster(people), out_dir)
@@ -377,9 +436,11 @@ def test_prepare_morning_writes_numbered_files_and_a_summary(monkeypatch, tmp_pa
                                                              '004.json']
     assert all(Path(path).is_absolute() for path in summary['files'])
     assert summary['note'] == (
-        '1 welcome, 2 morning, 1 eliminated; GIF attached (0.0 MB); 1 skipped (already sent)'
+        '1 welcome, 2 morning, 1 eliminated; GIF for 2026-12-15 attached (0.0 MB); '
+        '1 skipped (already sent)'
     )
     assert not (out_dir / '007.json').exists() and (out_dir / 'notes.txt').exists()
+    assert sorted(path.name for path in out_dir.glob('*.gif')) == ['gif_2026-12-15.gif']
 
     assert [(r['kind'], r['to']) for r in records] == [
         ('welcome', 'user2@example.com'), ('morning', 'user1@example.com'),
@@ -401,7 +462,7 @@ def test_gif_is_attached_inline_by_file_reference(monkeypatch, tmp_path):
     http = install(monkeypatch)
     summary, records = prepare('morning', make_roster([person(1), person(2)]), tmp_path / 'out')
 
-    gif_path = (tmp_path / 'out' / 'gif.gif').resolve()
+    gif_path = (tmp_path / 'out' / 'gif_2026-12-15.gif').resolve()
     digest = hashlib.sha256(GIF_BYTES).hexdigest()
 
     assert gif_path.read_bytes() == GIF_BYTES
@@ -437,8 +498,8 @@ def test_morning_goes_out_without_the_gif_when_the_download_fails(
     summary, records = prepare('morning', make_roster([person(1)]), tmp_path / 'out')
 
     assert summary['count'] == 1
-    assert summary['note'] == f'1 morning; no GIF: {reason}'
-    assert not (tmp_path / 'out' / 'gif.gif').exists()
+    assert summary['note'] == f'1 morning; no GIF for 2026-12-15: {reason}'
+    assert list((tmp_path / 'out').glob('*.gif')) == []
     assert records[0]['attachments'] == []
     assert '<img' not in records[0]['html'] and 'GIPHY' not in records[0]['html']
     assert 'Least daylight. Same reps.' in records[0]['html']
@@ -449,7 +510,7 @@ def test_content_without_a_gif_address_needs_no_download(monkeypatch, tmp_path):
     roster = make_roster([person(1)], content=content_row(gif_url=None))
     summary, records = prepare('morning', roster, tmp_path / 'out')
 
-    assert summary['note'] == '1 morning; no GIF today'
+    assert summary['note'] == '1 morning; no GIF for 2026-12-15'
     assert records[0]['attachments'] == [] and http.calls == []
 
 
@@ -463,6 +524,7 @@ def test_missing_content_falls_back_to_the_generic_text(monkeypatch, tmp_path, c
     assert 'generic text used' in summary['note'] and '2026-12-15' in summary['note']
     assert records[0]['subject'] == 'Day 9: your target is waiting'
     assert mailer.GENERIC_HEADLINE in records[0]['html']
+    assert 'The deadline is midnight, Central time.' in records[0]['html']
     assert records[0]['attachments'] == [] and http.calls == []
 
 
@@ -494,7 +556,7 @@ def test_prepare_last_call_and_its_window(monkeypatch, tmp_path):
     early, records = prepare('last_call', make_roster(people, seconds_left=61200), tmp_path / 'out')
 
     assert early['count'] == 0 and early['files'] == [] and records == []
-    assert early['note'] == 'outside the last-call window (phase during, 61200 s left in the day)'
+    assert early['note'] == 'nobody is in the last 90 minutes of their day'
     assert list((tmp_path / 'out').iterdir()) == []      # the earlier 001.json was cleared
     assert http.calls == []
 
@@ -545,7 +607,7 @@ def test_cli_prepare_exits_zero_when_there_is_nothing_to_send(monkeypatch, tmp_p
 
     summary = json.loads(capsys.readouterr().out)
     assert summary['count'] == 0 and summary['files'] == []
-    assert summary['note'] == 'no morning email today (phase before, day 0)'
+    assert summary['note'] == 'no morning email today (Central: phase before, day 0)'
 
 
 def test_cli_prepare_from_a_fixture_needs_no_key_and_no_database(monkeypatch, tmp_path, capsys):
@@ -728,10 +790,10 @@ def test_names_are_html_escaped_in_every_email():
 
 
 def test_daily_content_is_html_escaped_and_in_order():
-    somebody = person(1, pushups=100, situps=200)
-    roster = make_roster([somebody, person(2)], content=content_row(
+    roster = make_roster([person(1, pushups=100, situps=200), person(2)], content=content_row(
         headline='Reps <now> & later', gif_query="tired 'dog'", body='One.\nTwo.\n\n Three. \n'
     ))
+    somebody = roster['participants'][0]
     content = emails.DailyContent.from_row(roster['content'])
     email = emails.render_morning(somebody, roster, content, SITE, gif_attached=True)
     page = email.html
@@ -755,7 +817,7 @@ def test_daily_content_is_html_escaped_and_in_order():
 
 @pytest.mark.parametrize('gif', [True, False])
 def test_html_survives_the_gmail_connector(gif):
-    for kind, email in render_all(gif=gif).items():
+    for kind, email in render_all(gif=gif, tz='Europe/Rome').items():
         page = email.html
 
         assert not re.search(r'background\s*:', page), kind         # the shorthand is stripped
@@ -785,9 +847,10 @@ def test_html_stays_within_the_size_limits():
     assert len(longest_name) == 30
 
     for gif in (True, False):
-        for kind, email in render_all(name=longest_name, gif=gif).items():
-            size = len(email.html.encode('utf-8'))
-            assert size < HTML_LIMITS[kind], f'{kind}: {size} bytes'
+        for tz in common.ZONE_LABELS:
+            for kind, email in render_all(name=longest_name, gif=gif, tz=tz).items():
+                size = len(email.html.encode('utf-8'))
+                assert size < HTML_LIMITS[kind], f'{kind} in {tz}: {size} bytes'
 
 
 def test_buttons_and_links_by_kind():
@@ -812,3 +875,401 @@ def test_buttons_and_links_by_kind():
 ])
 def test_last_call_states_the_time_left(seconds_left, phrase):
     assert emails.time_left_phrase(seconds_left) == phrase
+
+
+# =============================================================================
+# Time zones: every athlete on their own clock
+# =============================================================================
+
+ROME = 'Europe/Rome'
+PACIFIC = 'America/Los_Angeles'
+EASTERN = 'America/New_York'
+
+
+def test_local_clock_reads_the_athlete_fields():
+    record = person(1, **in_zone(ROME, hour=23, seconds_left=3600, today=TOMORROW,
+                                 day_number=10))
+    clock = common.local_clock(record)
+
+    assert clock == common.LocalClock(
+        tz=ROME, label='Italy', today=TOMORROW, day_number=10, phase='during', hour=23,
+        seconds_left=3600,
+    )
+
+
+@pytest.mark.parametrize('field, value', [
+    ('tz', 'Europe/Paris'), ('tz', None), ('local_today', 'tomorrow'), ('local_today', None),
+    ('local_phase', 'soon'), ('local_day_number', '9'), ('local_hour', 24), ('local_hour', -1),
+    ('local_hour', True), ('seconds_left', 12.5), ('seconds_left', None),
+])
+def test_local_clock_names_the_bad_field(field, value):
+    record = person(1, **dict(in_zone(ROME, hour=7), **{field: value}))
+
+    with pytest.raises(ValueError, match=field):
+        common.local_clock(record)
+
+
+def test_a_roster_without_contents_is_refused():
+    roster = make_roster([person(1)])
+    del roster['contents']
+
+    with pytest.raises(common.RosterError, match='contents'):
+        common.validate_roster(roster)
+
+
+@pytest.mark.parametrize('hour, expected', [
+    (6, False), (7, True), (9, True), (11, True), (12, False), (0, False), (23, False),
+])
+def test_due_sends_the_morning_emails_from_7_to_11_local(hour, expected):
+    after = {'today': '2027-01-01', 'day_number': 26, 'phase': 'after'}
+    people = [
+        person(1, checked_in_today=True, **in_zone(ROME, hour=hour)),
+        person(2, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(ROME, hour=hour)),
+        person(3, streak=25, **in_zone(ROME, hour=hour, **after)),
+    ]
+    roster = make_roster(people, hour=0, seconds_left=86400)
+    everyone = [('morning', '1'), ('eliminated', '2'), ('finisher', '3')]
+
+    assert kinds_and_numbers(mailer.plan('due', roster)) == (everyone if expected else [])
+    assert kinds_and_numbers(mailer.plan('morning', roster)) == everyone    # whatever the hour
+
+
+def test_due_at_7_in_italy_reaches_only_the_athletes_in_italy():
+    # Midnight Central: 07:00 in Italy, 01:00 Eastern, 22:00 the evening before on the Pacific.
+    people = [
+        person(1),
+        person(2, **in_zone(ROME, hour=7)),
+        person(3, **in_zone(EASTERN, hour=1)),
+        person(4, **in_zone(PACIFIC, hour=22, today='2026-12-14', day_number=8)),
+    ]
+    roster = make_roster(people, hour=0, seconds_left=86400)
+
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [('morning', '2')]
+
+
+def test_due_last_call_follows_each_athlete_own_midnight():
+    # 22:00 Central: 23:00 Eastern. The Central athlete has two hours left, no last call yet.
+    # Athletes 7 and 8 sit on the edge of the window (90 minutes, in seconds).
+    people = [
+        person(1, seconds_left=7200),
+        person(2, **in_zone(EASTERN, hour=23)),
+        person(3, checked_in_today=True, **in_zone(EASTERN, hour=23)),
+        person(4, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(EASTERN, hour=23)),
+        person(5, **in_zone(EASTERN, hour=23, phase='after', day_number=26)),
+        person(6, **in_zone(PACIFIC, hour=20)),
+        person(7, **in_zone(EASTERN, hour=22, seconds_left=5400)),
+        person(8, **in_zone(EASTERN, hour=22, seconds_left=5401)),
+    ]
+    roster = make_roster(people, hour=22)
+
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [
+        ('last_call', '2'), ('last_call', '7'),
+    ]
+    assert kinds_and_numbers(mailer.plan('last_call', roster)) == [
+        ('last_call', '2'), ('last_call', '7'),
+    ]
+
+
+def test_due_tells_who_fell_on_their_own_yesterday():
+    # 01:00 Central on day 9: 08:00 in Italy (day 9), 23:00 on the Pacific coast (day 8).
+    people = [
+        person(1, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(ROME, hour=8)),
+        person(2, eliminated_on='2026-12-10', eliminated_day=4, **in_zone(ROME, hour=8)),
+        person(3, eliminated_on='2026-12-13', eliminated_day=7,
+               **in_zone(PACIFIC, hour=23, today='2026-12-14', day_number=8)),
+        person(4, eliminated_on='2026-12-14', eliminated_day=8),
+    ]
+    roster = make_roster(people, hour=1, seconds_left=82800)
+
+    # Athlete 3 fell on their yesterday too, but it is not morning for them; athlete 4
+    # (Central) fell yesterday and hears about it at 07:00 Central.
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [('eliminated', '1')]
+    assert kinds_and_numbers(mailer.plan('morning', roster)) == [
+        ('eliminated', '1'), ('eliminated', '3'), ('eliminated', '4'),
+    ]
+
+
+def test_due_on_the_day_after_the_end_follows_each_athlete():
+    # 01:00 Central on January 1: 08:00 in Italy, and 23:00 on December 31 on the Pacific.
+    after = {'today': '2027-01-01', 'day_number': 26, 'phase': 'after'}
+    last_day = {'today': '2026-12-31', 'day_number': 25}
+    people = [
+        person(1, streak=25, **in_zone(ROME, hour=8, **after)),
+        person(2, eliminated_on='2026-12-31', eliminated_day=25, **in_zone(ROME, hour=8, **after)),
+        person(3, eliminated_on='2026-12-20', eliminated_day=14, **in_zone(ROME, hour=8, **after)),
+        person(4, streak=25, emails_sent=[], **in_zone(ROME, hour=8, **after)),
+        person(5, streak=24, **in_zone(PACIFIC, hour=23, **last_day)),
+        person(6, streak=25, checked_in_today=True, **in_zone(PACIFIC, hour=23, **last_day)),
+        person(7, streak=25),                                   # Central: finisher at 07:00
+    ]
+    roster = make_roster(people, phase='after', day_number=26, hour=1, seconds_left=82800)
+
+    # No welcome for athlete 4: their challenge is over.
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [
+        ('eliminated', '2'), ('finisher', '1'), ('finisher', '4'), ('last_call', '5'),
+    ]
+
+    # Two days later nobody gets anything.
+    later = {'today': '2027-01-02', 'day_number': 27, 'phase': 'after'}
+    people = [person(1, streak=25, **in_zone(ROME, hour=8, **later)),
+              person(2, eliminated_on='2026-12-31', eliminated_day=25,
+                     **in_zone(ROME, hour=8, **later))]
+
+    assert mailer.plan('due', make_roster(people, phase='after', day_number=27)) == []
+
+
+def test_due_sends_a_pending_welcome_at_any_hour_and_first():
+    # 01:00 Central on day 9: 08:00 in Italy, 02:00 Eastern, 23:00 on day 8 on the Pacific.
+    evening = in_zone(PACIFIC, hour=23, today='2026-12-14', day_number=8)
+    people = [
+        person(1, **in_zone(ROME, hour=8)),
+        person(2, emails_sent=[], **in_zone(EASTERN, hour=2)),
+        person(3, emails_sent=[], **in_zone(ROME, hour=8)),
+        person(4, emails_sent=[], **evening),
+        person(5, emails_sent=[], eliminated_on='2026-12-14', eliminated_day=8,
+               **in_zone(ROME, hour=8)),
+    ]
+    roster = make_roster(people, hour=1, seconds_left=82800)
+
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [
+        ('welcome', '2'), ('welcome', '3'), ('welcome', '4'),
+        ('morning', '1'), ('morning', '3'), ('eliminated', '5'), ('last_call', '4'),
+    ]
+
+
+def test_due_skips_what_was_already_sent_on_the_athlete_day():
+    evening = in_zone(PACIFIC, hour=23, today='2026-12-14', day_number=8)
+    people = [
+        person(1, emails_sent=['welcome', 'morning'], **in_zone(ROME, hour=8)),
+        person(2, emails_sent=['welcome', 'last_call'], **evening),
+        person(3, **in_zone(ROME, hour=8)),
+    ]
+    roster = make_roster(people, hour=1, seconds_left=82800)
+
+    assert kinds_and_numbers(mailer.pending(mailer.plan('due', roster))) == [('morning', '3')]
+
+
+def test_one_run_over_two_local_days_attaches_each_day_its_own_gif(monkeypatch, tmp_path):
+    http = install(monkeypatch)
+    # 23:30 Central on day 9 is 06:30 on day 10 in Italy. The explicit morning job has no
+    # hour window, so it writes the morning emails of both days.
+    people = [
+        person(1, name='Rita', **in_zone(ROME, hour=6, today=TOMORROW, day_number=10)),
+        person(2, name='Cleo', checked_in_today=True),
+        person(3, name='Remo', **in_zone(ROME, hour=6, today=TOMORROW, day_number=10)),
+    ]
+    contents = {
+        TODAY: content_row(),
+        TOMORROW: content_row(day=TOMORROW, subject='Day 10: Double digits',
+                              headline='Ten.', gif_url=NEXT_GIF_URL, gif_query='perfect ten'),
+    }
+    out_dir = tmp_path / 'out'
+    roster = make_roster(people, hour=23, seconds_left=1800, contents=contents)
+    summary, records = prepare('morning', roster, out_dir)
+
+    assert summary['note'] == (
+        '3 morning; GIF for 2026-12-15 attached (0.0 MB); GIF for 2026-12-16 attached (0.0 MB)'
+    )
+    assert sorted(http.urls()) == sorted([GIF_URL, NEXT_GIF_URL])      # once per day
+    assert (out_dir / 'gif_2026-12-15.gif').read_bytes() == GIF_BYTES
+    assert (out_dir / 'gif_2026-12-16.gif').read_bytes() == NEXT_GIF_BYTES
+
+    rita, cleo, remo = records
+    next_digest = hashlib.sha256(NEXT_GIF_BYTES).hexdigest()
+    today_digest = hashlib.sha256(GIF_BYTES).hexdigest()
+
+    for record in (rita, remo):
+        assert record['subject'] == 'Day 10: Double digits'
+        assert 'Day 10 of 25' in record['html'] and 'GIF: perfect ten' in record['html']
+        assert record['attachments'] == [{
+            'content': f"sha256:{next_digest}:{(out_dir / 'gif_2026-12-16.gif').resolve()}",
+            'filename': 'today.gif',
+            'mimeType': 'image/gif',
+            'inline': True,
+        }]
+
+    assert cleo['subject'] == 'Day 15: The shortest day of the year'
+    assert 'Day 9 of 25' in cleo['html'] and 'GIF: dark winter morning' in cleo['html']
+    assert cleo['attachments'][0]['content'] == (
+        f"sha256:{today_digest}:{(out_dir / 'gif_2026-12-15.gif').resolve()}"
+    )
+
+
+def test_due_prepares_a_morning_and_a_last_call_in_one_run(monkeypatch, tmp_path):
+    http = install(monkeypatch)
+    # 01:00 Central on day 9: 08:00 in Italy (day 9), 23:00 on the Pacific coast (day 8).
+    people = [
+        person(1, name='Rita', **in_zone(ROME, hour=8)),
+        person(2, name='Cleo'),
+        person(3, name='Paco', pushups=100, progress={'miles': 2, 'pushups': 60, 'situps': None},
+               **in_zone(PACIFIC, hour=23, today='2026-12-14', day_number=8)),
+    ]
+    roster = make_roster(people, hour=1, seconds_left=82800)
+    summary, records = prepare('due', roster, tmp_path / 'out')
+
+    assert summary['job'] == 'due'
+    assert summary['note'] == '1 morning, 1 last_call; GIF for 2026-12-15 attached (0.0 MB)'
+    assert [(r['kind'], r['to']) for r in records] == [
+        ('morning', 'user1@example.com'), ('last_call', 'user3@example.com'),
+    ]
+    assert http.urls() == [GIF_URL]
+
+    rita, paco = records
+    assert 'Day 9 of 25' in rita['html'] and len(rita['attachments']) == 1
+
+    assert paco['attachments'] == [] and 'Day 8 of 25' in paco['html']
+    assert paco['subject'] == 'Last call: one hour left to log today'
+    assert 'your day closes at midnight, Pacific time.' in paco['html']
+    assert 'Still to do: 1 mile and 40 push-ups.' in paco['html']
+    assert 'Still to do: 1 mile and 40 push-ups.' in paco['text']
+
+
+def test_a_day_without_content_gets_the_generic_text_with_the_athlete_deadline(
+        monkeypatch, tmp_path):
+    http = install(monkeypatch)
+    people = [
+        person(1, **in_zone(ROME, hour=6, today=TOMORROW, day_number=10)),
+        person(2, checked_in_today=True),
+    ]
+    roster = make_roster(people, content=content_row(gif_url=None), hour=23, seconds_left=1800)
+    summary, records = prepare('morning', roster, tmp_path / 'out')
+
+    assert summary['note'] == (
+        '2 morning; no GIF for 2026-12-15; no content row for 2026-12-16: generic text used'
+    )
+    assert records[0]['subject'] == 'Day 10: your target is waiting'
+    assert 'The deadline is midnight, Italy time.' in records[0]['html']
+    assert records[1]['subject'] == 'Day 15: The shortest day of the year'
+    assert http.calls == []
+
+
+def test_due_with_nothing_to_send(monkeypatch, tmp_path):
+    http = install(monkeypatch)
+    people = [person(1), person(2, **in_zone(ROME, hour=22, seconds_left=7200))]
+    summary, records = prepare('due', make_roster(people, hour=15, seconds_left=32400),
+                               tmp_path / 'out')
+
+    assert (summary['count'], summary['files'], records) == (0, [], [])
+    assert summary['note'] == 'nothing is due right now'
+    assert http.calls == []
+
+
+def test_a_record_without_a_readable_clock_is_left_out_and_named(monkeypatch, tmp_path, caplog):
+    install(monkeypatch)
+    people = [person(1), person(2, tz='Europe/Paris'), person(3)]
+    summary, records = prepare('due', make_roster(people, seconds_left=61200), tmp_path / 'out')
+
+    assert [r['to'] for r in records] == ['user1@example.com', 'user3@example.com']
+    assert summary['count'] == 2 and summary['note'].endswith(
+        f"1 left out, clock unreadable (participant {people[1]['id']})"
+    )
+    assert "participant field 'tz'" in caplog.text and 'u***@example.com' in caplog.text
+    assert 'user2@example.com' not in caplog.text and people[1]['token'] not in caplog.text
+
+
+def test_cli_prepare_due(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv('AOR_MAILER_KEY', MAILER_KEY)
+    install(monkeypatch, make_roster([person(1), person(2, **in_zone(ROME, hour=14))],
+                                     seconds_left=61200))
+
+    assert mailer.main(['prepare', 'due', '--out', str(tmp_path / 'out')]) == common.EXIT_OK
+
+    summary = json.loads(capsys.readouterr().out)
+    assert set(summary) == {'job', 'today', 'phase', 'day_number', 'count', 'files', 'note'}
+    assert (summary['job'], summary['count']) == ('due', 1)
+    assert (summary['today'], summary['day_number']) == (TODAY, 9)      # the Central header
+
+
+# =============================================================================
+# Wording: the athlete's own zone, and what is still missing
+# =============================================================================
+
+@pytest.mark.parametrize('tz, label', sorted(common.ZONE_LABELS.items()))
+def test_every_deadline_is_in_the_athlete_zone(tz, label):
+    roster = make_roster([person(1, emails_sent=[], tz=tz)])
+    somebody = roster['participants'][0]
+    welcome = emails.render_welcome(somebody, roster, SITE)
+    last_call = emails.render_last_call(somebody, roster, SITE)
+
+    for email in (welcome, last_call):
+        for body in (email.html, email.text):
+            assert f'midnight, {label} time' in body
+            assert 'midnight Central' not in body and 'Central Time' not in body
+
+            if label != 'Central':
+                assert 'Central' not in body
+
+    assert f'log it before midnight, {label} time.' in welcome.text
+    assert f'- Your day ends at midnight, {label} time.' in welcome.text
+    assert f'your day closes at midnight, {label} time.' in last_call.text
+
+
+def test_welcome_explains_progress_and_where_to_change_the_zone():
+    roster = make_roster([person(1, tz=ROME)])
+    text = emails.render_welcome(roster['participants'][0], roster, SITE).text
+
+    assert '- 25 days, December 7 to 31.' in text
+    assert '- Log progress during the day, or tap once when it is all done.' in text
+    assert ('- Change your target or your time zone on the check-in page. Changes apply from '
+            'the next day.') in text
+
+
+def test_welcome_follows_the_athlete_own_phase_and_day():
+    # Italy is already on day 1 while the Central header still says "before".
+    roster = make_roster(
+        [person(1, **in_zone(ROME, hour=0, today='2026-12-07', day_number=1))],
+        phase='before', day_number=0, hour=17,
+    )
+    text = emails.render_welcome(roster['participants'][0], roster, SITE).text
+
+    assert 'Day 1 is already under way' in text
+
+    roster = make_roster([person(1)], phase='before', day_number=0)
+    text = emails.render_welcome(roster['participants'][0], roster, SITE).text
+
+    assert 'We start on Monday, December 7' in text
+
+
+def test_last_call_states_the_athlete_own_time_left():
+    roster = make_roster(
+        [person(1, **in_zone(EASTERN, hour=23, seconds_left=2400, day_number=9))],
+        seconds_left=6000,
+    )
+    email = emails.render_last_call(roster['participants'][0], roster, SITE)
+
+    assert email.subject == 'Last call: 40 minutes left to log today'
+    assert '40 minutes left.' in email.text
+
+
+@pytest.mark.parametrize('target, progress, expected', [
+    ({'miles': 3.0, 'pushups': 100}, {'miles': 2, 'pushups': 60}, '1 mile and 40 push-ups'),
+    ({'miles': 3.0, 'pushups': 100}, {'miles': 0, 'pushups': 0}, '3 miles and 100 push-ups'),
+    ({'miles': 3.0, 'pushups': 100}, {'miles': 3.5, 'pushups': 60}, '40 push-ups'),
+    ({'miles': 3.0}, {'miles': 2.9}, '0.1 miles'),
+    ({'situps': 100, 'miles': None}, {'situps': 99}, '1 sit-up'),
+    ({'miles': 2.5, 'situps': 150}, {'miles': 1.2, 'situps': 150}, '1.3 miles'),
+    ({'miles': None, 'pushups': 50, 'situps': 100}, {'pushups': 49, 'situps': 0},
+     '1 push-up and 100 sit-ups'),
+    ({'miles': 3.0}, {'miles': None}, '3 miles'),
+    ({'miles': 3.0}, {}, '3 miles'),
+    ({'miles': 3.0, 'pushups': 100}, {'miles': 3, 'pushups': 250}, ''),
+])
+def test_remaining_work(target, progress, expected):
+    record = person(1, **target, progress=progress)
+
+    assert emails.remaining_work(record) == expected
+
+
+@pytest.mark.parametrize('progress', [None, 'half', {'miles': 'some'}, {'miles': -1},
+                                      {'miles': float('nan')}, {'miles': True}])
+def test_remaining_work_rejects_bad_progress(progress):
+    with pytest.raises(ValueError, match='progress'):
+        emails.remaining_work(person(1, progress=progress))
+
+
+def test_last_call_leaves_the_sentence_out_when_nothing_is_missing():
+    roster = make_roster([person(1, progress={'miles': 3, 'pushups': None, 'situps': None})])
+    text = emails.render_last_call(roster['participants'][0], roster, SITE).text
+
+    assert 'Still to do' not in text
+    assert 'midnight, Central time. If the work is already done' in text
