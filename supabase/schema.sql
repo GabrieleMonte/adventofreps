@@ -17,8 +17,9 @@
 --     previous one ends, so an athlete's current day is the first one whose end is still
 --     in the future. An athlete who never leaves Central has plain Central calendar days.
 --   * A check-in belongs to the athlete's day on which the database receives it.
---   * Elimination is derived from the check-ins (aor_sweep), so it does not depend on
---     the moment a scheduled job happens to run.
+--   * Nobody is eliminated. A day completed before its end earns one point; a missed
+--     day earns none and cannot be made up. Points, misses and streaks are derived
+--     from the check-ins, so they do not depend on the moment a scheduled job runs.
 --   * The leaderboard header and the sign-up deadline stay on config.tz.
 -- =====================================================================================
 
@@ -40,8 +41,8 @@ insert into public.config default values on conflict (id) do nothing;
 -- A cap on sign-ups, so a stranger who finds the page cannot flood the email quota.
 alter table public.config add column if not exists max_participants integer not null default 100;
 
--- Last day on which sign-up is open. An athlete who joins after the start owes every day
--- from the day they join (participants.first_day), not the days before it.
+-- Last day on which sign-up is open. An athlete who joins after the start can score
+-- every day from the day they join (participants.first_day), not the days before it.
 alter table public.config
   add column if not exists signup_deadline date not null default date '2026-12-08';
 
@@ -54,7 +55,7 @@ create table if not exists public.participants (
   display_name  text not null,
   token         text not null unique
                 default replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', ''),
-  eliminated_on date,                                         -- first missed day, else null
+  eliminated_on date,                                         -- no longer used, always null
   created_at    timestamptz not null default now()
 );
 
@@ -103,8 +104,12 @@ create table if not exists public.email_log (
 
 create index if not exists checkins_day_idx on public.checkins (day);
 
--- First day the athlete has to log (the start date, or the day they joined if later).
+-- First day the athlete can score (the start date, or the day they joined if later).
 alter table public.participants add column if not exists first_day date;
+
+-- Until December 9, 2026 a missed day eliminated the athlete. That rule is gone: put
+-- back everyone it removed. The column is kept, unused, so that nothing is dropped.
+update public.participants set eliminated_on = null where eliminated_on is not null;
 
 -- Optional 6-digit code for logging in with email + code. Only a salted hash is stored.
 alter table public.participants add column if not exists pin_hash text;
@@ -355,42 +360,67 @@ as $$
   select encode(sha256(convert_to(p_id::text || ':' || p_pin, 'UTF8')), 'hex')
 $$;
 
--- Marks every athlete who missed a finished day as eliminated on the first day missed.
--- Each athlete is judged on their own clock: every day from their first day up to their
--- own last finished day (never past the last challenge day). Days before an athlete's
--- first day do not count. Idempotent. Returns the number of athletes newly eliminated.
-create or replace function public.aor_sweep()
+-- Points: one for every day the athlete has completed.
+create or replace function public.aor_points(p_id uuid)
 returns integer
-language plpgsql security definer set search_path = public
+language sql stable security definer set search_path = public
 as $$
-declare
-  v_start date;
-  v_end   date;
-  v_count integer;
-begin
-  select start_date, end_date into v_start, v_end from config;
+  select count(*)::integer from checkins where participant_id = p_id
+$$;
 
-  update participants p
-  set eliminated_on = m.first_missed
-  from (
-    select q.id, min(d.day::date) as first_missed
-    from participants q
-    cross join lateral (
-      -- last day of this athlete that is completely over
-      select least(aor_local_today(q.id) - 1, v_end) as last_done
-    ) t
-    cross join lateral generate_series(
-      greatest(coalesce(q.first_day, v_start), v_start)::timestamp,
-      t.last_done::timestamp, interval '1 day') as d (day)
-    left join checkins c on c.participant_id = q.id and c.day = d.day::date
-    where q.eliminated_on is null and c.participant_id is null
-    group by q.id
-  ) m
-  where p.id = m.id;
+-- Place of the athlete by points. 1 is the most points; athletes level on points share a
+-- place, and the next place is skipped (1, 1, 3).
+create or replace function public.aor_rank(p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select 1 + count(*)::integer
+  from participants q
+  where aor_points(q.id) > aor_points(p_id)
+$$;
 
-  get diagnostics v_count = row_count;
-  return v_count;
-end
+-- Missed days of the athlete: every day from their first day up to their own last finished
+-- day (never past the last challenge day) that has no check-in. Today is never among them,
+-- and neither are the days before the athlete's first day.
+create or replace function public.aor_missed_days(p_id uuid)
+returns setof date
+language sql stable security definer set search_path = public
+as $$
+  select d.day::date
+  from participants q
+  cross join config f
+  cross join lateral generate_series(
+    greatest(coalesce(q.first_day, f.start_date), f.start_date)::timestamp,
+    least(aor_local_today(q.id) - 1, f.end_date)::timestamp,
+    interval '1 day') as d (day)
+  where q.id = p_id
+    and not exists (
+      select 1 from checkins c where c.participant_id = q.id and c.day = d.day::date)
+  order by 1
+$$;
+
+-- Current streak of the athlete: the run of consecutive completed days that ends today if
+-- today is logged, otherwise yesterday (and never past the last challenge day).
+create or replace function public.aor_streak(p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select greatest(l.last_day - coalesce((
+           -- latest day up to last_day without a check-in
+           select max(d.day::date)
+           from generate_series(
+             f.start_date::timestamp, l.last_day::timestamp, interval '1 day') as d (day)
+           where not exists (
+             select 1 from checkins c where c.participant_id = p_id and c.day = d.day::date)
+         ), f.start_date - 1), 0)
+  from config f
+  cross join lateral (select aor_local_today(p_id) as today) t
+  cross join lateral (
+    select least(f.end_date, case
+      when exists (select 1 from checkins c where c.participant_id = p_id and c.day = t.today)
+      then t.today else t.today - 1
+    end) as last_day
+  ) l
 $$;
 
 -- Everything the check-in page needs to know about one athlete. The day, the phase, the
@@ -411,9 +441,13 @@ declare
   v_checkin checkins;
   v_done    progress;
   v_days    jsonb;
+  v_missed  jsonb;
+  v_first   date;            -- first day the athlete can score
 begin
   select * into v_cfg from config;
   select * into v_p from participants where id = p_id;
+
+  v_first := greatest(coalesce(v_p.first_day, v_cfg.start_date), v_cfg.start_date);
 
   v_ref := least(greatest(v_today, v_cfg.start_date), v_cfg.end_date);
 
@@ -435,15 +469,12 @@ begin
   select coalesce(jsonb_agg(day - v_cfg.start_date + 1 order by day), '[]'::jsonb)
   into v_days from checkins where participant_id = p_id;
 
+  select coalesce(jsonb_agg(m - v_cfg.start_date + 1 order by m), '[]'::jsonb)
+  into v_missed from aor_missed_days(p_id) as m;
+
   return jsonb_build_object(
     'name', v_p.display_name,
-    'status', case
-      when v_p.eliminated_on is not null then 'eliminated'
-      when v_phase = 'after' then 'finisher'
-      else 'active'
-    end,
-    'eliminated_on', v_p.eliminated_on,
-    'eliminated_day', v_p.eliminated_on - v_cfg.start_date + 1,
+    'status', case when v_phase = 'after' then 'finished' else 'active' end,
     'phase', v_phase,
     'today', v_today,
     'day_number', v_today - v_cfg.start_date + 1,
@@ -466,11 +497,14 @@ begin
       v_cur.miles, v_cur.pushups, v_cur.situps, v_done.miles, v_done.pushups, v_done.situps),
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
-    'streak', jsonb_array_length(v_days),
+    'points', jsonb_array_length(v_days),
+    'streak', aor_streak(p_id),
+    'rank', aor_rank(p_id),
     'days_done', v_days,
+    'days_missed', v_missed,
     'has_pin', v_p.pin_hash is not null,
-    'first_day_number', coalesce(v_p.first_day, v_cfg.start_date) - v_cfg.start_date + 1,
-    'remaining', (select count(*) from participants where eliminated_on is null),
+    'first_day_number', v_first - v_cfg.start_date + 1,
+    'possible_days', v_cfg.end_date - v_first + 1,
     'total', (select count(*) from participants)
   );
 end
@@ -485,7 +519,7 @@ $$;
 
 -- Sign up. Returns the personal token and the athlete's state. p_pin is the optional
 -- 6-digit code for logging in later with email + code. p_tz is the athlete's zone (one of
--- the five in aor_validate_tz); null means Central. The athlete owes every day from their
+-- the five in aor_validate_tz); null means Central. The athlete can score from their
 -- own calendar day of joining; the sign-up deadline itself is a Central day.
 drop function if exists public.sign_up(text, text, numeric, integer, integer);
 drop function if exists public.sign_up(text, text, numeric, integer, integer, text);
@@ -576,7 +610,6 @@ begin
     raise exception 'unknown_token';
   end if;
 
-  perform aor_sweep();
   return aor_participant_state(v_id);
 end
 $$;
@@ -597,15 +630,10 @@ declare
   v_cur      commitments;
   v_inserted integer;
 begin
-  perform aor_sweep();
   select * into v_p from participants where token = p_token;
 
   if v_p.id is null then
     raise exception 'unknown_token';
-  end if;
-
-  if v_p.eliminated_on is not null then
-    raise exception 'eliminated';
   end if;
 
   v_today := aor_local_today(v_p.id);
@@ -678,15 +706,10 @@ declare
   v_total     numeric;
   v_inserted  integer := 0;
 begin
-  perform aor_sweep();
   select * into v_p from participants where token = p_token;
 
   if v_p.id is null then
     raise exception 'unknown_token';
-  end if;
-
-  if v_p.eliminated_on is not null then
-    raise exception 'eliminated';
   end if;
 
   v_today := aor_local_today(v_p.id);
@@ -786,16 +809,11 @@ declare
   v_p         participants;
   v_effective date;
 begin
-  perform aor_sweep();
   select * into v_cfg from config;
   select * into v_p from participants where token = p_token;
 
   if v_p.id is null then
     raise exception 'unknown_token';
-  end if;
-
-  if v_p.eliminated_on is not null then
-    raise exception 'eliminated';
   end if;
 
   v_effective := greatest(aor_local_today(v_p.id) + 1, v_cfg.start_date);
@@ -829,16 +847,11 @@ declare
   v_today     date;
   v_effective date;
 begin
-  perform aor_sweep();
   select * into v_cfg from config;
   select * into v_p from participants where token = p_token;
 
   if v_p.id is null then
     raise exception 'unknown_token';
-  end if;
-
-  if v_p.eliminated_on is not null then
-    raise exception 'eliminated';
   end if;
 
   perform aor_validate_tz(p_tz);
@@ -917,16 +930,17 @@ begin
   end if;
 
   delete from login_attempts where email = v_email;
-  perform aor_sweep();
 
   return jsonb_build_object('ok', true, 'token', v_p.token) || aor_participant_state(v_p.id);
 end
 $$;
 
--- Public standings: names, targets, progress, streaks, photos. No emails, no tokens.
--- The header (phase, today, day_number, seconds_left, sign-up, curve) is on the Central
--- clock. Each standing row is on that athlete's own current day: targets, progress,
--- logged_today, photo_path, plus their zone (tz) and their own day_number.
+-- Public standings: names, targets, progress, points, streaks, photos. No emails, no
+-- tokens. The header (phase, today, day_number, seconds_left, sign-up) is on the Central
+-- clock. Each row of athletes is on that athlete's own current day: targets, progress,
+-- logged_today, photo_path, plus their zone (tz) and their own day_number. The rows come
+-- in display order: most points first, then the longer streak, then the name. Athletes
+-- level on points share a rank. days_done lists the day numbers each athlete completed.
 create or replace function public.leaderboard()
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -934,33 +948,35 @@ as $$
 declare
   v_cfg      config;
   v_today    date;         -- Central
-  v_phase    text;         -- Central
-  v_done     integer;      -- number of challenge days completely over on the Central clock
-  v_standing jsonb;
-  v_out      jsonb;
+  v_athletes jsonb;
   v_photos   jsonb;
-  v_curve    jsonb;
 begin
-  perform aor_sweep();
   select * into v_cfg from config;
 
   v_today := aor_today();
-  v_phase := aor_phase();
-  v_done := greatest(least(v_today - 1, v_cfg.end_date) - v_cfg.start_date + 1, 0);
 
-  select coalesce(jsonb_agg(to_jsonb(s) order by s.logged_today desc, lower(s.name)), '[]')
-  into v_standing
+  select coalesce(jsonb_agg(to_jsonb(s) order by s.rank, s.streak desc, lower(s.name)), '[]')
+  into v_athletes
   from (
     select p.display_name as name, c.miles, c.pushups, c.situps,
-           (select count(*) from checkins k where k.participant_id = p.id) as streak,
+           n.points,
+           rank() over (order by n.points desc)::integer as rank,
+           aor_streak(p.id) as streak,
            t.participant_id is not null as logged_today,
            t.photo_path,
            aor_zone(p.id, l.today) as tz,
            l.today - v_cfg.start_date + 1 as day_number,
+           greatest(coalesce(p.first_day, v_cfg.start_date), v_cfg.start_date)
+             - v_cfg.start_date + 1 as first_day_number,
            aor_progress_json(c.miles, c.pushups, c.situps, g.miles, g.pushups, g.situps)
-             as progress
+             as progress,
+           coalesce((
+             select jsonb_agg(k.day - v_cfg.start_date + 1 order by k.day)
+             from checkins k where k.participant_id = p.id
+           ), '[]'::jsonb) as days_done
     from participants p
     cross join lateral (select aor_local_today(p.id) as today) l
+    cross join lateral (select aor_points(p.id) as points) n
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
       where m.participant_id = p.id
@@ -969,18 +985,7 @@ begin
     ) c on true
     left join checkins t on t.participant_id = p.id and t.day = l.today
     left join progress g on g.participant_id = p.id and g.day = l.today
-    where p.eliminated_on is null
   ) s;
-
-  select coalesce(jsonb_agg(to_jsonb(o) order by o.eliminated_on desc, lower(o.name)), '[]')
-  into v_out
-  from (
-    select p.display_name as name, p.eliminated_on,
-           p.eliminated_on - v_cfg.start_date + 1 as day_number,
-           (select count(*) from checkins k where k.participant_id = p.id) as streak
-    from participants p
-    where p.eliminated_on is not null
-  ) o;
 
   select coalesce(jsonb_agg(to_jsonb(f) order by f.day desc, f.logged_at desc), '[]')
   into v_photos
@@ -994,18 +999,8 @@ begin
     limit 400
   ) f;
 
-  -- Athletes still standing after each finished day (day 0 = everyone who signed up).
-  select jsonb_agg(jsonb_build_object(
-    'day_number', n,
-    'remaining', (
-      select count(*) from participants p
-      where p.eliminated_on is null or p.eliminated_on > v_cfg.start_date + n - 1)
-  ) order by n)
-  into v_curve
-  from generate_series(0, v_done) as n;
-
   return jsonb_build_object(
-    'phase', v_phase,
+    'phase', aor_phase(),
     'today', v_today,
     'day_number', v_today - v_cfg.start_date + 1,
     'total_days', v_cfg.end_date - v_cfg.start_date + 1,
@@ -1015,26 +1010,27 @@ begin
     'tz', v_cfg.tz,
     'signup_open', v_today <= v_cfg.signup_deadline,
     'signup_deadline', v_cfg.signup_deadline,
-    'remaining', jsonb_array_length(v_standing),
-    'total', jsonb_array_length(v_standing) + jsonb_array_length(v_out),
-    'standing', v_standing,
-    'out', v_out,
-    'photos', v_photos,
-    'curve', v_curve
+    'total', jsonb_array_length(v_athletes),
+    'logged_count', (
+      select count(*) from jsonb_array_elements(v_athletes) a
+      where (a->>'logged_today')::boolean),
+    'athletes', v_athletes,
+    'photos', v_photos
   );
 end
 $$;
-
 
 -- =====================================================================================
 -- 5. Job API: service key only (scheduled email jobs)
 -- =====================================================================================
 
--- Runs the elimination sweep, then returns every athlete with what the jobs need. The
--- top-level keys are on the Central clock. Each athlete is described on their own clock:
+-- Returns every athlete with what the jobs need. The top-level keys are on the Central
+-- clock. Each athlete is described on their own clock:
 --   tz, local_today, local_day_number, local_phase, local_hour (0 to 23, wall clock in tz),
 --   seconds_left (until the end of their current day),
 --   miles, pushups, situps (commitment), progress and checked_in_today for that day,
+--   points, streak, rank, first_day_number, possible_days (the most they can score),
+--   missed_yesterday: their previous day was one they could score and they did not log,
 --   emails_sent: kinds sent on that day, plus 'welcome' if it was ever sent.
 -- contents maps each date in use (the athletes' local days and the Central day) to its
 -- daily_content row; a date with no row is absent.
@@ -1045,11 +1041,9 @@ as $$
 declare
   v_cfg      config;
   v_today    date;         -- Central
-  v_swept    integer;
   v_people   jsonb;
   v_contents jsonb;
 begin
-  v_swept := aor_sweep();
   select * into v_cfg from config;
 
   v_today := aor_today();
@@ -1058,8 +1052,6 @@ begin
   into v_people
   from (
     select p.id, p.email, p.display_name as name, p.token, p.created_at,
-           p.eliminated_on,
-           p.eliminated_on - v_cfg.start_date + 1 as eliminated_day,
            z.tz,
            l.today as local_today,
            l.today - v_cfg.start_date + 1 as local_day_number,
@@ -1076,7 +1068,15 @@ begin
              as progress,
            exists (select 1 from checkins k where k.participant_id = p.id and k.day = l.today)
              as checked_in_today,
-           (select count(*) from checkins k where k.participant_id = p.id) as streak,
+           aor_points(p.id) as points,
+           aor_streak(p.id) as streak,
+           aor_rank(p.id) as rank,
+           s.first_day - v_cfg.start_date + 1 as first_day_number,
+           v_cfg.end_date - s.first_day + 1 as possible_days,
+           (l.today - 1 between s.first_day and v_cfg.end_date
+            and not exists (select 1 from checkins k
+                            where k.participant_id = p.id and k.day = l.today - 1))
+             as missed_yesterday,
            coalesce((
              select jsonb_agg(distinct e.kind) from email_log e
              where e.participant_id = p.id and (e.day = l.today or e.kind = 'welcome')
@@ -1084,6 +1084,10 @@ begin
     from participants p
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_zone(p.id, l.today) as tz) z
+    cross join lateral (
+      select greatest(coalesce(p.first_day, v_cfg.start_date), v_cfg.start_date)
+               as first_day
+    ) s
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
       where m.participant_id = p.id
@@ -1107,8 +1111,6 @@ begin
     'start_date', v_cfg.start_date,
     'end_date', v_cfg.end_date,
     'seconds_left', aor_seconds_left(),
-    'newly_eliminated', v_swept,
-    'remaining', (select count(*) from participants where eliminated_on is null),
     'total', (select count(*) from participants),
     'participants', v_people,
     'contents', v_contents
@@ -1189,13 +1191,17 @@ $$;
 -- 6. Function permissions
 -- =====================================================================================
 
+-- The elimination sweep is gone with the rule it enforced.
+drop function if exists public.aor_sweep();
+
 revoke all on function
   public.aor_now(), public.aor_today(), public.aor_phase(), public.aor_seconds_left(),
   public.aor_validate_tz(text), public.aor_zone(uuid, date), public.aor_day_end(uuid, date),
   public.aor_local_today(uuid), public.aor_local_seconds_left(uuid),
   public.aor_local_phase(uuid),
   public.aor_progress_json(numeric, integer, integer, numeric, integer, integer),
-  public.aor_validate_commitment(numeric, integer, integer), public.aor_sweep(),
+  public.aor_validate_commitment(numeric, integer, integer), public.aor_points(uuid),
+  public.aor_rank(uuid), public.aor_missed_days(uuid), public.aor_streak(uuid),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
@@ -1218,7 +1224,7 @@ grant execute on function
 to anon, authenticated;
 
 grant execute on function
-  public.aor_sweep(), public.job_roster(), public.job_log_email(uuid, text, text)
+  public.job_roster(), public.job_log_email(uuid, text, text)
 to service_role;
 
 

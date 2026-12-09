@@ -2,13 +2,13 @@
 // commitment, change time zone.
 
 import {
-  api, forgetToken, photoUrl, readToken, rememberToken, storedToken, uploadPhoto,
+  api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
 } from './api.js';
 import { confetti } from './confetti.js';
 import { buildProgress } from './progress.js';
 import {
-  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatDate, formatTimeLeft,
-  formatValue, plural, writeSummary, zoneOf, zoneTime,
+  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatTimeLeft, formatValue,
+  ordinal, plural, writeSummary, zoneOf, zoneTime,
 } from './ui.js';
 
 const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
@@ -16,7 +16,7 @@ const PHOTO_QUALITY = 0.82;      // JPEG quality
 const CLOCK_TICK_MS = 20000;
 
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['nolink', 'before', 'todo', 'done', 'out', 'finisher'];
+const VIEWS = ['nolink', 'before', 'todo', 'done', 'finished'];
 
 let token = readToken();
 let state = null;
@@ -76,21 +76,14 @@ function render({ celebrate = false } = {}) {
   const s = state;
   const during = s.phase === 'during';
 
-  fill('standing', `${s.remaining} still standing`);
+  fill('score', `${plural(s.points, 'point', 'points')} · ${placeOf(s)}`);
   fill('zone-time', zoneTime(s.tz));
   fillTargets(s.commitment);
   renderProgress();
 
-  if (s.status === 'eliminated') {
-    fill('out-label', `Out on day ${s.eliminated_day}`);
-    fill('out-title', `You are out, ${s.name}.`);
-    fill('out-text', `You missed ${formatDate(s.eliminated_on)}. `
-      + `You logged ${plural(s.streak, 'day', 'days')}.`);
-    show('out');
-  } else if (s.status === 'finisher') {
-    fill('finisher-title', `You made it, ${s.name}.`);
-    show('finisher');
-    celebrate = !celebrated;
+  if (s.status === 'finished') {
+    celebrate = renderFinished() && !celebrated;
+    show('finished');
   } else if (s.phase === 'before') {
     fill('hello-in', `You are in, ${s.name}.`);
     show('before');
@@ -101,6 +94,7 @@ function render({ celebrate = false } = {}) {
     fill('day', `Day ${s.day_number} of ${s.total_days}`);
     fill('hello-today', `Today, ${s.name}.`);
     fill('time-left', formatTimeLeft(secondsLeft()));
+    renderNote();
     show('todo');
   }
 
@@ -110,7 +104,7 @@ function render({ celebrate = false } = {}) {
     totalDays: s.total_days,
     done: s.days_done,
     today: during && s.status === 'active' ? s.day_number : null,
-    missed: s.eliminated_day,
+    missed: s.days_missed,
     firstDay: s.first_day_number || 1,
   });
 
@@ -134,18 +128,35 @@ function render({ celebrate = false } = {}) {
   }
 }
 
+// "3rd of 10". Athletes with the same points share a place.
+function placeOf(s) {
+  return `${ordinal(s.rank)} of ${s.total}`;
+}
+
+// One quiet line under "Today": yesterday's miss, or the run of days the athlete is on.
+function renderNote() {
+  const s = state;
+  const missedYesterday = s.days_missed.includes(s.day_number - 1);
+
+  const note = missedYesterday ? 'No point yesterday. Today’s is yours to take.'
+    : s.streak > 0 ? `Streak: ${plural(s.streak, 'day', 'days')}.` : '';
+  $('todo-note').textContent = note;
+  $('todo-note').hidden = !note;
+}
+
 function renderDone() {
   const s = state;
   const lastDay = s.day_number >= s.total_days;
 
   fill('day-done', `Day ${s.day_number} of ${s.total_days} · logged`);
   fill('done-title', lastDay ? 'Finished.' : 'Done.');
+  fill('points', `${s.points}`);
+  fill('points-label', s.points === 1 ? 'point' : 'points');
+  fill('place', ordinal(s.rank));
+  fill('place-label', `of ${s.total}`);
   fill('streak', `${s.streak}`);
-  fill('streak-label', s.streak === 1 ? 'day logged' : 'days in a row');
-  fill('days-left', `${s.total_days - s.day_number}`);
-  fill('remaining', `${s.remaining}`);
   fill('next', lastDay
-    ? 'That was the last day. You did all 25.'
+    ? `That was the last day. You have ${s.points} of ${s.possible_days} points.`
     : `Tomorrow: ${describe(s.next_commitment || s.commitment)}.`);
 
   const hasPhoto = Boolean(s.photo_path);
@@ -154,6 +165,21 @@ function renderDone() {
   if (hasPhoto) {
     $('done-photo').src = photoUrl(s.photo_path);
   }
+}
+
+// The closing view, after the athlete's last day. Returns true for a perfect score: every
+// one of the 25 days, which only someone who started on day 1 can have.
+function renderFinished() {
+  const s = state;
+  const perfect = s.points === s.possible_days && s.first_day_number === 1;
+
+  fill('finished-title', perfect ? `A perfect ${s.possible_days}, ${s.name}.`
+    : `Finished, ${s.name}.`);
+  $('finished-score').replaceChildren('You finished with ',
+    el('b', {}, `${s.points} of ${s.possible_days} points`), '.');
+  $('finished-text').textContent = perfect ? 'You did not miss a single day.'
+    : `You placed ${placeOf(s)}.`;
+  return perfect;
 }
 
 // Today's progress rows. They are built once per view, day and commitment and then only
@@ -204,6 +230,7 @@ function accept(newState, options) {
   }
   state = newState;
   loadedAt = performance.now();
+  rememberName(state.name);
   render(options);
 }
 
@@ -374,7 +401,7 @@ $('did-it').addEventListener('click', async () => {
     }
   } catch (error) {
     showError('todo-error', error.message);
-    if (['eliminated', 'challenge_over', 'not_started'].includes(error.code)) {
+    if (['challenge_over', 'not_started'].includes(error.code)) {
       load();
     }
   }
@@ -413,7 +440,7 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
   } catch (error) {
     setBusy(false);
     list.fail(key, error.message);
-    if (['eliminated', 'challenge_over', 'not_started'].includes(error.code)) {
+    if (['challenge_over', 'not_started'].includes(error.code)) {
       load();
     }
     return false;
@@ -614,7 +641,7 @@ async function saveZone(tz, button, errorId) {
     $('tz-section').scrollIntoView({ behavior: 'smooth', block: 'center' });
   } catch (error) {
     showError(errorId, error.message);
-    if (['eliminated', 'challenge_over'].includes(error.code)) {
+    if (error.code === 'challenge_over') {
       load();
     }
   }

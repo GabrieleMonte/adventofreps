@@ -149,6 +149,15 @@ export function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// 1 -> "1st", 2 -> "2nd", 3 -> "3rd", 11 -> "11th", 22 -> "22nd"
+export function ordinal(n) {
+  const tens = n % 100;
+  if (tens >= 11 && tens <= 13) {
+    return `${n}th`;
+  }
+  return `${n}${['th', 'st', 'nd', 'rd'][n % 10] || 'th'}`;
+}
+
 // 18720 -> "5 h 12 min"
 export function formatTimeLeft(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -295,10 +304,14 @@ export function writeSummary(node, commitment, lead = 'You are committing to') {
   return true;
 }
 
-// The 5 x 5 advent calendar. `done` is a list of day numbers already logged; days before
-// `firstDay` (for someone who joined after the start) are not owed.
-export function buildCalendar(container, { totalDays, done, today, missed, firstDay = 1 }) {
+// The 5 x 5 advent calendar. `done` and `missed` are lists of day numbers (logged, and over
+// without a log); days before `firstDay` (for someone who joined after the start) are not
+// owed.
+export function buildCalendar(container, {
+  totalDays, done, today, missed = [], firstDay = 1,
+}) {
   const doneSet = new Set(done);
+  const missedSet = new Set(missed);
   container.replaceChildren();
 
   for (let day = 1; day <= totalDays; day += 1) {
@@ -310,9 +323,9 @@ export function buildCalendar(container, { totalDays, done, today, missed, first
     } else if (day < firstDay) {
       cls += ' skip';
       label += ': before you joined';
-    } else if (day === missed) {
+    } else if (missedSet.has(day)) {
       cls += ' missed';
-      label += ': missed';
+      label += ': no point';
     } else if (day === today) {
       cls += ' today';
       label += ': today';

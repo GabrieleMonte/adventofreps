@@ -14,7 +14,7 @@ const MESSAGES = {
   bad_email: 'That email does not look right.',
   bad_name: 'Use a name of 1 to 30 characters.',
   email_taken: 'This email is already signed up. Use the link in your welcome email.',
-  signup_closed: 'Sign-up closed at midnight on December 8.',
+  signup_closed: 'Sign-up is closed.',
   signup_full: 'Sign-up is full.',
   bad_pin: 'The code must be exactly 6 digits.',
   bad_login: 'Email or code not recognised.',
@@ -24,7 +24,6 @@ const MESSAGES = {
   bad_pushups: 'Push-ups must be 20 to 500.',
   bad_situps: 'Sit-ups must be 50 to 500.',
   unknown_token: 'This link is not valid. Use the link in your email.',
-  eliminated: 'You are out of the challenge.',
   not_started: 'The challenge starts on Monday, December 7.',
   challenge_over: 'The challenge is over.',
   bad_activity: 'That activity is not in your target today.',
@@ -151,6 +150,7 @@ export function photoUrl(path) {
 
 // The personal token: from the link (?t=...) first, then from this device's memory.
 const TOKEN_KEY = 'aor_token';
+const NAME_KEY = 'aor_name';
 
 // The token this device remembers from an earlier visit, if any.
 export function storedToken() {
@@ -181,8 +181,29 @@ export function rememberToken(token) {
 export function forgetToken() {
   try {
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(NAME_KEY);
   } catch (error) {
     // Nothing to forget.
+  }
+}
+
+// The athlete's display name, kept next to the token so that the leaderboard can mark
+// "your line" without asking the database who is looking.
+export function storedName() {
+  try {
+    return localStorage.getItem(NAME_KEY);
+  } catch (error) {
+    return null;
+  }
+}
+
+export function rememberName(name) {
+  try {
+    if (typeof name === 'string' && name) {
+      localStorage.setItem(NAME_KEY, name);
+    }
+  } catch (error) {
+    // Private browsing: the leaderboard just shows no line as "yours".
   }
 }
 

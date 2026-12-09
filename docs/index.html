@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Advent of Reps</title>
-  <meta name="description" content="25 days of running, push-ups and sit-ups. Miss one day and you are out.">
+  <meta name="description" content="25 days of running, push-ups and sit-ups. One point for every day you finish.">
   <meta name="theme-color" content="#0c0e11">
   <meta property="og:title" content="Advent of Reps">
-  <meta property="og:description" content="25 days. December 7 to 31. Miss one day and you are out.">
+  <meta property="og:description" content="25 days. December 7 to 31. One point for every day you finish.">
   <meta property="og:type" content="website">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
@@ -29,7 +29,7 @@
       <section class="hero">
         <p class="label accent">December 7 to 31, 2026</p>
         <h1>Advent <i>of</i><br>Reps</h1>
-        <p class="lede">25 days. Every day. Miss one and you are out.</p>
+        <p class="lede">25 days. One point for every day you finish.</p>
       </section>
 
       <p class="notice" id="returning" hidden>
@@ -86,7 +86,8 @@
 
           <ul class="lines small" aria-label="The rules in short">
             <li><span>Every day</span><span>Do it, then tap &ldquo;I did it&rdquo; before midnight in your time zone.</span></li>
-            <li><span>One miss</span><span>You are out for good.</span></li>
+            <li><span>Points</span><span>Every day you finish is 1 point. Most points on December 31 wins.</span></li>
+            <li><span>A miss</span><span>You score nothing for that day. You are back in the next morning.</span></li>
             <li><span>Honor system</span><span>No proof needed. A photo is optional.</span></li>
           </ul>
 
@@ -94,7 +95,7 @@
 
           <button class="btn block" id="submit" type="submit" disabled>Join the challenge</button>
           <p class="caption muted">By joining you accept the <a href="rules.html">rules</a>.
-            Sign-up closes at midnight Central on Tuesday, December 8.</p>
+            Sign-up closes at midnight Central on <span data-fill="deadline">Sunday, December 13</span>.</p>
         </form>
       </section>
 
@@ -123,8 +124,8 @@
       <!-- After the deadline -->
       <section id="closed" class="stack" hidden>
         <h2>Sign-up is closed</h2>
-        <p>It closed at midnight Central on Tuesday, December 8.</p>
-        <a class="btn block" href="leaderboard.html">See who is standing</a>
+        <p>It closed at midnight Central on <span data-fill="deadline">Sunday, December 13</span>.</p>
+        <a class="btn block" href="leaderboard.html">See the leaderboard</a>
       </section>
     </main>
 

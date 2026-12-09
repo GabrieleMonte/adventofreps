@@ -1,9 +1,9 @@
 // Sign-up page: name, email, code, time zone, three activity cards, summary, submit,
 // confirmation.
 
-import { api, checkinLink, readToken, rememberToken } from './api.js';
+import { api, checkinLink, readToken, rememberName, rememberToken } from './api.js';
 import {
-  ZONES, animateNumber, browserZone, buildPicker, el, writeSummary, zoneTime,
+  ZONES, animateNumber, browserZone, buildPicker, el, formatDate, writeSummary, zoneTime,
 } from './ui.js';
 
 const $ = (id) => document.getElementById(id);
@@ -63,6 +63,7 @@ function validate() {
 
 function showWelcome(state) {
   rememberToken(state.token);
+  rememberName(state.name);
   const link = checkinLink(state.token);
 
   $('welcome-title').textContent = `Welcome, ${state.name}.`;
@@ -139,6 +140,13 @@ async function loadStatus() {
   try {
     const board = await api.leaderboard();
     animateNumber($('count'), board.total, 1, 600);
+
+    // The closing day comes from the database, so reopening sign-up needs no new page.
+    if (/^\d{4}-\d{2}-\d{2}$/.test(board.signup_deadline || '')) {
+      for (const node of document.querySelectorAll('[data-fill="deadline"]')) {
+        node.textContent = formatDate(board.signup_deadline);
+      }
+    }
     if (!board.signup_open && $('welcome').hidden) {
       showClosed();
     }

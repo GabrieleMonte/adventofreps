@@ -2,7 +2,8 @@
 
 A daily athletic challenge among friends, December 7 to 31, 2026. Each athlete follows
 their own time zone (Eastern, Central, Mountain, Pacific or Italy).
-Pick running, push-ups or sit-ups, log every day, and miss one day and you are out.
+Pick running, push-ups or sit-ups and log every day. Each day completed before midnight
+earns one point; a missed day earns none and cannot be made up. Most points wins.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
@@ -12,16 +13,17 @@ Live site: https://gabrielemontefalcone.com/adventofreps/
 | --- | --- | --- |
 | Website | `docs/` | Static pages served by GitHub Pages: sign-up, check-in, leaderboard, rules. |
 | Database | `supabase/schema.sql` | Tables, the challenge rules, and the functions the pages call. |
-| Email scripts | `jobs/` | Prepare the welcome, morning, last-call, elimination and finisher emails. |
+| Email scripts | `jobs/` | Prepare the welcome, morning, last-call and final-score emails. |
 | Schedules | Claude scheduled tasks | Run the scripts and send each email through Gmail. |
 | Tests | `tests/` | Rule checks for the database and the jobs. |
 
-The pages have no build step. They call five database functions (`sign_up`, `get_me`,
-`check_in`, `change_commitment`, `leaderboard`) with Supabase's publishable key. Row level
+The pages have no build step. They call the public database functions (`sign_up`, `get_me`,
+`check_in`, `log_progress`, `change_commitment`, `set_timezone`, `set_pin`, `log_in`,
+`leaderboard`) with Supabase's publishable key. Row level
 security blocks every direct table read, so emails and personal links never leave the
 database. A day belongs to an athlete only if the database receives the check-in, or the
 last piece of progress that completes the target, before midnight in the athlete's own
-zone; elimination is derived from the check-ins, not from when a job runs.
+zone; points, misses and streaks are derived from the check-ins, not from when a job runs.
 
 ## Set-up
 
@@ -32,8 +34,8 @@ zone; elimination is derived from the check-ins, not from when a job runs.
 3. **Mailer key.** Generate a random key, store its SHA-256 (hex) in `config.mailer_key_hash`,
    and give the key itself to the scheduled tasks. See `jobs/README.md`.
 4. **Scheduled tasks.** A Claude cloud scheduled task with the Gmail connector runs
-   `python3 -m jobs.mailer prepare due` at each hour when some zone has an email due. Their cloud environment must allow the Supabase project host and
-   `media.giphy.com`.
+   `python3 -m jobs.mailer prepare due` at each hour when some zone has an email due.
+   Their cloud environment must allow the Supabase project host and `media.giphy.com`.
 
 ## Testing locally
 

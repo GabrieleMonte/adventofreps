@@ -18,6 +18,9 @@ the athlete's own clock as the roster reports it (local day, local hour, seconds
 that moment (welcome, the 7:00 AM email, the 11:00 PM last call). The other three jobs
 prepare one kind for everyone it applies to, whatever the hour.
 
+Nobody is ever out. Every athlete gets the morning email on each of their challenge days
+and, on their first morning after the last day, the final-score email (kind 'finisher').
+
 `sent` records one prepared email as sent, so that it is never prepared again.
 
 Needs AOR_MAILER_KEY in the environment, except with --fixture or --dry-run.
@@ -52,7 +55,7 @@ MORNING_LAST_HOUR = 11
 
 LAST_CALL_WINDOW_SECONDS = 5400     # the last call only goes out in the last 90 minutes
 
-MORNING_KINDS = ('morning', 'eliminated', 'finisher')
+MORNING_KINDS = ('morning', 'finisher')
 
 GIF_FILE_PATTERN = 'gif_{day}.gif'  # one file per local day, for example gif_2026-12-15.gif
 OLD_GIF_FILE_NAME = 'gif.gif'       # written by earlier versions; removed with the rest
@@ -76,10 +79,6 @@ class GifError(RuntimeError):
 # =============================================================================
 # Who gets which email
 # =============================================================================
-
-def _standing(person: dict) -> bool:
-    return person.get('eliminated_on') is None
-
 
 def split_readable(people: list[dict]) -> tuple[list[dict], list[dict]]:
     """Separate the records whose own clock can be read from those where it cannot.
@@ -106,15 +105,13 @@ def split_readable(people: list[dict]) -> tuple[list[dict], list[dict]]:
 
 
 def select_welcome(roster: dict) -> list[dict]:
-    """Athletes still in who have never received the welcome email.
+    """Athletes who have never received the welcome email.
 
-    Nobody whose own challenge is over. Athletes who are already out are left alone:
-    "You are in" would be wrong for them.
+    Nobody whose own challenge is over.
     """
     return [
         person for person in roster['participants']
-        if _standing(person)
-        and common.local_clock(person).phase != 'after'
+        if common.local_clock(person).phase != 'after'
         and 'welcome' not in (person.get('emails_sent') or [])
     ]
 
@@ -127,33 +124,22 @@ def in_morning_window(clock: common.LocalClock) -> bool:
 def morning_kind(person: dict, total_days: int) -> str | None:
     """The morning-time email this athlete gets on their current day, if any.
 
-    During their challenge: 'morning' if they are standing, 'eliminated' if they fell on
-    their yesterday. On their day after the last day: 'finisher' if they never missed,
-    'eliminated' if they fell on the last day. Otherwise None. 'Yesterday' is the
-    athlete's own day number minus 1.
+    During their challenge: 'morning', whatever their score. On their day after the last
+    day: 'finisher', the final-score email. Otherwise None.
     """
     clock = common.local_clock(person)
-    fell_yesterday = (
-        not _standing(person) and person.get('eliminated_day') == clock.day_number - 1
-    )
 
     if clock.phase == 'during':
-        if _standing(person):
-            return 'morning'
-
-        return 'eliminated' if fell_yesterday else None
+        return 'morning'
 
     if clock.phase == 'after' and clock.day_number == total_days + 1:
-        if _standing(person):
-            return 'finisher'
-
-        return 'eliminated' if fell_yesterday else None
+        return 'finisher'
 
     return None
 
 
 def plan_morning(roster: dict, window_only: bool = False) -> dict[str, list[dict]]:
-    """Morning plan: {'morning': [...], 'eliminated': [...], 'finisher': [...]}.
+    """Morning plan: {'morning': [...], 'finisher': [...]}.
 
     Each athlete is placed by `morning_kind` on their own clock. With `window_only`, only
     athletes whose local hour is in the morning window (7 to 11) are considered.
@@ -178,11 +164,10 @@ def in_last_call_window(clock: common.LocalClock) -> bool:
 
 
 def select_last_call(roster: dict) -> list[dict]:
-    """Athletes standing, in the last 90 minutes of their own day, who have not logged."""
+    """Athletes in the last 90 minutes of their own day who have not logged."""
     return [
         person for person in roster['participants']
         if in_last_call_window(common.local_clock(person))
-        and _standing(person)
         and person.get('checked_in_today') is False
     ]
 
@@ -219,7 +204,11 @@ def plan(job: str, roster: dict) -> list[tuple[str, dict]]:
 
 
 def pending(pairs: list[tuple[str, dict]]) -> list[tuple[str, dict]]:
-    """Drop every pair whose kind is already in the participant's emails_sent."""
+    """Drop every pair whose kind is already in the participant's emails_sent.
+
+    Kinds in emails_sent that are no longer planned ('eliminated', from before the points
+    rule) match nothing and so change nothing.
+    """
     return [
         (kind, person) for kind, person in pairs
         if kind not in (person.get('emails_sent') or [])
@@ -367,7 +356,7 @@ def _nothing_to_send_note(job: str, roster: dict) -> str:
         return 'nobody is in the last 90 minutes of their day'
 
     if job == 'last_call':
-        return 'everyone still standing in their last 90 minutes has logged today'
+        return 'everyone in the last 90 minutes of their day has logged today'
 
     if job == 'morning':
         return (
@@ -416,7 +405,6 @@ def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
         'welcome': lambda person: emails.render_welcome(person, roster, site_url),
         'morning': render_morning,
         'last_call': lambda person: emails.render_last_call(person, roster, site_url),
-        'eliminated': lambda person: emails.render_eliminated(person, roster, site_url),
         'finisher': lambda person: emails.render_finisher(person, roster, site_url),
     }
 

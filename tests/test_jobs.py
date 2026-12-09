@@ -30,8 +30,9 @@ TOMORROW = '2026-12-16'
 CLOCK_FIELDS = ('tz', 'local_today', 'local_day_number', 'local_phase', 'local_hour',
                 'seconds_left')
 ENV_NAMES = ('AOR_MAILER_KEY', 'AOR_REST_URL', 'AOR_PUBLIC_KEY', 'SITE_URL')
-HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'eliminated': 3000,
-               'finisher': 3000}
+HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'finisher': 3000}
+WORD_LIMIT = 100                # the one paragraph of an email: about 50 words, 100 at most
+DAILY_CONTENT_SQL = Path(__file__).resolve().parent.parent / 'supabase' / 'daily_content.sql'
 
 
 # =============================================================================
@@ -39,7 +40,7 @@ HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'eliminated'
 # =============================================================================
 
 def person(number, name='Ada', **fields):
-    """One participant record, standing and not logged unless told otherwise.
+    """One participant record: in from day 1, no points yet, not logged, unless told otherwise.
 
     The record has no clock of its own (tz, local_today, ...) unless `fields` gives one:
     make_roster puts every such athlete on Central, on the roster's day.
@@ -50,13 +51,16 @@ def person(number, name='Ada', **fields):
         'name': name,
         'token': f'{number:02d}' + 'ab12cd34' * 7 + 'ef5678',     # 64 characters, as stored
         'created_at': '2026-12-06T12:00:00+00:00',
-        'eliminated_on': None,
-        'eliminated_day': None,
         'miles': 3.0,
         'pushups': None,
         'situps': None,
         'checked_in_today': False,
+        'points': 0,
         'streak': 0,
+        'rank': 1,
+        'first_day_number': 1,
+        'possible_days': 25,
+        'missed_yesterday': False,
         'emails_sent': ['welcome'],
     }
     record.update(fields)
@@ -116,8 +120,6 @@ def make_roster(people, phase='during', day_number=9, seconds_left=4200, content
         'start_date': '2026-12-07',
         'end_date': '2026-12-31',
         'seconds_left': seconds_left,
-        'newly_eliminated': 0,
-        'remaining': sum(p['eliminated_on'] is None for p in people),
         'total': len(people),
         'participants': [
             on_own_clock(p, phase, day_number, seconds_left, hour) for p in people
@@ -242,12 +244,37 @@ def prepare(job, roster, out_dir):
     return summary, records
 
 
+def late_joiner(number, first_day_number, **fields):
+    """A participant record whose first day is after day 1 (25 days in the challenge)."""
+    return person(number, first_day_number=first_day_number,
+                  possible_days=25 - first_day_number + 1, **fields)
+
+
+def paragraphs(email):
+    """The paragraphs of the plain-text body: kicker, headline, the prose, and the rest."""
+    return email.text.split('\n\n')
+
+
+def prose(email):
+    """The one paragraph of prose of an email (after the kicker and the headline)."""
+    return paragraphs(email)[2]
+
+
+def word_count(text):
+    return len(text.split())
+
+
+def html_text(text):
+    """Plain text as the emails write it in HTML."""
+    return emails._esc(text)
+
+
 def render_all(name='Ada', gif=True, tz='America/Chicago'):
     """One email of each kind, keyed by kind."""
     roster = make_roster([
-        person(1, name=name, miles=10.0, pushups=500, situps=500, eliminated_day=8, streak=7,
-               tz=tz),
-        person(2),
+        person(1, name=name, miles=10.0, pushups=500, situps=500, points=7, streak=3, rank=2,
+               missed_yesterday=True, tz=tz),
+        person(2, points=8, streak=8),
     ])
     somebody = roster['participants'][0]
     content = emails.DailyContent.from_row(roster['content'])
@@ -256,7 +283,6 @@ def render_all(name='Ada', gif=True, tz='America/Chicago'):
         'welcome': emails.render_welcome(somebody, roster, SITE),
         'morning': emails.render_morning(somebody, roster, content, SITE, gif_attached=gif),
         'last_call': emails.render_last_call(somebody, roster, SITE),
-        'eliminated': emails.render_eliminated(somebody, roster, SITE),
         'finisher': emails.render_finisher(somebody, roster, SITE),
     }
 
@@ -294,82 +320,89 @@ def test_format_target_rejects_bad_values(miles, pushups, situps):
 # Who gets which email
 # =============================================================================
 
-def test_welcome_goes_to_everyone_standing_and_not_yet_welcomed():
+def test_welcome_goes_to_everyone_not_yet_welcomed():
     people = [
         person(1),
         person(2, emails_sent=[]),
         person(3, emails_sent=['morning']),
-        person(4, emails_sent=[], eliminated_on='2026-12-07', eliminated_day=1),
+        person(4, emails_sent=[], missed_yesterday=True),           # a miss changes nothing
+        late_joiner(5, 9, emails_sent=[]),
     ]
 
-    assert numbers(mailer.select_welcome(make_roster(people, phase='before'))) == ['2', '3']
-    assert numbers(mailer.select_welcome(make_roster(people))) == ['2', '3']
+    assert numbers(mailer.select_welcome(make_roster(people, phase='before'))) == [
+        '2', '3', '4', '5',
+    ]
+    assert numbers(mailer.select_welcome(make_roster(people))) == ['2', '3', '4', '5']
     assert mailer.select_welcome(make_roster(people, phase='after', day_number=26)) == []
 
 
-def test_morning_plan_during_the_challenge():
+def test_morning_goes_to_everyone_during_the_challenge():
     people = [
-        person(1),
-        person(2, checked_in_today=True),
-        person(3, eliminated_on='2026-12-14', eliminated_day=8),    # fell yesterday
-        person(4, eliminated_on='2026-12-09', eliminated_day=3),    # fell earlier
+        person(1, points=8, streak=8),
+        person(2, points=9, streak=9, checked_in_today=True),
+        person(3, points=7, missed_yesterday=True),                 # missed yesterday
+        person(4, points=0, missed_yesterday=True),                 # has missed every day
+        person(5, points=2, emails_sent=['welcome', 'eliminated']),     # was told "out" once
+        late_joiner(6, 9),
     ]
     plan = mailer.plan_morning(make_roster(people, day_number=9))
 
-    assert numbers(plan['morning']) == ['1', '2']
-    assert numbers(plan['eliminated']) == ['3']
+    assert numbers(plan['morning']) == ['1', '2', '3', '4', '5', '6']
     assert plan['finisher'] == []
 
 
-def test_morning_plan_on_the_day_after_the_end():
+def test_final_score_goes_to_everyone_on_the_day_after_the_end():
     people = [
-        person(1),
-        person(2, eliminated_on='2026-12-31', eliminated_day=25),   # fell on the last day
-        person(3, eliminated_on='2026-12-20', eliminated_day=14),
+        person(1, points=25, streak=25),
+        person(2, points=24, streak=0, rank=2, missed_yesterday=True),     # missed the last day
+        person(3, points=0, rank=4, missed_yesterday=True),
+        late_joiner(4, 3, points=20, rank=3),
     ]
     plan = mailer.plan_morning(make_roster(people, phase='after', day_number=26))
 
     assert plan['morning'] == []
-    assert numbers(plan['eliminated']) == ['2']
-    assert numbers(plan['finisher']) == ['1']
+    assert numbers(plan['finisher']) == ['1', '2', '3', '4']
 
 
 @pytest.mark.parametrize('phase, day_number', [('before', 0), ('before', -3), ('after', 27)])
 def test_morning_plan_is_empty_outside_the_challenge(phase, day_number):
-    people = [person(1), person(2, eliminated_on='2026-12-31', eliminated_day=25)]
+    people = [person(1), person(2, points=24, missed_yesterday=True)]
     plan = mailer.plan_morning(make_roster(people, phase=phase, day_number=day_number))
 
-    assert plan == {'morning': [], 'eliminated': [], 'finisher': []}
+    assert plan == {'morning': [], 'finisher': []}
 
 
 def test_morning_job_starts_with_the_pending_welcomes():
     people = [
         person(1),
         person(2, emails_sent=[]),                                  # signed up overnight
-        person(3, eliminated_on='2026-12-14', eliminated_day=8),
+        person(3, missed_yesterday=True),
     ]
     pairs = mailer.plan('morning', make_roster(people))
 
     assert kinds_and_numbers(pairs) == [
-        ('welcome', '2'), ('morning', '1'), ('morning', '2'), ('eliminated', '3'),
+        ('welcome', '2'), ('morning', '1'), ('morning', '2'), ('morning', '3'),
     ]
 
 
 def test_morning_job_sends_no_welcome_once_the_challenge_is_over():
-    people = [person(1, emails_sent=[]), person(2, eliminated_on='2026-12-31', eliminated_day=25)]
+    people = [person(1, emails_sent=[]), person(2, points=24, missed_yesterday=True)]
     pairs = mailer.plan('morning', make_roster(people, phase='after', day_number=26))
 
-    assert kinds_and_numbers(pairs) == [('eliminated', '2'), ('finisher', '1')]
+    assert kinds_and_numbers(pairs) == [('finisher', '1'), ('finisher', '2')]
 
 
-def test_last_call_goes_to_standing_athletes_who_have_not_logged():
+def test_last_call_goes_to_everyone_who_has_not_logged():
     people = [
-        person(1),
+        person(1, points=8, streak=8),
         person(2, checked_in_today=True),
-        person(3, eliminated_on='2026-12-14', eliminated_day=8),
+        person(3, points=0, missed_yesterday=True),                 # no longer filtered out
+        person(4, points=3, emails_sent=['welcome', 'eliminated']),
     ]
 
-    assert numbers(mailer.select_last_call(make_roster(people, seconds_left=4200))) == ['1']
+    assert numbers(mailer.select_last_call(make_roster(people, seconds_left=4200))) == [
+        '1', '3', '4',
+    ]
 
 
 @pytest.mark.parametrize('phase, seconds_left, expected', [
@@ -394,8 +427,7 @@ def test_every_kind_is_skipped_when_already_in_emails_sent():
     people = [
         person(1, emails_sent=['welcome', 'morning']),
         person(2, emails_sent=['welcome', 'last_call']),
-        person(3, eliminated_on='2026-12-14', eliminated_day=8,
-               emails_sent=['welcome', 'eliminated']),
+        person(3, emails_sent=['welcome', 'morning', 'last_call']),
         person(4),
     ]
     roster = make_roster(people)
@@ -405,6 +437,27 @@ def test_every_kind_is_skipped_when_already_in_emails_sent():
 
     assert kinds_and_numbers(morning) == [('morning', '2'), ('morning', '4')]
     assert kinds_and_numbers(last_call) == [('last_call', '1'), ('last_call', '4')]
+
+
+def test_the_old_eliminated_kind_in_emails_sent_is_ignored(monkeypatch, tmp_path):
+    install(monkeypatch)
+    # Two athletes were told "You are out" before the points rule. They are back in.
+    people = [
+        person(1, name='Remo', points=1, missed_yesterday=True,
+               emails_sent=['welcome', 'eliminated']),
+        person(2, name='Rita', points=0, missed_yesterday=True, emails_sent=['eliminated']),
+    ]
+    roster = make_roster(people, day_number=3)
+
+    assert kinds_and_numbers(mailer.pending(mailer.plan('due', roster))) == [
+        ('welcome', '2'), ('morning', '1'), ('morning', '2'), ('last_call', '1'),
+        ('last_call', '2'),
+    ]
+
+    summary, records = prepare('morning', roster, tmp_path / 'out')
+
+    assert summary['note'].startswith('1 welcome, 2 morning;')
+    assert [r['kind'] for r in records] == ['welcome', 'morning', 'morning']
 
 
 # =============================================================================
@@ -417,7 +470,7 @@ def test_prepare_morning_writes_numbered_files_and_a_summary(monkeypatch, tmp_pa
         person(1),
         person(2, emails_sent=[]),
         person(3, emails_sent=['welcome', 'morning']),
-        person(4, eliminated_on='2026-12-14', eliminated_day=8, streak=7),
+        person(4, points=7, missed_yesterday=True),
     ]
     out_dir = tmp_path / 'out'
     out_dir.mkdir()
@@ -436,7 +489,7 @@ def test_prepare_morning_writes_numbered_files_and_a_summary(monkeypatch, tmp_pa
                                                              '004.json']
     assert all(Path(path).is_absolute() for path in summary['files'])
     assert summary['note'] == (
-        '1 welcome, 2 morning, 1 eliminated; GIF for 2026-12-15 attached (0.0 MB); '
+        '1 welcome, 3 morning; GIF for 2026-12-15 attached (0.0 MB); '
         '1 skipped (already sent)'
     )
     assert not (out_dir / '007.json').exists() and (out_dir / 'notes.txt').exists()
@@ -444,7 +497,7 @@ def test_prepare_morning_writes_numbered_files_and_a_summary(monkeypatch, tmp_pa
 
     assert [(r['kind'], r['to']) for r in records] == [
         ('welcome', 'user2@example.com'), ('morning', 'user1@example.com'),
-        ('morning', 'user2@example.com'), ('eliminated', 'user4@example.com'),
+        ('morning', 'user2@example.com'), ('morning', 'user4@example.com'),
     ]
 
     for record in records:
@@ -530,11 +583,12 @@ def test_missing_content_falls_back_to_the_generic_text(monkeypatch, tmp_path, c
 
 def test_only_the_morning_emails_carry_the_gif(monkeypatch, tmp_path):
     install(monkeypatch)
-    people = [person(1, emails_sent=[]), person(2, eliminated_on='2026-12-14', eliminated_day=8)]
+    after = in_zone('Europe/Rome', hour=8, today='2027-01-01', day_number=26, phase='after')
+    people = [person(1, emails_sent=[]), person(2, points=25, streak=25, **after)]
     summary, records = prepare('morning', make_roster(people), tmp_path / 'out')
 
     assert [(r['kind'], len(r['attachments'])) for r in records] == [
-        ('welcome', 0), ('morning', 1), ('eliminated', 0),
+        ('welcome', 0), ('morning', 1), ('finisher', 0),
     ]
 
 
@@ -559,6 +613,12 @@ def test_prepare_last_call_and_its_window(monkeypatch, tmp_path):
     assert early['note'] == 'nobody is in the last 90 minutes of their day'
     assert list((tmp_path / 'out').iterdir()) == []      # the earlier 001.json was cleared
     assert http.calls == []
+
+    logged = [person(1, checked_in_today=True), person(2, checked_in_today=True)]
+    done, records = prepare('last_call', make_roster(logged), tmp_path / 'out')
+
+    assert done['count'] == 0 and records == []
+    assert done['note'] == 'everyone in the last 90 minutes of their day has logged today'
 
 
 def test_a_broken_record_is_left_out_and_named(monkeypatch, tmp_path, caplog):
@@ -765,10 +825,13 @@ def test_sent_with_a_wrong_key_or_a_bad_file_fails(monkeypatch, capsys, caplog, 
     assert mailer.main(['sent', str(email_file), '--message-id', 'x']) == common.EXIT_CONFIG
     assert 'bad_key' in caplog.text
 
-    email_file.write_text(json.dumps({'participant_id': 'p', 'kind': 'newsletter'}))
     http.calls.clear()
 
-    assert mailer.main(['sent', str(email_file), '--message-id', 'x']) == common.EXIT_CONFIG
+    for kind in ('newsletter', 'eliminated'):        # 'eliminated' is no longer recorded
+        email_file.write_text(json.dumps({'participant_id': 'p', 'kind': kind}))
+
+        assert mailer.main(['sent', str(email_file), '--message-id', 'x']) == common.EXIT_CONFIG
+
     assert mailer.main(['sent', str(email_file.with_name('999.json'))]) == common.EXIT_CONFIG
     assert http.calls == [] and capsys.readouterr().out == ''
 
@@ -781,16 +844,14 @@ def test_names_are_html_escaped_in_every_email():
     evil = '<b>Bo</b> & "Al" \'Zë\''
 
     for kind, email in render_all(name=evil).items():
-        if kind == 'eliminated':
-            continue                                 # the only email without the name
-
         assert '<b>Bo' not in email.html, kind
         assert '&lt;b&gt;Bo&lt;/b&gt; &amp; &quot;Al&quot; &#x27;Z&#235;&#x27;' in email.html, kind
         assert evil in email.text, kind
 
 
 def test_daily_content_is_html_escaped_and_in_order():
-    roster = make_roster([person(1, pushups=100, situps=200), person(2)], content=content_row(
+    people = [person(1, pushups=100, situps=200, points=8, streak=8), person(2)]
+    roster = make_roster(people, content=content_row(
         headline='Reps <now> & later', gif_query="tired 'dog'", body='One.\nTwo.\n\n Three. \n'
     ))
     somebody = roster['participants'][0]
@@ -803,7 +864,7 @@ def test_daily_content_is_html_escaped_and_in_order():
     assert email.subject == 'Day 15: The shortest day of the year'
 
     order = [
-        'Day 9 of 25 &#183; 2 still standing', "<img src='cid:att0'",
+        'Day 9 of 25 &#183; 8 points', "<img src='cid:att0'",
         'Reps &lt;now&gt; &amp; later', 'One.', 'Three.', 'Ada, your target today',
         '3 miles, 100 push-ups and 200 sit-ups', 'Log today', 'Leaderboard</a>', 'Rules</a>',
         'GIF via GIPHY.',
@@ -860,12 +921,10 @@ def test_buttons_and_links_by_kind():
     assert f"href='{token_link}'" in rendered['welcome'].html
     assert f"href='{token_link}'" in rendered['morning'].html
     assert f"href='{token_link}'" in rendered['last_call'].html
-    assert 'checkin.html' not in rendered['eliminated'].html
     assert 'checkin.html' not in rendered['finisher'].html
 
     for kind, label in [('welcome', 'Open check-in'), ('morning', 'Log today'),
-                        ('last_call', 'Log today'), ('eliminated', 'See leaderboard'),
-                        ('finisher', 'See final standings')]:
+                        ('last_call', 'Log today'), ('finisher', 'See the final leaderboard')]:
         assert f'>{label}</a>' in rendered[kind].html
 
 
@@ -924,11 +983,12 @@ def test_due_sends_the_morning_emails_from_7_to_11_local(hour, expected):
     after = {'today': '2027-01-01', 'day_number': 26, 'phase': 'after'}
     people = [
         person(1, checked_in_today=True, **in_zone(ROME, hour=hour)),
-        person(2, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(ROME, hour=hour)),
-        person(3, streak=25, **in_zone(ROME, hour=hour, **after)),
+        person(2, points=7, missed_yesterday=True, checked_in_today=True,
+               **in_zone(ROME, hour=hour)),
+        person(3, points=25, streak=25, **in_zone(ROME, hour=hour, **after)),
     ]
     roster = make_roster(people, hour=0, seconds_left=86400)
-    everyone = [('morning', '1'), ('eliminated', '2'), ('finisher', '3')]
+    everyone = [('morning', '1'), ('morning', '2'), ('finisher', '3')]
 
     assert kinds_and_numbers(mailer.plan('due', roster)) == (everyone if expected else [])
     assert kinds_and_numbers(mailer.plan('morning', roster)) == everyone    # whatever the hour
@@ -949,12 +1009,13 @@ def test_due_at_7_in_italy_reaches_only_the_athletes_in_italy():
 
 def test_due_last_call_follows_each_athlete_own_midnight():
     # 22:00 Central: 23:00 Eastern. The Central athlete has two hours left, no last call yet.
-    # Athletes 7 and 8 sit on the edge of the window (90 minutes, in seconds).
+    # Athletes 7 and 8 sit on the edge of the window (90 minutes, in seconds). Athlete 4
+    # missed yesterday and is still asked for today.
     people = [
         person(1, seconds_left=7200),
         person(2, **in_zone(EASTERN, hour=23)),
         person(3, checked_in_today=True, **in_zone(EASTERN, hour=23)),
-        person(4, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(EASTERN, hour=23)),
+        person(4, points=7, missed_yesterday=True, **in_zone(EASTERN, hour=23)),
         person(5, **in_zone(EASTERN, hour=23, phase='after', day_number=26)),
         person(6, **in_zone(PACIFIC, hour=20)),
         person(7, **in_zone(EASTERN, hour=22, seconds_left=5400)),
@@ -963,29 +1024,29 @@ def test_due_last_call_follows_each_athlete_own_midnight():
     roster = make_roster(people, hour=22)
 
     assert kinds_and_numbers(mailer.plan('due', roster)) == [
-        ('last_call', '2'), ('last_call', '7'),
+        ('last_call', '2'), ('last_call', '4'), ('last_call', '7'),
     ]
     assert kinds_and_numbers(mailer.plan('last_call', roster)) == [
-        ('last_call', '2'), ('last_call', '7'),
+        ('last_call', '2'), ('last_call', '4'), ('last_call', '7'),
     ]
 
 
-def test_due_tells_who_fell_on_their_own_yesterday():
+def test_due_after_a_missed_day_is_the_morning_email_on_the_athlete_own_clock():
     # 01:00 Central on day 9: 08:00 in Italy (day 9), 23:00 on the Pacific coast (day 8).
     people = [
-        person(1, eliminated_on='2026-12-14', eliminated_day=8, **in_zone(ROME, hour=8)),
-        person(2, eliminated_on='2026-12-10', eliminated_day=4, **in_zone(ROME, hour=8)),
-        person(3, eliminated_on='2026-12-13', eliminated_day=7,
+        person(1, points=7, missed_yesterday=True, **in_zone(ROME, hour=8)),
+        person(2, points=3, **in_zone(ROME, hour=8)),
+        person(3, points=6, missed_yesterday=True, checked_in_today=True,
                **in_zone(PACIFIC, hour=23, today='2026-12-14', day_number=8)),
-        person(4, eliminated_on='2026-12-14', eliminated_day=8),
+        person(4, points=7, missed_yesterday=True),
     ]
     roster = make_roster(people, hour=1, seconds_left=82800)
 
-    # Athlete 3 fell on their yesterday too, but it is not morning for them; athlete 4
-    # (Central) fell yesterday and hears about it at 07:00 Central.
-    assert kinds_and_numbers(mailer.plan('due', roster)) == [('eliminated', '1')]
+    # Athlete 3 missed their yesterday too, but it is not morning for them; athlete 4
+    # (Central) reads about it at 07:00 Central.
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [('morning', '1'), ('morning', '2')]
     assert kinds_and_numbers(mailer.plan('morning', roster)) == [
-        ('eliminated', '1'), ('eliminated', '3'), ('eliminated', '4'),
+        ('morning', '1'), ('morning', '2'), ('morning', '3'), ('morning', '4'),
     ]
 
 
@@ -994,26 +1055,27 @@ def test_due_on_the_day_after_the_end_follows_each_athlete():
     after = {'today': '2027-01-01', 'day_number': 26, 'phase': 'after'}
     last_day = {'today': '2026-12-31', 'day_number': 25}
     people = [
-        person(1, streak=25, **in_zone(ROME, hour=8, **after)),
-        person(2, eliminated_on='2026-12-31', eliminated_day=25, **in_zone(ROME, hour=8, **after)),
-        person(3, eliminated_on='2026-12-20', eliminated_day=14, **in_zone(ROME, hour=8, **after)),
-        person(4, streak=25, emails_sent=[], **in_zone(ROME, hour=8, **after)),
-        person(5, streak=24, **in_zone(PACIFIC, hour=23, **last_day)),
-        person(6, streak=25, checked_in_today=True, **in_zone(PACIFIC, hour=23, **last_day)),
-        person(7, streak=25),                                   # Central: finisher at 07:00
+        person(1, points=25, streak=25, **in_zone(ROME, hour=8, **after)),
+        person(2, points=24, rank=4, missed_yesterday=True, **in_zone(ROME, hour=8, **after)),
+        person(3, points=13, rank=7, **in_zone(ROME, hour=8, **after)),
+        person(4, points=25, streak=25, emails_sent=[], **in_zone(ROME, hour=8, **after)),
+        person(5, points=24, streak=24, **in_zone(PACIFIC, hour=23, **last_day)),
+        person(6, points=25, streak=25, checked_in_today=True,
+               **in_zone(PACIFIC, hour=23, **last_day)),
+        person(7, points=25, streak=25),                        # Central: final score at 07:00
     ]
     roster = make_roster(people, phase='after', day_number=26, hour=1, seconds_left=82800)
 
     # No welcome for athlete 4: their challenge is over.
     assert kinds_and_numbers(mailer.plan('due', roster)) == [
-        ('eliminated', '2'), ('finisher', '1'), ('finisher', '4'), ('last_call', '5'),
+        ('finisher', '1'), ('finisher', '2'), ('finisher', '3'), ('finisher', '4'),
+        ('last_call', '5'),
     ]
 
     # Two days later nobody gets anything.
     later = {'today': '2027-01-02', 'day_number': 27, 'phase': 'after'}
-    people = [person(1, streak=25, **in_zone(ROME, hour=8, **later)),
-              person(2, eliminated_on='2026-12-31', eliminated_day=25,
-                     **in_zone(ROME, hour=8, **later))]
+    people = [person(1, points=25, streak=25, **in_zone(ROME, hour=8, **later)),
+              person(2, points=24, rank=2, **in_zone(ROME, hour=8, **later))]
 
     assert mailer.plan('due', make_roster(people, phase='after', day_number=27)) == []
 
@@ -1026,14 +1088,13 @@ def test_due_sends_a_pending_welcome_at_any_hour_and_first():
         person(2, emails_sent=[], **in_zone(EASTERN, hour=2)),
         person(3, emails_sent=[], **in_zone(ROME, hour=8)),
         person(4, emails_sent=[], **evening),
-        person(5, emails_sent=[], eliminated_on='2026-12-14', eliminated_day=8,
-               **in_zone(ROME, hour=8)),
+        late_joiner(5, 9, emails_sent=[], **in_zone(ROME, hour=8)),
     ]
     roster = make_roster(people, hour=1, seconds_left=82800)
 
     assert kinds_and_numbers(mailer.plan('due', roster)) == [
-        ('welcome', '2'), ('welcome', '3'), ('welcome', '4'),
-        ('morning', '1'), ('morning', '3'), ('eliminated', '5'), ('last_call', '4'),
+        ('welcome', '2'), ('welcome', '3'), ('welcome', '4'), ('welcome', '5'),
+        ('morning', '1'), ('morning', '3'), ('morning', '5'), ('last_call', '4'),
     ]
 
 
@@ -1273,3 +1334,372 @@ def test_last_call_leaves_the_sentence_out_when_nothing_is_missing():
 
     assert 'Still to do' not in text
     assert 'midnight, Central time. If the work is already done' in text
+
+
+# =============================================================================
+# Points instead of elimination: the score in the roster
+# =============================================================================
+
+@pytest.mark.parametrize('number, expected', [
+    (1, '1st'), (2, '2nd'), (3, '3rd'), (4, '4th'), (10, '10th'), (11, '11th'), (12, '12th'),
+    (13, '13th'), (21, '21st'), (22, '22nd'), (23, '23rd'), (101, '101st'), (111, '111th'),
+    (112, '112th'),
+])
+def test_ordinal(number, expected):
+    assert emails.ordinal(number) == expected
+
+
+@pytest.mark.parametrize('number', [-1, 2.0, '3', None, True])
+def test_ordinal_rejects_what_is_not_a_place(number):
+    with pytest.raises(ValueError, match='ordinal'):
+        emails.ordinal(number)
+
+
+def test_points_in_words():
+    assert [emails._points(count) for count in (0, 1, 2, 25)] == [
+        '0 points', '1 point', '2 points', '25 points',
+    ]
+
+
+def test_score_of_reads_the_athlete_fields():
+    record = late_joiner(1, 3, points=5, streak=2, rank=4, missed_yesterday=True)
+
+    assert common.score_of(record) == common.Score(
+        points=5, streak=2, rank=4, first_day_number=3, possible_days=23,
+        missed_yesterday=True,
+    )
+
+
+BAD_SCORES = [
+    ('points', -1), ('points', '3'), ('points', 2.0), ('points', None), ('points', True),
+    ('streak', -1), ('streak', None),
+    ('rank', 0), ('rank', 1.5), ('rank', None), ('rank', False),
+    ('first_day_number', 0), ('first_day_number', None),
+    ('possible_days', 0), ('possible_days', '25'),
+    ('missed_yesterday', None), ('missed_yesterday', 'no'), ('missed_yesterday', 0),
+    ('missed_yesterday', 1),
+]
+
+
+@pytest.mark.parametrize('field, value', BAD_SCORES)
+def test_score_of_names_the_bad_field(field, value):
+    with pytest.raises(ValueError, match=field):
+        common.score_of(person(1, **{field: value}))
+
+
+@pytest.mark.parametrize('field, value', BAD_SCORES + [
+    ('first_day_number', 26), ('possible_days', 26),            # beyond the 25 days
+])
+def test_a_roster_with_a_bad_score_is_refused(field, value):
+    people = [person(1), person(2, **{field: value}), person(3)]
+
+    with pytest.raises(common.RosterError, match=field) as raised:
+        common.validate_roster(make_roster(people))
+
+    assert people[1]['id'] in str(raised.value)
+    assert 'user2@example.com' not in str(raised.value)
+
+
+@pytest.mark.parametrize('field', ['points', 'streak', 'rank', 'first_day_number',
+                                   'possible_days', 'missed_yesterday'])
+def test_a_roster_from_before_the_points_rule_is_refused(monkeypatch, tmp_path, capsys, caplog,
+                                                        field):
+    monkeypatch.setenv('AOR_MAILER_KEY', MAILER_KEY)
+    roster = make_roster([person(1)])
+    del roster['participants'][0][field]
+    install(monkeypatch, roster)
+
+    assert mailer.main(['prepare', 'due', '--out', str(tmp_path / 'out')]) == common.EXIT_FAILED
+    assert capsys.readouterr().out == ''
+    assert field in caplog.text and 'schema with points' in caplog.text
+
+
+def test_keys_of_the_elimination_days_are_no_longer_needed_and_do_no_harm():
+    roster = make_roster([person(1), person(2, eliminated_on='2026-12-08', eliminated_day=2)])
+
+    assert 'remaining' not in roster and 'newly_eliminated' not in roster
+    assert common.validate_roster(roster) is roster
+
+    old_keys = dict(roster, remaining=1, newly_eliminated=1)
+
+    assert common.validate_roster(old_keys) is old_keys
+    assert numbers(mailer.plan_morning(old_keys)['morning']) == ['1', '2']
+
+
+def test_no_planned_kind_is_the_eliminated_email():
+    assert 'eliminated' not in common.EMAIL_KINDS
+    assert 'eliminated' not in mailer.MORNING_KINDS
+    assert not hasattr(emails, 'render_eliminated')
+
+
+# =============================================================================
+# Points instead of elimination: wording
+# =============================================================================
+
+MISSED = "You missed yesterday, so no point there, but today's is still yours to take."
+OUT_WORDS = re.compile(
+    r'standing|eliminat|knock|surviv|undefeated|you are out|out for good|you are safe|lose you',
+    re.IGNORECASE,
+)
+
+
+def prewritten_rows():
+    """The 25 rows of supabase/daily_content.sql as dicts (day, subject, headline, body)."""
+    quoted = r"'((?:[^']|'')*)'"
+    pattern = re.compile(rf"\({quoted}, {quoted}, {quoted},\s*{quoted},")
+    source = DAILY_CONTENT_SQL.read_text(encoding='utf-8')
+
+    return [
+        dict(zip(('day', 'subject', 'headline', 'body'),
+                 (value.replace("''", "'") for value in match)))
+        for match in pattern.findall(source)
+    ]
+
+
+@pytest.mark.parametrize('points, status', [
+    (0, 'Day 9 of 25 · 0 points'), (1, 'Day 9 of 25 · 1 point'), (8, 'Day 9 of 25 · 8 points'),
+])
+def test_morning_status_line_carries_the_score(points, status):
+    roster = make_roster([person(1, points=points), person(2), person(3)])
+    content = emails.DailyContent.from_row(roster['content'])
+    email = emails.render_morning(roster['participants'][0], roster, content, SITE)
+
+    assert paragraphs(email)[0] == status
+    assert status.replace('·', '&#183;') in email.html
+    assert MISSED not in email.text
+
+
+def test_morning_after_a_missed_day_adds_one_sentence_to_the_paragraph():
+    roster = make_roster([person(1, points=7, missed_yesterday=True), person(2, points=8)],
+                         content=content_row(body='One. Two.'))
+    content = emails.DailyContent.from_row(roster['content'])
+    missed, logged = [
+        emails.render_morning(somebody, roster, content, SITE, gif_attached=True)
+        for somebody in roster['participants']
+    ]
+
+    assert prose(missed) == f'One. Two. {MISSED}'
+    assert prose(logged) == 'One. Two.'
+    assert MISSED.count('.') == 1                                   # exactly one sentence
+    assert missed.html.count(html_text(MISSED)) == 1
+    assert f">One. Two. {html_text(MISSED)}</div>" in missed.html   # same block, no new one
+    assert logged.html.count('<div') == missed.html.count('<div')
+    assert 'yesterday' not in logged.text
+
+
+def test_missed_day_sentence_follows_the_last_line_of_a_body_with_several_lines():
+    roster = make_roster([person(1, missed_yesterday=True)], content=None)
+    clock = common.local_clock(roster['participants'][0])
+    email = emails.render_morning(roster['participants'][0], roster,
+                                  mailer.generic_content(clock), SITE)
+
+    assert prose(email).splitlines() == [
+        'Same target as every day.', 'Do it early, then log it.',
+        f'The deadline is midnight, Central time. {MISSED}',
+    ]
+
+
+def test_the_25_prewritten_mornings_suit_everyone():
+    rows = prewritten_rows()
+
+    assert [row['day'] for row in rows] == [f'2026-12-{day:02d}' for day in range(7, 32)]
+
+    for number, row in enumerate(rows, start=1):
+        assert row['subject'].startswith(f'Day {number}: '), row['day']
+        assert '\n' not in row['body'], row['day']                  # one paragraph
+
+        for field in ('subject', 'headline', 'body'):
+            assert not OUT_WORDS.search(row[field]), (row['day'], field)
+            assert '!' not in row[field] and '—' not in row[field], (row['day'], field)
+
+        somebody = person(1, points=max(number - 2, 0), missed_yesterday=True,
+                          **in_zone('Europe/Rome', hour=7, today=row['day'], day_number=number))
+        roster = make_roster([somebody], content=dict(row, gif_url=None))
+        content = emails.DailyContent.from_row(roster['content'])
+        email = emails.render_morning(roster['participants'][0], roster, content, SITE)
+
+        assert prose(email) == f"{row['body']} {MISSED}", row['day']
+        assert 40 <= word_count(row['body']) <= 65, row['day']       # about 50 words
+        assert word_count(prose(email)) < WORD_LIMIT, row['day']
+
+
+def test_an_athlete_who_was_out_under_the_old_rule_gets_the_morning_email(monkeypatch, tmp_path):
+    install(monkeypatch)
+    # Day 3, 07:00 Central. Remo missed day 2 and was sent "You are out" under the old rule.
+    people = [
+        person(1, name='Ada', points=2, streak=2),
+        person(2, name='Remo', points=1, rank=2, missed_yesterday=True,
+               emails_sent=['welcome', 'eliminated']),
+    ]
+    summary, records = prepare('due', make_roster(people, day_number=3, seconds_left=61200),
+                               tmp_path / 'out')
+
+    assert summary['note'] == '2 morning; GIF for 2026-12-15 attached (0.0 MB)'
+    assert [(r['kind'], r['to']) for r in records] == [
+        ('morning', 'user1@example.com'), ('morning', 'user2@example.com'),
+    ]
+
+    ada, remo = records
+    assert 'Day 3 of 25 · 2 points' in ada['text'] and MISSED not in ada['text']
+    assert 'Day 3 of 25 · 1 point\n' in remo['text'] and MISSED in remo['text']
+    assert 'Remo, your target today' in remo['text']
+    assert len(remo['attachments']) == 1
+
+
+def test_last_call_is_about_the_point_of_the_day():
+    roster = make_roster([person(1, points=0, missed_yesterday=True)])
+    email = emails.render_last_call(roster['participants'][0], roster, SITE)
+
+    assert prose(email) == (
+        'Today is not logged yet, and your day closes at midnight, Central time. Still to '
+        "do: 3 miles. If the work is already done, tap the button and today's point is "
+        'yours. If it is not, there is still time for a quick one. It would be a shame to '
+        'lose it over a forgotten tap.'
+    )
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def final_score(somebody, others=(), total=10):
+    """The final-score email of `somebody` in a roster of `total` athletes."""
+    after = {'phase': 'after', 'day_number': 26}
+    roster = dict(make_roster([somebody, *others], **after), total=total)
+    return emails.render_finisher(roster['participants'][0], roster, SITE)
+
+
+def test_final_score_for_a_perfect_score():
+    email = final_score(person(1, points=25, streak=25, rank=1), [person(2, points=24, rank=2)])
+
+    assert email.subject == 'Your final score: Advent of Reps'
+    assert paragraphs(email)[:2] == ['Advent of Reps · final result', 'Happy New Year, Ada.']
+    assert prose(email) == (
+        'The 25 days are over, and you finish with 25 of 25 points, which puts you 1st of 10. '
+        'That is a perfect score: every single day, without one miss. Thank you for showing '
+        'up each time. Take a rest day now, because you have more than earned it.'
+    )
+    assert paragraphs(email)[3] == 'Your final score: 25 points · 1st of 10'
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def test_final_score_for_a_partial_score():
+    email = final_score(person(1, points=21, streak=4, rank=3),
+                        [person(2, points=25, rank=1), person(3, points=23, rank=2)])
+
+    assert prose(email) == (
+        'The 25 days are over, and you finish with 21 of 25 points, which puts you 3rd of 10. '
+        'Thank you for being part of it: December was better with you in it. Take a rest day '
+        'now, and I hope you will be back for the next one.'
+    )
+    assert paragraphs(email)[3] == 'Your final score: 21 points · 3rd of 10'
+    assert 'perfect' not in email.text
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def test_final_score_for_a_tie():
+    others = [person(2, points=25, rank=1), person(3, points=25, rank=1),
+              person(4, points=21, rank=3), person(5, points=20, rank=5)]
+    tied = final_score(person(1, points=21, rank=3), others)
+    tied_perfect = final_score(others[0], [others[1], person(1, points=21, rank=3)])
+    alone = final_score(others[3], others[:3])
+
+    assert 'with 21 of 25 points, which puts you tied for 3rd of 10.' in prose(tied)
+    assert paragraphs(tied)[3] == 'Your final score: 21 points · tied for 3rd of 10'
+
+    assert 'with 25 of 25 points, which puts you tied for 1st of 10.' in prose(tied_perfect)
+    assert 'That is a perfect score' in prose(tied_perfect)
+
+    assert 'which puts you 5th of 10.' in prose(alone) and 'tied' not in alone.text
+
+
+def test_final_score_for_a_late_joiner():
+    email = final_score(late_joiner(1, 3, points=20, rank=5), [person(2, points=25, rank=1)])
+
+    assert prose(email) == (
+        'The 25 days are over. You joined on day 3 and finish with 20 of the 23 points you '
+        'could reach, which puts you 5th of 10. Thank you for being part of it: December was '
+        'better with you in it. Take a rest day now, and I hope you will be back for the next '
+        'one.'
+    )
+    assert paragraphs(email)[3] == 'Your final score: 20 points · 5th of 10'
+
+    # Every day they could score is not the perfect score: that needs all 25.
+    full = final_score(late_joiner(1, 3, points=23, rank=3), [person(2, points=25, rank=1)])
+
+    assert 'finish with 23 of the 23 points you could reach' in prose(full)
+    assert 'perfect' not in full.text
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def test_final_score_with_no_points_is_still_kind():
+    email = final_score(person(1, points=0, rank=10, missed_yesterday=True),
+                        [person(2, points=25, rank=1)])
+
+    assert 'you finish with 0 of 25 points. Thank you' in prose(email)
+    assert '10th' not in email.text and '10th' not in email.html
+    assert 'Thank you for being part of it' in prose(email)
+    assert paragraphs(email)[3] == 'Your final score: 0 points'
+
+
+def test_final_score_needs_no_target(monkeypatch, tmp_path):
+    install(monkeypatch)
+    after = in_zone('Europe/Rome', hour=8, today='2027-01-01', day_number=26, phase='after')
+    people = [person(1, points=25, streak=25, miles=None, **after)]     # no commitment row
+    summary, records = prepare('due', make_roster(people, phase='after', day_number=26),
+                               tmp_path / 'out')
+
+    assert summary['note'] == '1 finisher'
+    assert records[0]['kind'] == 'finisher' and records[0]['attachments'] == []
+    assert records[0]['subject'] == 'Your final score: Advent of Reps'
+
+
+def test_welcome_states_the_points_rule():
+    roster = make_roster([person(1, emails_sent=[])], phase='before', day_number=0)
+    email = emails.render_welcome(roster['participants'][0], roster, SITE)
+
+    assert paragraphs(email)[0] == 'Advent of Reps · 25 days'
+    assert '- 25 days, December 7 to 31.' in email.text
+    assert ('- Every day you finish is 1 point. Miss a day and you score nothing for it. You '
+            'are back in the next morning.') in email.text
+    assert '- Most points on December 31 wins. 25 is a perfect score.' in email.text
+    assert not OUT_WORDS.search(email.text)
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def test_welcome_for_a_late_joiner_counts_the_days_they_can_score():
+    roster = make_roster([late_joiner(1, 3, emails_sent=[], tz='Europe/Rome')], day_number=3)
+    email = emails.render_welcome(roster['participants'][0], roster, SITE)
+
+    assert paragraphs(email)[:2] == ['Advent of Reps · day 3 of 25', 'You are in, Ada.']
+    assert prose(email) == (
+        'Thank you for joining. You come in on day 3 of 25, which leaves 23 days you can '
+        'score, and today counts: do your target and log it before midnight, Italy time. '
+        'From here on it is one point for every day you finish, and I am glad you are in.'
+    )
+    assert '- Your 23 days: December 9 to 31.' in email.text
+    assert '- Most points on December 31 wins. The most you can reach is 23.' in email.text
+    assert '25 days' not in email.text and 'perfect' not in email.text
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
+def test_welcome_for_someone_who_joins_on_the_last_day():
+    roster = make_roster([late_joiner(1, 25, emails_sent=[])], day_number=25)
+    text = emails.render_welcome(roster['participants'][0], roster, SITE).text
+
+    assert 'You come in on day 25 of 25, which leaves 1 day you can score' in text
+    assert '- Your 1 day: December 31.' in text
+    assert 'The most you can reach is 1.' in text
+
+
+def test_no_email_speaks_of_being_out_and_every_paragraph_is_short():
+    late = make_roster([late_joiner(1, 9, emails_sent=[], points=0)])
+    rendered = dict(render_all(), late_welcome=emails.render_welcome(
+        late['participants'][0], late, SITE))
+
+    for kind, email in rendered.items():
+        for body in (email.subject, email.text, email.html):
+            assert not OUT_WORDS.search(body), kind
+            assert '!' not in body and '—' not in body and '&#8212;' not in body, kind
+
+        assert '\n' not in prose(email) or kind == 'morning', kind    # one paragraph
+        assert word_count(prose(email)) < WORD_LIMIT, kind
+
+    assert MISSED in rendered['morning'].text

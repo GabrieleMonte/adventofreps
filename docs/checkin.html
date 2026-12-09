@@ -65,9 +65,10 @@
       <section id="view-todo" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" data-fill="day"></p>
-          <p class="label" data-fill="standing"></p>
+          <p class="label" data-fill="score"></p>
         </div>
         <h2 class="display" data-fill="hello-today"></h2>
+        <p class="small muted" id="todo-note" hidden></p>
         <ul class="targets" id="todo-targets" data-fill="targets"></ul>
         <ul class="targets progress" id="todo-progress" aria-label="Today so far" hidden></ul>
 
@@ -92,14 +93,13 @@
       <section id="view-done" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" data-fill="day-done"></p>
-          <p class="label" data-fill="standing"></p>
         </div>
         <h2 class="display pop" data-fill="done-title"></h2>
 
         <div class="facts">
-          <div><span class="big" data-fill="streak"></span><span class="label" data-fill="streak-label"></span></div>
-          <div><span class="big" data-fill="days-left"></span><span class="label">days to go</span></div>
-          <div><span class="big" data-fill="remaining"></span><span class="label">still standing</span></div>
+          <div><span class="big" data-fill="points"></span><span class="label" data-fill="points-label"></span></div>
+          <div><span class="big" data-fill="place"></span><span class="label" data-fill="place-label"></span></div>
+          <div><span class="big" data-fill="streak"></span><span class="label">in a row</span></div>
         </div>
 
         <div id="done-today" class="stack-s" hidden>
@@ -123,20 +123,13 @@
         <a class="btn block" href="leaderboard.html">See the leaderboard</a>
       </section>
 
-      <!-- Knocked out -->
-      <section id="view-out" class="stack" hidden>
-        <p class="label" data-fill="out-label"></p>
-        <h2 class="display" data-fill="out-title"></h2>
-        <p data-fill="out-text"></p>
-        <a class="btn block" href="leaderboard.html">See who is standing</a>
-      </section>
-
-      <!-- Finished all 25 days -->
-      <section id="view-finisher" class="stack" hidden>
-        <p class="label accent">Finisher</p>
-        <h2 class="display pop" data-fill="finisher-title"></h2>
-        <p>The challenge is over, and you did not miss a single day.</p>
-        <a class="btn block" href="leaderboard.html">See the finishers</a>
+      <!-- The challenge is over -->
+      <section id="view-finished" class="stack" hidden>
+        <p class="label accent">Final result</p>
+        <h2 class="display pop" data-fill="finished-title"></h2>
+        <p class="summary" id="finished-score"></p>
+        <p id="finished-text"></p>
+        <a class="btn block" href="leaderboard.html">See the final standings</a>
       </section>
 
       <!-- The 25 days -->

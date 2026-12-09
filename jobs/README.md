@@ -16,6 +16,10 @@ Run them from the repository root. Install once with `pip install -r jobs/requir
 their own day, in the time zone they picked, and `due` prepares whatever each one is due
 at that moment on their own clock.
 
+Nobody is ever out. A day an athlete completes before their own midnight is 1 point, a
+missed day is 0, and they carry on the next day. So every athlete gets the emails below,
+whatever their score.
+
 ### prepare
 
 Asks the database who needs an email and writes one file per email: `DIR/001.json`,
@@ -56,10 +60,9 @@ What `due` prepares for one athlete, in their own time zone:
 | Email | When |
 | --- | --- |
 | Welcome | At any hour, if it was never sent and their challenge is not over. |
-| Morning | From 7:00 to 11:59 AM, if they are still standing. |
-| "You are out" | From 7:00 to 11:59 AM on the day after the day they missed. |
-| Finisher | From 7:00 to 11:59 AM on the day after the last day, if they never missed. |
-| Last call | In the last 90 minutes of their day, if they are standing and have not logged. |
+| Morning | From 7:00 to 11:59 AM on each of their challenge days. |
+| Final score (kind `finisher`) | From 7:00 to 11:59 AM on the day after the last day. |
+| Last call | In the last 90 minutes of their day, if they have not logged. |
 
 - With a run on the hour, the morning email goes out at 7:00 AM and the last call at
   11:00 PM, in each athlete's zone. The five zones are Eastern, Central, Mountain, Pacific
@@ -71,6 +74,20 @@ What `due` prepares for one athlete, in their own time zone:
   `local_today`, `local_day_number`, `local_phase`, `local_hour`, `seconds_left`.
 - The emails name the athlete's own deadline ("midnight, Italy time"). The last call says
   what is still missing from the day's progress ("Still to do: 1 mile and 40 push-ups.").
+- The roster also carries each athlete's score: `points`, `streak`, `rank`,
+  `first_day_number`, `possible_days` and `missed_yesterday`. A roster where one of them is
+  missing or out of range is refused (exit code 1), and the log names the athlete and the
+  field.
+- The morning email's status line carries the score ("Day 3 of 25 · 2 points"). An athlete
+  who did not log the day before reads one more sentence at the end of the paragraph. There
+  is no separate email for a missed day.
+- The final-score email gives the points ("21 of 25 points") and the place ("3rd of 10",
+  or "tied for 3rd of 10" when another athlete has the same rank), with a different closing
+  for a perfect score. It keeps the kind `finisher` in the database.
+- An athlete who joined after day 1 is told in the welcome how many days they can score
+  (`possible_days`), and their final score is counted out of those days.
+- `emails_sent` can still hold the kind `eliminated`, from before the points rule. It is
+  ignored, and `sent` no longer accepts it.
 - The morning text comes from the `daily_content` table (`supabase/daily_content.sql`),
   through the roster's `contents`, which has one entry per local day in use. If a day has
   no row, a short generic text is used and the `note` says so.
@@ -113,8 +130,8 @@ python3 -m jobs.mailer sent out/001.json --message-id test --dry-run
 ```
 
 `roster.json` has the shape returned by the `mailer_roster` database function, including
-`contents` and the clock fields of every participant. `sent --dry-run` checks the file and
-records nothing.
+`contents` and the clock and score fields of every participant. `sent --dry-run` checks the
+file and records nothing.
 
 Against a local PostgREST, set `AOR_REST_URL` (and `AOR_PUBLIC_KEY=` if it needs no key),
 otherwise the address in `docs/assets/js/config.js` is used.

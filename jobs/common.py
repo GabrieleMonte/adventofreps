@@ -9,6 +9,9 @@ Every athlete has their own day, in the time zone they picked. An athlete's curr
 local hour and time left until their midnight always come from the roster returned by the
 database (database clock), never from the clock of this machine. The roster's top-level
 day is the Central one, which is only the header of the challenge.
+
+Nobody is ever out: a completed day is 1 point, a missed day is 0, and the athlete carries
+on the next day. The roster carries each athlete's score (see score_of).
 """
 
 from __future__ import annotations
@@ -40,8 +43,20 @@ DB_ATTEMPTS = 3
 DB_RETRY_SECONDS = 2.0            # wait before the 2nd attempt, doubled before the 3rd
 BAD_KEY_MESSAGE = 'bad_key'       # what the database raises for a wrong mailer key
 
-EMAIL_KINDS = ('welcome', 'morning', 'last_call', 'eliminated', 'finisher')
+# The kinds recorded from now on. 'finisher' is the final-score email, which everyone gets.
+# An athlete's emails_sent may still hold the kind 'eliminated' from before the points rule;
+# it is ignored.
+EMAIL_KINDS = ('welcome', 'morning', 'last_call', 'finisher')
 PHASES = ('before', 'during', 'after')
+
+# Smallest valid value of each integer field of an athlete's score (see score_of).
+SCORE_MINIMUMS = {
+    'points': 0,
+    'streak': 0,
+    'rank': 1,
+    'first_day_number': 1,
+    'possible_days': 1,
+}
 
 # The five zones an athlete can pick (IANA name: label), as in the database and on the site.
 # Emails say "midnight, <label> time".
@@ -266,10 +281,8 @@ def validate_roster(roster: Any) -> dict:
         except (TypeError, ValueError):
             raise RosterError(f"Roster field '{name}' must be a YYYY-MM-DD date.") from None
 
-    for name in ('day_number', 'total_days', 'seconds_left', 'remaining', 'total'):
-        value = roster.get(name)
-
-        if not isinstance(value, int) or isinstance(value, bool):
+    for name in ('day_number', 'total_days', 'seconds_left', 'total'):
+        if not _is_integer(roster.get(name)):
             raise RosterError(f"Roster field '{name}' must be an integer.")
 
     people = roster.get('participants')
@@ -288,7 +301,31 @@ def validate_roster(roster: Any) -> dict:
             'on the schema with time zones (supabase/schema.sql)?'
         )
 
+    for person in people:
+        try:
+            score = score_of(person)
+            _check_days_fit(score, roster['total_days'])
+        except ValueError as exc:
+            raise RosterError(
+                f"Participant {person.get('id', '?')}: {exc}. Is the database on the "
+                'schema with points (supabase/schema.sql)?'
+            ) from None
+
     return roster
+
+
+def _is_integer(value: Any) -> bool:
+    """True for an int that is not a bool (JSON true and false are not counts)."""
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _check_days_fit(score: Score, total_days: int) -> None:
+    """Raise ValueError when an athlete's days do not fit in the challenge."""
+    for name in ('first_day_number', 'possible_days'):
+        if getattr(score, name) > total_days:
+            raise ValueError(
+                f"participant field '{name}' must be at most total_days ({total_days})"
+            )
 
 
 @dataclass(frozen=True)
@@ -345,6 +382,50 @@ def local_clock(person: dict) -> LocalClock:
         phase=phase,
         hour=person['local_hour'],
         seconds_left=person['seconds_left'],
+    )
+
+
+@dataclass(frozen=True)
+class Score:
+    """Where one athlete is on points, as the database counts them."""
+
+    points: int             # completed days: 1 point each
+    streak: int             # current run of consecutive completed days
+    rank: int               # 1 = most points; athletes with equal points share a place
+    first_day_number: int   # first day the athlete could score: 1 unless they joined late
+    possible_days: int      # the most they can score: total_days - first_day_number + 1
+    missed_yesterday: bool  # their previous day was one they could score and did not log
+
+
+def score_of(person: dict) -> Score:
+    """The athlete's score from a participant record.
+
+    Raises ValueError naming the field when a count is not an integer or is below its
+    minimum (0 for points and streak, 1 for rank, first_day_number and possible_days),
+    or when missed_yesterday is not true or false. Points above possible_days are
+    accepted: a record corrected by hand must not stop everyone's emails.
+    """
+    for name, minimum in SCORE_MINIMUMS.items():
+        value = person.get(name)
+
+        if not _is_integer(value):
+            raise ValueError(f"participant field '{name}' must be an integer")
+
+        if value < minimum:
+            raise ValueError(f"participant field '{name}' must be at least {minimum}")
+
+    missed_yesterday = person.get('missed_yesterday')
+
+    if not isinstance(missed_yesterday, bool):
+        raise ValueError("participant field 'missed_yesterday' must be true or false")
+
+    return Score(
+        points=person['points'],
+        streak=person['streak'],
+        rank=person['rank'],
+        first_day_number=person['first_day_number'],
+        possible_days=person['possible_days'],
+        missed_yesterday=missed_yesterday,
     )
 
 

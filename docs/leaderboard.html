@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Leaderboard · Advent of Reps</title>
-  <meta name="description" content="Who is still standing in Advent of Reps.">
+  <meta name="description" content="Points and streaks, day by day, in Advent of Reps.">
   <meta name="theme-color" content="#0c0e11">
   <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
   <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
@@ -35,21 +35,17 @@
         <p class="notice" id="mine" hidden><a href="checkin.html">Open my check-in</a></p>
       </section>
 
-      <section id="standing-section" class="stack-s" hidden>
-        <h2 id="standing-title">Still standing</h2>
-        <p class="small muted" id="standing-empty" hidden></p>
-        <ul class="board" id="standing"></ul>
-      </section>
-
-      <section id="out-section" class="stack-s" hidden>
-        <h2>Knocked out</h2>
-        <ul class="board out" id="out"></ul>
+      <section id="athletes-section" class="stack-s" hidden>
+        <h2 id="athletes-title">Points so far</h2>
+        <p class="small muted" id="athletes-empty" hidden></p>
+        <ol class="board" id="athletes"></ol>
       </section>
 
       <section id="chart-section" class="stack-s" hidden>
-        <h2>Athletes standing, day by day</h2>
-        <p class="small muted" id="chart-readout">&nbsp;</p>
+        <h2>Points, day by day</h2>
+        <p class="small muted chart-readout" id="chart-readout">&nbsp;</p>
         <div class="chart" id="chart"></div>
+        <p class="caption muted">One line per athlete. Tap a name in the list to follow its line.</p>
       </section>
 
       <section id="wall-section" class="stack-s" hidden>

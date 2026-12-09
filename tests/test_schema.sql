@@ -38,10 +38,10 @@ language sql as $$
   select p from jsonb_array_elements(p_roster->'participants') p where p->>'email' = p_email
 $$;
 
--- One athlete's row among those standing on a leaderboard, by name.
-create or replace function pg_temp.standing_row(p_board jsonb, p_name text) returns jsonb
+-- One athlete's row on a leaderboard, by name.
+create or replace function pg_temp.board_row(p_board jsonb, p_name text) returns jsonb
 language sql as $$
-  select s from jsonb_array_elements(p_board->'standing') s where s->>'name' = p_name
+  select s from jsonb_array_elements(p_board->'athletes') s where s->>'name' = p_name
 $$;
 
 truncate public.participants cascade;
@@ -55,8 +55,10 @@ select pg_temp.expect_error('select * from public.participants',
                             'permission denied for table participants');
 select pg_temp.expect_error('select * from public.checkins',
                             'permission denied for table checkins');
-select pg_temp.expect_error('select public.aor_sweep()',
-                            'permission denied for function aor_sweep');
+select pg_temp.expect_error('select public.aor_points(gen_random_uuid())',
+                            'permission denied for function aor_points');
+select pg_temp.expect_error('select public.aor_missed_days(gen_random_uuid())',
+                            'permission denied for function aor_missed_days');
 select pg_temp.expect_error('select public.job_roster()',
                             'permission denied for function job_roster');
 select pg_temp.expect_error('select public.aor_participant_state(gen_random_uuid())',
@@ -187,7 +189,7 @@ end
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Monday December 7 (day 1): late sign-up still allowed, everyone must log today
+-- Monday December 7 (day 1): late sign-up still allowed; logging earns the first point
 -- -------------------------------------------------------------------------------------
 select pg_temp.set_clock('2026-12-07 18:30');
 
@@ -209,6 +211,11 @@ begin
 
   s := check_in(ta);
   assert (s->>'checked_in_today')::boolean and (s->>'streak')::int = 1, 'streak 1';
+  assert (s->>'points')::int = 1 and (s->>'rank')::int = 1, 'one point, first place';
+  assert s->'days_missed' = '[]'::jsonb and (s->>'possible_days')::int = 25,
+    'nothing missed, 25 points possible';
+  assert not s ? 'eliminated_on' and not s ? 'eliminated_day' and not s ? 'remaining',
+    'the state no longer speaks of elimination';
   assert s->'days_done' = '[1]'::jsonb, 'day 1 done';
 
   -- Logging twice is harmless; a photo can be added afterwards.
@@ -238,11 +245,20 @@ begin
     format('select change_commitment(%L, 0.5, null, null)', ta), 'bad_miles');
 
   l := leaderboard();
-  assert (l->>'remaining')::int = 4 and (l->>'total')::int = 4, 'four standing on day 1';
+  assert (l->>'total')::int = 4 and (l->>'logged_count')::int = 3,
+    'four athletes, three have logged';
+  assert not l ? 'remaining' and not l ? 'standing' and not l ? 'out' and not l ? 'curve',
+    'the leaderboard no longer speaks of elimination';
   assert (l->>'signup_open')::boolean, 'sign-up open all of day 1';
-  assert l->'curve' = '[{"day_number": 0, "remaining": 4}]'::jsonb, 'curve starts at 4';
   assert jsonb_array_length(l->'photos') = 1, 'one photo';
-  assert (l->'standing'->0->>'logged_today')::boolean, 'logged athletes listed first';
+  assert (select array_agg(a->>'name' order by o) from jsonb_array_elements(l->'athletes')
+          with ordinality as t (a, o)) = array['Ada L', 'Bob', 'Dee', 'Cy'],
+    'most points first, then by name';
+  assert (select array_agg((a->>'rank')::int order by o)
+          from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
+    = array[1, 1, 1, 4], 'athletes level on points share a place';
+  assert l->'athletes'->0->'days_done' = '[1]'::jsonb
+    and l->'athletes'->3->'days_done' = '[]'::jsonb, 'rows list the days completed';
   assert l::text not like '%example.com%', 'leaderboard never shows emails';
   assert l::text not like '%' || ta || '%', 'leaderboard never shows tokens';
 end
@@ -259,12 +275,13 @@ declare
 begin
   assert s->>'today' = '2026-12-07' and (s->>'seconds_left')::int between 1 and 10,
     'ten seconds before midnight is still day 1';
-  assert s->>'status' = 'active', 'Cy is still in until midnight';
+  assert s->>'status' = 'active' and s->'days_missed' = '[]'::jsonb,
+    'day 1 is not a miss while it is still running';
 end
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Tuesday December 8, 00:00:05: Cy never logged day 1 and is out; sign-up is still open
+-- Tuesday December 8, 00:00:05: Cy never logged day 1. No point for it, and Cy carries on
 -- -------------------------------------------------------------------------------------
 select pg_temp.set_clock('2026-12-08 00:00:05');
 
@@ -277,11 +294,11 @@ declare
   r  jsonb;
 begin
   s := get_me(tc);
-  assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07', 'Cy out on day 1';
-  assert (s->>'eliminated_day')::int = 1, 'fell on day 1';
-  perform pg_temp.expect_error(format('select check_in(%L)', tc), 'eliminated');
-  perform pg_temp.expect_error(
-    format('select change_commitment(%L, 2, null, null)', tc), 'eliminated');
+  assert s->>'status' = 'active' and s->'days_missed' = '[1]'::jsonb, 'Cy missed day 1';
+  assert (s->>'points')::int = 0 and (s->>'streak')::int = 0 and (s->>'rank')::int = 4,
+    'no point, no streak, last place';
+  assert (s->>'day_number')::int = 2 and (s->>'checked_in_today')::boolean = false,
+    'Cy is on day 2 like everyone else';
 
   s := get_me(ta);
   assert (s->>'day_number')::int = 2, 'day 2';
@@ -289,19 +306,34 @@ begin
     'the change made yesterday applies today';
   assert s->'next_commitment' = 'null'::jsonb, 'no pending change left';
   assert (s->>'checked_in_today')::boolean = false, 'day 2 not logged yet';
+  assert (s->>'points')::int = 1 and (s->>'streak')::int = 1,
+    'the streak still stands while today is open';
 
   l := leaderboard();
-  assert (l->>'remaining')::int = 3 and jsonb_array_length(l->'out') = 1, 'three left, one out';
-  assert (l->'out'->0->>'day_number')::int = 1, 'out list shows the day';
-  assert l->'curve' = '[{"day_number": 0, "remaining": 4}, {"day_number": 1, "remaining": 3}]',
-    'curve after day 1';
+  assert (l->>'total')::int = 4 and (l->>'logged_count')::int = 0, 'nobody has logged day 2';
+  assert (pg_temp.board_row(l, 'Cy')->>'rank')::int = 4
+    and (pg_temp.board_row(l, 'Cy')->>'points')::int = 0, 'Cy is on the board, in last place';
   assert (l->>'signup_open')::boolean, 'sign-up is open until the end of December 8';
 
   r := job_roster();
   assert jsonb_array_length(r->'participants') = 4, 'roster has everyone';
-  assert (r->>'remaining')::int = 3, 'roster remaining';
-  assert (select count(*) from jsonb_array_elements(r->'participants') p
-          where (p->>'eliminated_day')::int = 1) = 1, 'roster flags who fell yesterday';
+  assert not r ? 'remaining' and not r ? 'newly_eliminated',
+    'the roster no longer speaks of elimination';
+  assert (select array_agg(p->>'name' order by p->>'name')
+          from jsonb_array_elements(r->'participants') p
+          where (p->>'missed_yesterday')::boolean) = array['Cy'],
+    'roster flags who missed yesterday';
+  assert not pg_temp.in_roster(r, 'cy@example.com') ? 'eliminated_on',
+    'no elimination date in the roster';
+  assert (pg_temp.in_roster(r, 'cy@example.com')->>'points')::int = 0
+    and (pg_temp.in_roster(r, 'cy@example.com')->>'rank')::int = 4
+    and (pg_temp.in_roster(r, 'cy@example.com')->>'possible_days')::int = 25,
+    'roster: Cy has no point yet; possible_days counts from the first day';
+  assert (pg_temp.in_roster(r, 'ada@example.com')->>'points')::int = 1
+    and (pg_temp.in_roster(r, 'ada@example.com')->>'streak')::int = 1
+    and (pg_temp.in_roster(r, 'ada@example.com')->>'rank')::int = 1
+    and (pg_temp.in_roster(r, 'ada@example.com')->>'first_day_number')::int = 1,
+    'roster: Ada has a point';
 
   -- The mailer key: wrong or missing keys are refused, the right one reads the roster.
   perform pg_temp.expect_error($q$select mailer_roster('x')$q$, 'bad_key');
@@ -318,7 +350,7 @@ begin
   r := mailer_roster('test-mailer-key-0123456789abcdef0123');
   assert r->'content'->>'subject' = 'S', 'mailer roster carries the day''s content';
   assert mailer_log_email('test-mailer-key-0123456789abcdef0123',
-    (select id from participants where token = tc), 'eliminated'), 'mailer can log an email';
+    (select id from participants where token = tc), 'last_call'), 'mailer can log an email';
   perform pg_temp.expect_error(format(
     $q$select mailer_log_email('nope', %L, 'morning')$q$,
     (select id from participants where token = ta)), 'bad_key');
@@ -331,46 +363,126 @@ begin
   assert (select p->'emails_sent' from jsonb_array_elements(r->'participants') p
           where p->>'token' = ta) = '["morning"]'::jsonb, 'roster reports emails sent today';
 
-  -- Only Ada and Bob log day 2.
-  perform check_in(ta);
+  -- Ada, Bob and Cy log day 2. A miss does not stop Cy from logging or changing things.
+  s := check_in(ta);
+  assert (s->>'points')::int = 2 and (s->>'streak')::int = 2, 'Ada: two days in a row';
   perform check_in((select token from participants where email = 'bob@example.com'));
+  s := check_in(tc);
+  assert (s->>'completed_now')::boolean and s->'days_done' = '[2]'::jsonb
+    and s->'days_missed' = '[1]'::jsonb, 'Cy logs day 2; day 1 stays missed';
+  assert (s->>'points')::int = 1 and (s->>'streak')::int = 1 and (s->>'rank')::int = 3,
+    'Cy has a point and a streak of one, behind Ada and Bob';
+  s := change_commitment(tc, 2, null, null);
+  assert s->'next_commitment'->>'effective_date' = '2026-12-09', 'Cy can change commitment';
+  assert log_progress(tc, 'pushups', 10)->>'status' = 'active', 'and add to today''s progress';
 
-  -- Someone who joins on December 8 at the new minimums owes December 8 onwards, not
-  -- December 7.
+  -- Someone who joins on December 8 at the new minimums can score from December 8, and
+  -- December 7 is not a miss for them.
   s := sign_up('late@example.com', 'Late', 1, 20, 50);
   assert (s->>'first_day_number')::int = 2 and s->>'status' = 'active', 'late joiner starts day 2';
+  assert (s->>'possible_days')::int = 24 and s->'days_missed' = '[]'::jsonb
+    and (s->>'points')::int = 0, 'late joiner: 24 possible, nothing missed';
   assert (get_me(ta)->>'first_day_number')::int = 1, 'early joiners start day 1';
+  r := job_roster();
+  assert (pg_temp.in_roster(r, 'late@example.com')->>'missed_yesterday')::boolean = false
+    and (pg_temp.in_roster(r, 'late@example.com')->>'possible_days')::int = 24
+    and (pg_temp.in_roster(r, 'late@example.com')->>'first_day_number')::int = 2,
+    'roster: the day before joining is not a miss';
 end
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Several days pass with nobody opening the site: the first missed day is the one kept
+-- Several days pass with nobody opening the site: every day missed is a point not earned
 -- -------------------------------------------------------------------------------------
 select pg_temp.set_clock('2026-12-12 09:00');
 
 do $$
 declare
-  l jsonb := leaderboard();
+  td text := (select token from participants where email = 'dee@example.com');
+  l  jsonb := leaderboard();
+  r  jsonb;
+  s  jsonb;
 begin
-  assert (l->>'remaining')::int = 0, 'everyone missed a day';
   assert (l->>'signup_open')::boolean = false, 'sign-up closed after December 8';
   perform pg_temp.expect_error(
     $q$select sign_up('later@example.com', 'Later', 2, null, null)$q$, 'signup_closed');
-  assert (select eliminated_on from participants where email = 'late@example.com')
-    = date '2026-12-08', 'the late joiner fell on the first day owed, not on December 7';
-  assert (select eliminated_on from participants where email = 'dee@example.com')
-    = date '2026-12-08', 'Dee fell on day 2, the first day missed';
-  assert (select eliminated_on from participants where email = 'ada@example.com')
-    = date '2026-12-09', 'Ada fell on day 3';
-  assert (select eliminated_on from participants where email = 'cy@example.com')
-    = date '2026-12-07', 'Cy keeps the original day';
-  assert (l->'curve'->5->>'remaining')::int = 0 and (l->'curve'->2->>'remaining')::int = 2,
-    'curve follows the eliminations';
+
+  assert (l->>'total')::int = 5 and (l->>'logged_count')::int = 0, 'everyone is still there';
+  assert (select array_agg(a->>'name' order by o) from jsonb_array_elements(l->'athletes')
+          with ordinality as t (a, o)) = array['Ada L', 'Bob', 'Cy', 'Dee', 'Late'],
+    'ordered by points, then name';
+  assert (select array_agg((a->>'rank')::int order by o)
+          from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
+    = array[1, 1, 3, 3, 5], 'ties share a place and the next place is skipped';
+  assert (select array_agg((a->>'points')::int order by o)
+          from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
+    = array[2, 2, 1, 1, 0], 'points are the days completed';
+  assert pg_temp.board_row(l, 'Cy')->'days_done' = '[2]'::jsonb
+    and (pg_temp.board_row(l, 'Late')->>'first_day_number')::int = 2
+    and (pg_temp.board_row(l, 'Ada L')->>'streak')::int = 0, 'rows carry what the graph needs';
+
+  s := get_me((select token from participants where email = 'ada@example.com'));
+  assert s->'days_missed' = '[3, 4, 5]'::jsonb and (s->>'streak')::int = 0
+    and (s->>'day_number')::int = 6 and s->>'status' = 'active',
+    'Ada missed days 3 to 5 and is on day 6';
+  s := get_me((select token from participants where email = 'cy@example.com'));
+  assert s->'days_missed' = '[1, 3, 4, 5]'::jsonb and (s->>'points')::int = 1, 'Cy: four misses';
+  s := get_me((select token from participants where email = 'late@example.com'));
+  assert s->'days_missed' = '[2, 3, 4, 5]'::jsonb and (s->>'rank')::int = 5,
+    'the late joiner never missed day 1';
+  assert (select count(*) from participants where eliminated_on is not null) = 0,
+    'nobody is ever marked as eliminated';
+
+  r := job_roster();
+  assert (select bool_and((p->>'missed_yesterday')::boolean)
+          from jsonb_array_elements(r->'participants') p), 'everyone missed yesterday';
+
+  -- A miss never closes the door: Dee logs day 6 and moves level with the leaders, and
+  -- ahead of them in the list because her streak is the longest.
+  s := check_in(td);
+  assert (s->>'completed_now')::boolean and (s->>'points')::int = 2
+    and (s->>'streak')::int = 1 and (s->>'rank')::int = 1, 'Dee is level on points';
+  assert s->'days_done' = '[1, 6]'::jsonb and s->'days_missed' = '[2, 3, 4, 5]'::jsonb,
+    'her calendar shows both';
+  l := leaderboard();
+  assert l->'athletes'->0->>'name' = 'Dee' and (l->>'logged_count')::int = 1,
+    'within a tie the longer streak comes first';
+  assert (pg_temp.in_roster(job_roster(), 'dee@example.com')->>'missed_yesterday')::boolean,
+    'logging today does not erase yesterday''s miss';
+end
+$$;
+
+-- The day after: yesterday is no longer a miss for Dee, and her streak holds until tonight.
+select pg_temp.set_clock('2026-12-13 09:00');
+
+do $$
+declare
+  td text := (select token from participants where email = 'dee@example.com');
+  s  jsonb := get_me(td);
+begin
+  assert (s->>'streak')::int = 1 and s->'days_missed' = '[2, 3, 4, 5]'::jsonb,
+    'the streak ends yesterday while today is open';
+  assert (pg_temp.in_roster(job_roster(), 'dee@example.com')->>'missed_yesterday')::boolean
+    = false, 'Dee logged yesterday';
+  s := check_in(td);
+  assert (s->>'streak')::int = 2 and (s->>'points')::int = 3 and (s->>'rank')::int = 1,
+    'two in a row, and alone in first place';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-15 09:00');
+
+do $$
+declare
+  s jsonb := get_me((select token from participants where email = 'dee@example.com'));
+begin
+  assert (s->>'streak')::int = 0 and (s->>'points')::int = 3
+    and s->'days_missed' = '[2, 3, 4, 5, 8]'::jsonb, 'a miss resets the streak, not the points';
 end
 $$;
 
 -- -------------------------------------------------------------------------------------
--- A finisher: Eve logs all 25 days
+-- A perfect score: Eve logs all 25 days
 -- -------------------------------------------------------------------------------------
 select pg_temp.set_clock('2026-12-06 12:00');
 select sign_up('eve@example.com', 'Eve', 2, null, null) \gset
@@ -380,6 +492,7 @@ declare
   te text := (select token from participants where email = 'eve@example.com');
   d  date;
   s  jsonb;
+  l  jsonb;
 begin
   for d in select generate_series(date '2026-12-07', date '2026-12-31', interval '1 day')::date
   loop
@@ -387,16 +500,39 @@ begin
     s := check_in(te);
   end loop;
 
-  assert (s->>'streak')::int = 25 and s->>'status' = 'active', '25 days logged';
+  assert (s->>'streak')::int = 25 and (s->>'points')::int = 25 and s->>'status' = 'active',
+    '25 days logged';
   perform pg_temp.expect_error(
     format('select change_commitment(%L, 3, null, null)', te), 'challenge_over');
 
   perform pg_temp.set_clock('2027-01-01 08:00');
   s := get_me(te);
-  assert s->>'phase' = 'after' and s->>'status' = 'finisher', 'Eve finished';
+  assert s->>'phase' = 'after' and s->>'status' = 'finished', 'Eve finished';
+  assert (s->>'points')::int = 25 and (s->>'streak')::int = 25 and (s->>'rank')::int = 1
+    and s->'days_missed' = '[]'::jsonb and (s->>'possible_days')::int = 25,
+    'a perfect score, and the streak is kept after the end';
   perform pg_temp.expect_error(format('select check_in(%L)', te), 'challenge_over');
-  assert (leaderboard()->>'remaining')::int = 1, 'one finisher';
-  assert jsonb_array_length(leaderboard()->'curve') = 26, 'curve has day 0 to day 25';
+
+  -- Everyone else finished too, with fewer points. Misses stop at the last day.
+  s := get_me((select token from participants where email = 'late@example.com'));
+  assert s->>'status' = 'finished' and (s->>'points')::int = 0
+    and jsonb_array_length(s->'days_missed') = 24 and s->'days_missed'->>23 = '25',
+    'the late joiner missed days 2 to 25, and nothing after';
+  l := leaderboard();
+  assert l->>'phase' = 'after' and (l->>'total')::int = 6 and (l->>'logged_count')::int = 0,
+    'the final board has everyone';
+  assert l->'athletes'->0->>'name' = 'Eve' and l->'athletes'->1->>'name' = 'Dee'
+    and (l->'athletes'->1->>'rank')::int = 2 and (l->'athletes'->1->>'points')::int = 3,
+    'Eve first with 25, Dee second with 3';
+  assert jsonb_array_length(l->'athletes'->0->'days_done') = 25
+    and (l->'athletes'->0->>'day_number')::int = 26, 'Eve''s row lists all 25 days';
+  s := pg_temp.in_roster(job_roster(), 'eve@example.com');
+  assert (s->>'points')::int = 25 and (s->>'rank')::int = 1
+    and (s->>'missed_yesterday')::boolean = false and s->>'local_phase' = 'after',
+    'roster: Eve on the morning after';
+  s := pg_temp.in_roster(job_roster(), 'late@example.com');
+  assert (s->>'missed_yesterday')::boolean and (s->>'rank')::int = 6,
+    'roster: the last day can be missed too';
 end
 $$;
 
@@ -646,10 +782,10 @@ begin
 
   -- Progress is public on the leaderboard and goes to the email scripts.
   l := leaderboard();
-  assert pg_temp.standing_row(l, 'Pat')->'progress'
+  assert pg_temp.board_row(l, 'Pat')->'progress'
     = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb, 'leaderboard row carries progress';
-  assert (pg_temp.standing_row(l, 'Pat')->>'logged_today')::boolean, 'Pat is logged';
-  assert pg_temp.standing_row(l, 'Carl')->'progress'
+  assert (pg_temp.board_row(l, 'Pat')->>'logged_today')::boolean, 'Pat is logged';
+  assert pg_temp.board_row(l, 'Carl')->'progress'
     = '{"miles": null, "pushups": 0, "situps": null}'::jsonb, 'Carl has done nothing yet';
   r := job_roster();
   assert pg_temp.in_roster(r, 'pat@example.com')->'progress'
@@ -717,19 +853,18 @@ begin
   assert s->'next_commitment'->>'effective_date' = '2026-12-09',
     'a new commitment starts on her December 9';
 
-  -- Remo missed day 1 and is out at midnight in Italy.
+  -- Remo missed day 1: the miss counts from midnight in Italy, and he is on his day 2.
   s := get_me(tm);
-  assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07',
-    'Remo is out as soon as his day 1 is over';
-  perform pg_temp.expect_error(format('select check_in(%L)', tm), 'eliminated');
-  perform pg_temp.expect_error(
-    format($q$select log_progress(%L, 'pushups', 10)$q$, tm), 'eliminated');
-  perform pg_temp.expect_error(
-    format($q$select set_timezone(%L, 'America/Chicago')$q$, tm), 'eliminated');
+  assert s->>'status' = 'active' and s->'days_missed' = '[1]'::jsonb
+    and s->>'today' = '2026-12-08' and (s->>'points')::int = 0,
+    'Remo''s day 1 is a miss as soon as it is over in Italy';
+  assert (pg_temp.in_roster(job_roster(), 'remo@example.com')->>'missed_yesterday')::boolean,
+    'roster: Remo missed his yesterday';
 
   -- Carl, on Central, has not logged either, and still has seven hours.
   s := get_me(tc);
-  assert s->>'status' = 'active' and s->>'today' = '2026-12-07', 'Central is still on day 1';
+  assert s->>'status' = 'active' and s->>'today' = '2026-12-07'
+    and s->'days_missed' = '[]'::jsonb, 'Central is still on day 1, so no miss for Carl yet';
   assert (s->>'seconds_left')::int between 25130 and 25140, 'Carl has until Central midnight';
 
   -- The leaderboard: header on Central, each row on the athlete's own day.
@@ -738,22 +873,25 @@ begin
     'header: day 1';
   assert l->>'tz' = 'America/Chicago', 'header names its zone';
   assert (l->>'seconds_left')::int between 25130 and 25140, 'header counts to Central midnight';
-  p := pg_temp.standing_row(l, 'Rita');
+  p := pg_temp.board_row(l, 'Rita');
   assert p->>'tz' = 'Europe/Rome' and (p->>'day_number')::int = 2, 'Rita''s row: Italy, day 2';
   assert (p->>'logged_today')::boolean and p->>'photo_path' like '2026-12-08/%',
     'Rita''s row shows her own day';
   assert p->'progress' = '{"miles": 2.0, "pushups": 50, "situps": null}'::jsonb
     and (p->>'miles')::numeric = 2 and (p->>'pushups')::int = 50,
     'the tap filled her progress; targets are those of her day';
-  p := pg_temp.standing_row(l, 'Carl');
+  p := pg_temp.board_row(l, 'Carl');
   assert p->>'tz' = 'America/Chicago' and (p->>'day_number')::int = 1,
     'Carl''s row: Central, day 1';
   assert (p->>'logged_today')::boolean = false, 'Carl has not logged';
-  assert pg_temp.standing_row(l, 'Remo') is null, 'Remo is no longer standing';
-  assert (select (o->>'day_number')::int from jsonb_array_elements(l->'out') o
-          where o->>'name' = 'Remo') = 1, 'Remo is in the out list, day 1';
-  assert l->'curve' = format('[{"day_number": 0, "remaining": %s}]', l->>'total')::jsonb,
-    'the curve waits for the Central day to finish';
+  p := pg_temp.board_row(l, 'Remo');
+  assert (p->>'day_number')::int = 2 and (p->>'points')::int = 0
+    and (p->>'logged_today')::boolean = false and p->'days_done' = '[]'::jsonb,
+    'Remo''s row: on his day 2 with no point';
+  assert (pg_temp.board_row(l, 'Rita')->>'points')::int = 2
+    and (pg_temp.board_row(l, 'Rita')->>'rank')::int = 1
+    and pg_temp.board_row(l, 'Rita')->'days_done' = '[1, 2]'::jsonb,
+    'Rita leads: her day 2 already counts';
   assert l::text not like '%example.com%' and l::text not like '%' || tr || '%',
     'still no emails or tokens';
 
@@ -877,7 +1015,7 @@ begin
 
   l := leaderboard();
   assert (l->>'day_number')::int = 2, 'the header is on day 2';
-  p := pg_temp.standing_row(l, 'Paco');
+  p := pg_temp.board_row(l, 'Paco');
   assert p->>'tz' = 'America/Los_Angeles' and (p->>'day_number')::int = 1
     and (p->>'logged_today')::boolean, 'Paco''s row is his day 1, logged';
   p := pg_temp.in_roster(job_roster(), 'paco@example.com');
@@ -902,8 +1040,9 @@ begin
   assert s->>'today' = '2026-12-08' and s->>'status' = 'active' and (s->>'streak')::int = 1,
     'Paco moves to day 2 at Pacific midnight';
   s := get_me(pg_temp.token_of('pia@example.com'));
-  assert s->>'status' = 'eliminated' and s->>'eliminated_on' = '2026-12-07',
-    'Pia is out at Pacific midnight, two hours after Central';
+  assert s->>'status' = 'active' and s->'days_missed' = '[1]'::jsonb
+    and s->>'today' = '2026-12-08',
+    'Pia''s day 1 is a miss at Pacific midnight, two hours after Central';
 end
 $$;
 
@@ -1076,7 +1215,7 @@ begin
   -- 17:01 Central on December 31: the challenge is over in Italy, not yet in Central.
   perform pg_temp.set_clock('2026-12-31 17:01');
   s := get_me(tl);
-  assert s->>'phase' = 'after' and s->>'status' = 'finisher' and s->>'today' = '2027-01-01',
+  assert s->>'phase' = 'after' and s->>'status' = 'finished' and s->>'today' = '2027-01-01',
     'Lena finished at midnight in Italy';
   perform pg_temp.expect_error(format('select check_in(%L)', tl), 'challenge_over');
   perform pg_temp.expect_error(
@@ -1086,10 +1225,11 @@ begin
 
   l := leaderboard();
   assert l->>'phase' = 'during' and (l->>'day_number')::int = 25, 'the header is on day 25';
-  assert (pg_temp.standing_row(l, 'Lena')->>'day_number')::int = 26, 'Lena''s row is past the end';
+  assert (pg_temp.board_row(l, 'Lena')->>'day_number')::int = 26, 'Lena''s row is past the end';
   s := pg_temp.in_roster(job_roster(), 'lena@example.com');
   assert s->>'local_phase' = 'after' and (s->>'local_day_number')::int = 26
-    and s->>'eliminated_on' is null, 'roster: Lena is a finisher on her clock';
+    and (s->>'points')::int = 25 and (s->>'streak')::int = 25
+    and (s->>'missed_yesterday')::boolean = false, 'roster: Lena has finished on her clock';
 end
 $$;
 
