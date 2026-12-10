@@ -1,15 +1,23 @@
 // Today's progress on the check-in page: per activity, the count, a hairline bar, the
-// quick-add buttons, an "Other amount" field and "Undo".
+// points it has earned today, the quick-add buttons, an "Other amount" field and "Undo".
+// An activity outside the commitment is a row without a target: extra work, which scores.
 
 import {
-  ACTIVITIES, ICONS, barWidth, chosen, el, formatAmount, formatValue, unitFor,
+  ACTIVITIES, ICONS, barWidth, el, formatAmount, formatCount, formatPoints, formatValue, unitFor,
 } from './ui.js';
 
 // One-tap amounts. Miles move in tenths; push-ups and sit-ups are whole numbers.
 const QUICK = { miles: [0.5, 1], pushups: [10, 25, 50], situps: [10, 25, 50] };
 
-// The most the database takes in a single addition.
-const MAX_AMOUNT = { miles: 100, pushups: 5000, situps: 5000 };
+// The most the database takes in a single addition (also the most in one day).
+const MAX_AMOUNT = { miles: 30, pushups: 2000, situps: 2000 };
+
+// [{ key, value: null, unit }] for the activities that are NOT in the commitment.
+export function extraParts(commitment) {
+  return ACTIVITIES
+    .filter((a) => commitment[a.key] === null || commitment[a.key] === undefined)
+    .map((a) => ({ key: a.key, value: null, unit: a.unit }));
+}
 
 // Returns what is wrong with a typed amount, or '' when it can be sent.
 function amountError(activity, text) {
@@ -25,30 +33,36 @@ function amountError(activity, text) {
     return `Enter a whole number of ${activity.unit}.`;
   }
   if (Math.abs(amount) > MAX_AMOUNT[activity.key]) {
-    return `Enter ${MAX_AMOUNT[activity.key]} ${activity.unit} or fewer at a time.`;
+    return `Enter ${formatCount(MAX_AMOUNT[activity.key])} ${activity.unit} or fewer at a time.`;
   }
   return '';
 }
 
-// Builds one row per chosen activity inside `list` (a <ul>).
+// Builds one row per part inside `list` (a <ul>). `parts` come from chosen(commitment)
+// (with a target) or extraParts(commitment) (value null: extra work, no target, no bar).
 //   compact: the calm version for a day that is already logged (name, bar and count on one
-//            line; the buttons stay closed until update() is called with open: true).
+//            line; the buttons stay closed until update() is called with open: true; an
+//            extra row with nothing logged stays hidden until then).
 //   onAdd(key, amount): called for every addition; resolves true when it was saved.
 //   onUndo(): called by the "Undo" button.
-// Returns { update(progress, { busy, open, undo }), fail(key, message), clearErrors() }.
-export function buildProgress(list, commitment, { compact = false, onAdd, onUndo }) {
+// Returns { has(key), update(work, { busy, open, undo, points }), fail(key, message),
+// clearErrors() }. `work` and `points` are { miles, pushups, situps }: today's totals and
+// the points each activity has earned today.
+export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
   const rows = new Map();
   list.replaceChildren();
 
-  for (const part of chosen(commitment)) {
+  for (const part of parts) {
     const activity = ACTIVITIES.find((a) => a.key === part.key);
     const fieldId = `${list.id}-other-${part.key}`;
+    const extra = part.value === null;
 
     const count = el('span', { class: 'progress-count num' });
     const fill = el('span', {});
+    const points = el('span', { class: 'progress-points num' });
     const meter = el('div', { class: 'progress-meter' },
-      compact && el('span', { class: 'progress-name' }, activity.name),
-      el('div', { class: 'bar', 'aria-hidden': 'true' }, fill),
+      compact && el('span', { class: 'progress-name' }, activity.name, points),
+      el('div', { class: `bar${extra ? ' none' : ''}`, 'aria-hidden': 'true' }, fill),
       count);
 
     // "Other amount": a small number field. A negative number corrects a mistake.
@@ -108,31 +122,46 @@ export function buildProgress(list, commitment, { compact = false, onAdd, onUndo
     const controls = el('div', { class: 'progress-controls' },
       el('div', { class: 'progress-quick' }, quick, otherOpen), other, error, undo);
 
-    list.append(el('li', {},
-      !compact && el('div', { class: 'progress-head' },
-        el('span', { html: ICONS[part.key] }).firstChild,
-        el('span', { class: 'value' }, formatValue(part.value)),
-        el('span', { class: 'unit' }, part.unit)),
-      meter, controls));
+    const head = compact ? null : el('div', { class: 'progress-head' },
+      el('span', { html: ICONS[part.key] }).firstChild,
+      extra ? el('span', { class: 'progress-extra-name' }, activity.name)
+        : [el('span', { class: 'value' }, formatValue(part.value)),
+          el('span', { class: 'unit' }, part.unit)],
+      points);
+    const item = el('li', {}, head, meter, controls);
+    list.append(item);
 
     rows.set(part.key, {
-      activity, target: part.value, count, fill, controls, error, undo, undoText,
+      activity, target: part.value, item, count, fill, points, controls, error, undo, undoText,
       buttons: [...quick, otherOpen, addOther, undoButton],
     });
   }
 
-  function update(progress, { busy = false, open = true, undo = null } = {}) {
+  function update(work, {
+    busy = false, open = true, undo = null, points = null,
+  } = {}) {
     for (const [key, row] of rows) {
-      const done = Number(progress[key] ?? 0);
+      const done = Number(work[key] ?? 0);
 
       // Rewritten only when it changes, so a screen reader is not told the same count twice.
       const total = formatAmount(done);
       if (row.count.dataset.total !== total) {
         row.count.dataset.total = total;
-        row.count.replaceChildren(el('b', {}, total), ` of ${formatValue(row.target)}`);
+        row.count.replaceChildren(el('b', {}, total), row.target === null
+          ? ` ${unitFor(row.activity, done)}` : ` of ${formatValue(row.target)}`);
       }
-      row.count.classList.toggle('reached', done >= row.target);
-      row.fill.style.width = barWidth(done, row.target);
+      if (row.target !== null) {
+        row.count.classList.toggle('reached', done >= row.target);
+        row.fill.style.width = barWidth(done, row.target);
+      }
+
+      const earned = points ? formatPoints(points[key]) : '';
+      if (row.points.textContent !== earned) {
+        row.points.textContent = earned;
+      }
+
+      // A calm, logged day lists extra work only once there is some.
+      row.item.hidden = row.target === null && !open && done === 0;
       row.controls.hidden = !open;
 
       for (const button of row.buttons) {
@@ -164,5 +193,5 @@ export function buildProgress(list, commitment, { compact = false, onAdd, onUndo
     }
   }
 
-  return { update, fail, clearErrors };
+  return { has: (key) => rows.has(key), update, fail, clearErrors };
 }

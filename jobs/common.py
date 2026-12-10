@@ -10,8 +10,10 @@ local hour and time left until their midnight always come from the roster return
 database (database clock), never from the clock of this machine. The roster's top-level
 day is the Central one, which is only the header of the challenge.
 
-Nobody is ever out: a completed day is 1 point, a missed day is 0, and the athlete carries
-on the next day. The roster carries each athlete's score (see score_of).
+Nobody is ever out. Two measures are kept: days (a day counts when the full target is
+reached before the athlete's own midnight; the roster key is still `points`) and points
+(`score`, the work itself, scored like a decathlon table). The place is by points. The
+roster carries both for each athlete (see score_of).
 """
 
 from __future__ import annotations
@@ -50,8 +52,11 @@ EMAIL_KINDS = ('welcome', 'morning', 'last_call', 'finisher')
 PHASES = ('before', 'during', 'after')
 
 # Smallest valid value of each integer field of an athlete's score (see score_of).
+# There is no largest: a record is never refused because its score looks large.
 SCORE_MINIMUMS = {
     'points': 0,
+    'score': 0,
+    'score_today': 0,
     'streak': 0,
     'rank': 1,
     'first_day_number': 1,
@@ -387,11 +392,13 @@ def local_clock(person: dict) -> LocalClock:
 
 @dataclass(frozen=True)
 class Score:
-    """Where one athlete is on points, as the database counts them."""
+    """Where one athlete stands on days and points, as the database counts them."""
 
-    points: int             # completed days: 1 point each
+    points: int             # completed days (the roster key keeps its old name)
+    score: int              # points: the work itself, summed over the challenge so far
+    score_today: int        # points from the work of the athlete's current day so far
     streak: int             # current run of consecutive completed days
-    rank: int               # 1 = most points; athletes with equal points share a place
+    rank: int               # 1 = most points (score); athletes with equal scores share a place
     first_day_number: int   # first day the athlete could score: 1 unless they joined late
     possible_days: int      # the most they can score: total_days - first_day_number + 1
     missed_yesterday: bool  # their previous day was one they could score and did not log
@@ -401,9 +408,10 @@ def score_of(person: dict) -> Score:
     """The athlete's score from a participant record.
 
     Raises ValueError naming the field when a count is not an integer or is below its
-    minimum (0 for points and streak, 1 for rank, first_day_number and possible_days),
-    or when missed_yesterday is not true or false. Points above possible_days are
-    accepted: a record corrected by hand must not stop everyone's emails.
+    minimum (0 for points, score, score_today and streak, 1 for rank, first_day_number and
+    possible_days), or when missed_yesterday is not true or false. Days (points) above
+    possible_days and a score of any size are accepted: a record corrected by hand must not
+    stop everyone's emails.
     """
     for name, minimum in SCORE_MINIMUMS.items():
         value = person.get(name)
@@ -421,6 +429,8 @@ def score_of(person: dict) -> Score:
 
     return Score(
         points=person['points'],
+        score=person['score'],
+        score_today=person['score_today'],
         streak=person['streak'],
         rank=person['rank'],
         first_day_number=person['first_day_number'],

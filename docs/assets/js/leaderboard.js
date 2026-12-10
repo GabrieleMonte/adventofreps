@@ -1,8 +1,9 @@
-// Leaderboard: the ranked list, the points-by-day chart and the photo wall.
+// Leaderboard: the ranked list, the day-by-day chart (points or days) and the photo wall.
 
 import { api, photoUrl, readToken, storedName } from './api.js';
 import {
-  barWidth, chosen, describeProgress, describeShort, el, formatDate, plural, zoneOf, zoneTime,
+  barWidth, chosen, describeProgress, describeShort, el, formatCount, formatDate, formatPoints,
+  plural, zoneOf, zoneTime,
 } from './ui.js';
 
 const REFRESH_MS = 60000;
@@ -41,6 +42,7 @@ let board = null;
 // viewer's own name is used only when nobody shares it.
 let picked;
 let pinnedDay = null;        // the day a finger left the chart's cursor on
+let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
 
 function pickedName() {
   const name = picked === undefined ? storedName() : picked;
@@ -59,15 +61,15 @@ function joinNames(names) {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
-// "Gab wins with 24 points.", or the tie for first place.
+// "Gab wins with 1,083 points.", or the tie for first place.
 function finalLine() {
   const first = board.athletes.filter((person) => person.rank === 1);
   if (first.length === 0) {
     return 'Nobody signed up.';
   }
 
-  const score = plural(first[0].points, 'point', 'points');
-  if (first[0].points === 0) {
+  const score = formatPoints(first[0].score);
+  if (!first[0].score) {
     return 'Nobody scored a point.';
   }
   if (first.length === 1) {
@@ -169,7 +171,7 @@ function renderAthletes() {
   const ranked = b.phase !== 'before';
 
   $('athletes-title').textContent = b.phase === 'before' ? 'Signed up'
-    : b.phase === 'after' ? 'Final standings' : 'Points so far';
+    : b.phase === 'after' ? 'Final standings' : 'Standings';
 
   $('athletes').className = ranked ? 'board ranked' : 'board';
   $('athletes').replaceChildren(...b.athletes.map((person) => {
@@ -177,17 +179,24 @@ function renderAthletes() {
     const onADay = b.phase === 'during' && person.day_number >= 1
       && person.day_number <= b.total_days;
 
+    // Points first and large; then, quietly, the days done out of the days so far.
     const state = el('div', { class: 'state' });
     if (ranked) {
       state.append(
         el('span', { class: 'points' },
-          el('b', { class: 'num' }, `${person.points}`),
-          person.points === 1 ? ' point' : ' points'),
+          el('b', { class: 'num' }, formatCount(person.score)),
+          person.score === 1 ? ' point' : ' points'),
+        el('span', { class: 'days num' },
+          `${person.points} of ${plural(possibleDays(person, b.total_days), 'day', 'days')}`),
         el('span', { class: 'streak num' }, `Streak ${person.streak}`));
     }
     if (onADay) {
       state.append(el('span', { class: `today${person.logged_today ? ' yes' : ''}` },
         person.logged_today ? 'Logged today' : 'Not yet today'));
+      if (person.score_today > 0) {
+        state.append(el('span', { class: 'today num' },
+          `+${formatCount(person.score_today)} today`));
+      }
     }
 
     // The name is the keyboard control; a tap anywhere else on the row does the same.
@@ -263,7 +272,7 @@ function renderWall() {
 }
 
 // ---------------------------------------------------------------------------------------
-// Points by day: one line per athlete
+// Day by day: one line per athlete, in points or in days
 // ---------------------------------------------------------------------------------------
 
 function svg(tag, attrs = {}, text = null) {
@@ -277,44 +286,88 @@ function svg(tag, attrs = {}, text = null) {
   return node;
 }
 
-// One athlete's running total: [{ day, points }, ...]. It starts at 0 on the eve of their
-// first day and has one vertex per day up to the last day that counts for them (today
-// only once it is logged). Someone who has not had a day yet has the starting point alone.
-function lineOf(person, totalDays) {
-  const first = person.first_day_number || 1;
-  const last = Math.min(totalDays,
-    person.logged_today ? person.day_number : person.day_number - 1);
-  const done = person.days_done || [];
+// The last day that counts for an athlete's days: today only once it is logged.
+function lastCountedDay(person, totalDays) {
+  return Math.min(totalDays, person.logged_today ? person.day_number : person.day_number - 1);
+}
 
-  const path = [{ day: first - 1, points: 0 }];
+// The days an athlete could have completed so far: from their first day to the last that
+// counts. "3 of 4 days".
+function possibleDays(person, totalDays) {
+  return Math.max(0, lastCountedDay(person, totalDays) - (person.first_day_number || 1) + 1);
+}
+
+// One athlete's running total: [{ day, value }, ...]. It starts at 0 on the eve of their
+// first day. In days, it has one vertex per day up to the last day that counts for them;
+// in points, one per day up to today, so the line moves as they log. Someone who has not
+// had a day yet has the starting point alone.
+function lineOf(person, totalDays, mode) {
+  const first = person.first_day_number || 1;
+  const path = [{ day: first - 1, value: 0 }];
+
+  if (mode === 'points') {
+    const last = Math.min(totalDays, person.day_number);
+    const scores = person.daily_scores || [];
+    for (let day = first; day <= last; day += 1) {
+      const total = scores.filter((s) => s.day_number <= day)
+        .reduce((sum, s) => sum + Number(s.score), 0);
+      path.push({ day, value: total });
+    }
+    return path;
+  }
+
+  const last = lastCountedDay(person, totalDays);
+  const done = person.days_done || [];
   for (let day = first; day <= last; day += 1) {
-    path.push({ day, points: done.filter((d) => d <= day).length });
+    path.push({ day, value: done.filter((d) => d <= day).length });
   }
   return path;
 }
 
 // The athlete's total after `day`: null before their line starts, and their latest total
 // for a day they have not reached or logged yet.
-function pointsAt(path, day) {
+function valueAt(path, day) {
   if (day < path[0].day) {
     return null;
   }
-  return path[Math.min(day - path[0].day, path.length - 1)].points;
+  return path[Math.min(day - path[0].day, path.length - 1)].value;
 }
 
-// Athletes with equal totals, highest first: [{ points, day, names }]. `day` is where the
+// "1,083 points", "3 days": a total in the chart's measure.
+function totalText(value) {
+  return chartMode === 'points' ? formatPoints(value) : plural(value, 'day', 'days');
+}
+
+// The value axis: its top and the step between labelled ticks. Days grow five at a time
+// up to a perfect 25. Points grow in round steps (..., 250, 500, 1000, ...) with about five
+// labelled ticks, never under 100, so the axis always clears the leader.
+function valueAxis(best, days) {
+  if (chartMode === 'days') {
+    const top = Math.min(days, Math.max(5, (Math.floor(best / 5) + 1) * 5));
+    return { top, step: top <= 5 ? 1 : top <= 10 ? 2 : 5 };
+  }
+
+  const wanted = Math.max(best, 100) / 5;
+  let step = 1;
+  for (let power = 1; step < wanted; power *= 10) {
+    step = [1, 2, 2.5, 5, 10].map((f) => f * power).find((s) => s >= wanted) || 10 * power;
+  }
+  return { top: Math.max(step * 5, (Math.floor(best / step) + 1) * step), step };
+}
+
+// Athletes with equal totals, highest first: [{ value, day, names }]. `day` is where the
 // longest of their lines ends. The highlighted athlete leads their group.
-function groupByPoints(lines, valueOf, first) {
+function groupByValue(lines, valueOf, first) {
   const groups = new Map();
   for (const line of lines) {
     const value = valueOf(line);
     if (value === null) {
       continue;
     }
-    if (!groups.has(value.points)) {
-      groups.set(value.points, { points: value.points, day: value.day, names: [] });
+    if (!groups.has(value.value)) {
+      groups.set(value.value, { value: value.value, day: value.day, names: [] });
     }
-    const group = groups.get(value.points);
+    const group = groups.get(value.value);
     group.day = Math.max(group.day, value.day);
     if (line.name === first) {
       group.names.unshift(line.name);
@@ -323,7 +376,7 @@ function groupByPoints(lines, valueOf, first) {
       group.names.push(line.name);
     }
   }
-  return [...groups.values()].sort((a, b) => b.points - a.points);
+  return [...groups.values()].sort((a, b) => b.value - a.value);
 }
 
 // "Gab, Lane +3": as many names as fit in `maxWidth`, then the number left out. A single
@@ -392,7 +445,7 @@ function renderChart() {
   const days = b.total_days;
 
   const lines = b.athletes.map((person) => ({
-    name: person.name, path: lineOf(person, days),
+    name: person.name, path: lineOf(person, days, chartMode),
   }));
   for (const line of lines) {
     line.end = line.path[line.path.length - 1];
@@ -407,22 +460,29 @@ function renderChart() {
 
   const mine = pickedName();
   const lastDay = Math.max(...lines.map((line) => line.end.day));
-  const best = Math.max(...lines.map((line) => line.end.points));
-  const ends = groupByPoints(lines, (line) => line.end, mine);
+  const best = Math.max(...lines.map((line) => line.end.value));
+  const ends = groupByValue(lines, (line) => line.end, mine);
+  const { top: yMax, step: yStep } = valueAxis(best, days);
+  const yMinor = yStep % 5 === 0 ? yStep / 5 : yStep / 2 >= 1 ? yStep / 2 : 1;
 
   const box = $('chart');
   const hadFocus = box.contains(document.activeElement);
   const width = box.clientWidth;
   const height = Math.round(width / 1.618);
-  const margin = { top: 14, right: 12, bottom: 50, left: 58 };
-  const plotH = height - margin.top - margin.bottom;
 
-  // End labels, measured in the page's own face. While the days still to come leave room,
-  // the names are written inside the frame, right after the last line end. Late in the
-  // challenge they move to a margin of their own and the plot gives up that width.
+  // Labels, measured in the page's own face (tick and name labels share one size). The
+  // left margin widens for long tick labels such as "1,250", clear of the axis title.
   const pen = document.createElement('canvas').getContext('2d');
   pen.font = `${CHART.nameFont}px ${getComputedStyle(box).fontFamily}`;
   const measure = (text) => pen.measureText(text).width;
+
+  const tickRoom = Math.ceil(measure(formatCount(yMax))) + 9 + 30;
+  const margin = { top: 14, right: 12, bottom: 50, left: Math.max(58, tickRoom) };
+  const plotH = height - margin.top - margin.bottom;
+
+  // End labels. While the days still to come leave room, the names are written inside the
+  // frame, right after the last line end. Late in the challenge they move to a margin of
+  // their own and the plot gives up that width.
 
   const fullW = width - margin.left - margin.right;
   const roomInside = fullW * (1 - lastDay / days) - CHART.nameOffset - 6;
@@ -435,21 +495,19 @@ function renderChart() {
   const plotW = inside ? fullW
     : width - margin.left - CHART.nameOffset - Math.ceil(labelWidth) - 2;
 
-  // The points axis grows with the leader, five at a time, up to a perfect score.
-  const yMax = Math.min(days, Math.max(5, (Math.floor(best / 5) + 1) * 5));
-  const yStep = yMax <= 5 ? 1 : yMax <= 10 ? 2 : 5;
-
   const x = (day) => margin.left + (day / days) * plotW;
-  const y = (points) => margin.top + plotH - (points / yMax) * plotH;
+  const y = (value) => margin.top + plotH - (value / yMax) * plotH;
 
   const inProgress = (day) => b.phase === 'during' && day >= b.day_number;
   const lead = (day) => (day === 0 ? 'At the start'
     : inProgress(day) ? `Day ${day} so far` : `After day ${day}`);
 
+  const axisTitle = chartMode === 'points' ? 'Points' : 'Days';
+  const described = chartMode === 'points' ? 'Points' : 'Days done';
   const root = svg('svg', {
     viewBox: `0 0 ${width} ${height}`, role: 'img', tabindex: 0,
-    'aria-label': `Points by day, one line per athlete. ${lead(lastDay)}: ${lines
-      .map((line) => `${line.name} ${line.end.points}`).join(', ')}.`,
+    'aria-label': `${described} by day, one line per athlete. ${lead(lastDay)}: ${lines
+      .map((line) => `${line.name} ${totalText(line.end.value)}`).join(', ')}.`,
   });
   const text = { fill: CHART.ink, 'font-family': 'inherit' };
 
@@ -468,17 +526,17 @@ function renderChart() {
       }, `${day}`));
     }
   }
-  for (let points = 0; points <= yMax; points += 1) {
-    const major = points % yStep === 0;
+  for (let value = 0; value <= yMax; value += yMinor) {
+    const major = value % yStep === 0;
     const size = major ? CHART.majorTick : CHART.minorTick;
     ticks.append(
-      svg('line', { x1: x(0), x2: x(0) + size, y1: y(points), y2: y(points) }),
-      svg('line', { x1: x(days), x2: x(days) - size, y1: y(points), y2: y(points) }));
+      svg('line', { x1: x(0), x2: x(0) + size, y1: y(value), y2: y(value) }),
+      svg('line', { x1: x(days), x2: x(days) - size, y1: y(value), y2: y(value) }));
     if (major) {
       root.append(svg('text', {
-        ...text, x: x(0) - 9, y: y(points) + 5, 'text-anchor': 'end',
+        ...text, x: x(0) - 9, y: y(value) + 5, 'text-anchor': 'end',
         'font-size': CHART.tickFont,
-      }, `${points}`));
+      }, formatCount(value)));
     }
   }
   root.append(ticks);
@@ -491,11 +549,11 @@ function renderChart() {
     ...text, x: 16, y: margin.top + plotH / 2, 'text-anchor': 'middle',
     'font-size': CHART.labelFont,
     transform: `rotate(-90 16 ${margin.top + plotH / 2})`,
-  }, 'Points'));
+  }, axisTitle));
 
-  // The lines: straight from day to day, flat across a day without a point.
+  // The lines: straight from day to day, flat across a day that adds nothing.
   const trace = (path) => path
-    .map((p, index) => `${index === 0 ? 'M' : 'L'}${x(p.day)} ${y(p.points)}`).join(' ');
+    .map((p, index) => `${index === 0 ? 'M' : 'L'}${x(p.day)} ${y(p.value)}`).join(' ');
   const quiet = svg('g', {
     fill: 'none', stroke: CHART.muted, 'stroke-width': CHART.line,
     'stroke-opacity': CHART.lineOpacity, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
@@ -510,7 +568,7 @@ function renderChart() {
   // Names at the line ends, one label per score, joined to their end where they had to move.
   const labelX = x(inside ? lastDay : days) + CHART.nameOffset;
   for (const group of ends) {
-    group.y = y(group.points);
+    group.y = y(group.value);
   }
   const labels = svg('g', { 'font-size': CHART.nameFont, 'font-family': 'inherit' });
   const leaders = svg('g', {
@@ -533,15 +591,15 @@ function renderChart() {
   root.append(leaders);
 
   // One marker per distinct line end, ringed in the surface colour.
-  const marker = (day, points, fill, r = CHART.dot) => svg('circle', {
-    cx: x(day), cy: y(points), r, fill, stroke: CHART.surface, 'stroke-width': 2,
+  const marker = (day, value, fill, r = CHART.dot) => svg('circle', {
+    cx: x(day), cy: y(value), r, fill, stroke: CHART.surface, 'stroke-width': 2,
   });
   const seen = new Set();
   for (const line of lines) {
-    const key = `${line.end.day}:${line.end.points}`;
+    const key = `${line.end.day}:${line.end.value}`;
     if (!seen.has(key)) {
       seen.add(key);
-      root.append(marker(line.end.day, line.end.points, CHART.muted));
+      root.append(marker(line.end.day, line.end.value, CHART.muted));
     }
   }
 
@@ -554,7 +612,7 @@ function renderChart() {
         'stroke-width': CHART.pickedLine, 'stroke-linejoin': 'round', 'stroke-linecap': 'round',
       }));
     }
-    root.append(marker(line.end.day, line.end.points, CHART.accent, CHART.dot + 0.5));
+    root.append(marker(line.end.day, line.end.value, CHART.accent, CHART.dot + 0.5));
   }
 
   // Frame drawn after the lines so they never cover it.
@@ -564,23 +622,23 @@ function renderChart() {
   }));
   root.append(labels);
 
-  // The readout under the title: who has how many points after the day under the pointer.
+  // The readout under the title: who has how much after the day under the pointer.
   const said = (day) => {
     const nodes = [`${lead(day)}: `];
     if (day === 0) {
-      nodes.push('everyone on 0 points.');
+      nodes.push(`everyone on ${totalText(0)}.`);
       return nodes;
     }
-    const groups = groupByPoints(lines, (line) => {
-      const points = pointsAt(line.path, day);
-      return points === null ? null : { points, day };
+    const groups = groupByValue(lines, (line) => {
+      const value = valueAt(line.path, day);
+      return value === null ? null : { value, day };
     }, mine);
     groups.forEach((group, index) => {
       const shown = group.names.slice(0, CHART.namesInReadout);
       const rest = group.names.length - shown.length;
       nodes.push(
         index > 0 ? ' · ' : '',
-        el('b', { class: 'num' }, plural(group.points, 'point', 'points')),
+        el('b', { class: 'num' }, totalText(group.value)),
         ` ${shown.join(', ')}${rest ? ` +${rest}` : ''}`);
     });
     return nodes;
@@ -605,17 +663,17 @@ function renderChart() {
     // A line that ends before this day keeps its marker on its own end.
     const spots = new Map();
     for (const line of lines) {
-      const points = pointsAt(line.path, day);
-      if (points !== null) {
+      const value = valueAt(line.path, day);
+      if (value !== null) {
         const at = Math.min(day, line.end.day);
-        spots.set(`${at}:${points}`, marker(at, points, CHART.ink, 3.5));
+        spots.set(`${at}:${value}`, marker(at, value, CHART.ink, 3.5));
       }
     }
     dots.replaceChildren(...spots.values());
     for (const line of own) {
-      const points = pointsAt(line.path, day);
-      if (points !== null) {
-        dots.append(marker(Math.min(day, line.end.day), points, CHART.accent));
+      const value = valueAt(line.path, day);
+      if (value !== null) {
+        dots.append(marker(Math.min(day, line.end.day), value, CHART.accent));
       }
     }
     readout.replaceChildren(...said(day));
@@ -708,6 +766,19 @@ function renderChart() {
     pinnedDay = null;
     rest();
   }
+}
+
+// The two-way switch over the chart: Points (the default) or Days.
+for (const button of document.querySelectorAll('[data-chart-mode]')) {
+  button.addEventListener('click', () => {
+    chartMode = button.dataset.chartMode;
+    for (const other of document.querySelectorAll('[data-chart-mode]')) {
+      other.setAttribute('aria-pressed', String(other === button));
+    }
+    if (board) {
+      renderChart();
+    }
+  });
 }
 
 // ---------------------------------------------------------------------------------------

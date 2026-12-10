@@ -149,6 +149,16 @@ export function plural(count, one, many) {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+// A whole number with a thousands separator: 1083 -> "1,083". Missing counts as 0.
+export function formatCount(value) {
+  return (Number(value) || 0).toLocaleString('en-US');
+}
+
+// "1 point", "1,083 points": the score, never a count of days.
+export function formatPoints(value) {
+  return `${formatCount(value)} ${Number(value) === 1 ? 'point' : 'points'}`;
+}
+
 // 1 -> "1st", 2 -> "2nd", 3 -> "3rd", 11 -> "11th", 22 -> "22nd"
 export function ordinal(n) {
   const tens = n % 100;
@@ -325,7 +335,7 @@ export function buildCalendar(container, {
       label += ': before you joined';
     } else if (missedSet.has(day)) {
       cls += ' missed';
-      label += ': no point';
+      label += ': missed';
     } else if (day === today) {
       cls += ' today';
       label += ': today';

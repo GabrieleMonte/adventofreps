@@ -7,9 +7,9 @@ list, so they never drift apart.
 
 Every athlete has their own day: the day number, the time left and the deadline ("midnight,
 Italy time") come from the participant record (see common.local_clock), not from the
-roster's top-level day, which is the Central one. Their score (points, place) comes from
-the participant record too (see common.score_of): nobody is ever out, a completed day is 1
-point and a missed day is 0.
+roster's top-level day, which is the Central one. Their days, points and place come from
+the participant record too (see common.score_of): nobody is ever out, a completed day
+counts, a missed day does not, and everything logged scores points. The place is by points.
 
 The HTML is written for the Gmail connector, which an AI agent calls with the HTML typed
 out as one argument. So it is one compact ASCII line with no double quotes (attributes use
@@ -69,7 +69,7 @@ FOOTER_NOTE = f'You get this email because you joined {BRAND}.'
 
 # Added to the morning paragraph of an athlete who did not log their previous day.
 MISSED_YESTERDAY_SENTENCE = (
-    "You missed yesterday, so no point there, but today's is still yours to take."
+    'You missed yesterday, so that day does not count, but today is still yours to take.'
 )
 
 
@@ -286,8 +286,8 @@ def _days(count: int) -> str:
 
 
 def _points(count: int) -> str:
-    """'0 points', '1 point', '21 points'."""
-    return f'{count} point' if count == 1 else f'{count} points'
+    """'0 points', '1 point', '241 points', '1,083 points' (thousands separated)."""
+    return f'{count:,} point' if count == 1 else f'{count:,} points'
 
 
 def ordinal(number: int) -> str:
@@ -305,10 +305,11 @@ def ordinal(number: int) -> str:
 
 
 def place_phrase(person: dict, roster: dict) -> str:
-    """The athlete's place among everyone: '3rd of 10', or 'tied for 3rd of 10'.
+    """The athlete's place by points among everyone: '3rd of 10', or 'tied for 3rd of 10'.
 
-    Athletes with equal points share a rank, so an athlete is tied when another
-    participant in the roster has the same rank. The count is the roster's `total`.
+    The rank is by points (score), and athletes with equal scores share it, so an athlete
+    is tied when another participant in the roster has the same rank. The count is the
+    roster's `total`.
     """
     rank = score_of(person).rank
     tied = any(
@@ -535,23 +536,18 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
         dates = _date_range(first_day.isoformat(), roster['end_date'])
         kicker = f'{BRAND}{SEPARATOR}day {score.first_day_number} of {total_days}'
         days_rule = f'Your {_days(score.possible_days)}: {dates}.'
-        winner_rule = (
-            f'Most points on {last_day} wins. The most you can reach is '
-            f'{score.possible_days}.'
-        )
     else:
         dates = _date_range(roster['start_date'], roster['end_date'])
         kicker = f'{BRAND}{SEPARATOR}{_days(total_days)}'
         days_rule = f'{_days(total_days)}, {dates}.'
-        winner_rule = f'Most points on {last_day} wins. {total_days} is a perfect score.'
 
     # ---- Opening paragraph ----
     if clock.phase == 'during' and joined_late:
         start_line = (
             f'Thank you for joining. You come in on day {score.first_day_number} of '
-            f'{total_days}, which leaves {_days(score.possible_days)} you can score, and '
-            f'today counts: do your target and log it before {deadline}. From here on it '
-            'is one point for every day you finish, and I am glad you are in.'
+            f'{total_days}, which leaves {_days(score.possible_days)} you can complete, and '
+            f'today counts: do your target and log it before {deadline}. From here on '
+            'everything you log scores points, and I am glad you are in.'
         )
     elif clock.phase == 'during':
         start_line = (
@@ -582,9 +578,11 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
             'Do your target every day.',
             'Log progress during the day, or tap once when it is all done.',
             f'Your day ends at {deadline}.',
-            'Every day you finish is 1 point. Miss a day and you score nothing for it. '
-            'You are back in the next morning.',
-            winner_rule,
+            'A day counts when you hit your full target before your midnight. Miss one and '
+            'you are back in the next morning.',
+            'Everything you log scores points: 1 mile, 50 push-ups or 100 sit-ups are worth '
+            '100 each.',
+            f'Most points on {last_day} wins.',
             'Honor system. A photo is optional and public.',
             'Change your target or your time zone on the check-in page. Changes apply '
             'from the next day.',
@@ -602,14 +600,15 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
     when `gif_attached` is true, that is when the caller attaches the GIF inline to the
     email as its first attachment.
 
-    The status line carries the athlete's score ('Day 3 of 25 · 2 points'). An athlete who
-    missed their previous day reads one more sentence, at the end of the day's paragraph.
+    The status line carries the athlete's points and days ('Day 9 of 25 · 1,083 points ·
+    8 days'). An athlete who missed their previous day reads one more sentence, at the end
+    of the day's paragraph.
     """
     clock = local_clock(person)
     score = score_of(person)
     kicker = (
         f"Day {clock.day_number} of {roster['total_days']}"
-        f"{SEPARATOR}{_points(score.points)}"
+        f'{SEPARATOR}{_points(score.score)}{SEPARATOR}{_days(score.points)}'
     )
     lines = list(content.lines)
 
@@ -634,7 +633,7 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
 
 def render_last_call(person: dict, roster: dict, site_url: str) -> Email:
-    """The 11:00 PM email for athletes who have not logged: today's point is at stake.
+    """The 11:00 PM email for athletes who have not logged: today's day is at stake.
 
     The time left and the deadline are the athlete's own; the text says what is still
     missing from today's progress.
@@ -651,10 +650,10 @@ def render_last_call(person: dict, roster: dict, site_url: str) -> Email:
         Block('headline', f'{time_left} left.'),
         Block('line', (
             'Today is not logged yet, and your day closes at '
-            f'{deadline_phrase(clock.label)}.{missing_line} If the work is '
-            "already done, tap the button and today's point is yours. If it is not, there "
-            'is still time for a quick one. It would be a shame to lose it over a forgotten '
-            'tap.'
+            f'{deadline_phrase(clock.label)}.{missing_line} If the work is already done, '
+            'tap the button. If it is not, there is still time for a quick one: today still '
+            'counts if you finish before midnight. It would be a shame to lose a day over a '
+            'forgotten tap.'
         )),
         Block('target', target_of(person), label=f"{person['name']}, your target today"),
         Block('button', 'Log today', url=checkin_url(site_url, person['token'])),
@@ -663,37 +662,41 @@ def render_last_call(person: dict, roster: dict, site_url: str) -> Email:
 
 
 def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
-    """Sent to everyone on their first morning after the last day: the final score.
+    """Sent to everyone on their first morning after the last day: the final result.
 
-    Gives the points out of the days the athlete could score and their place among
-    everyone. The closing is different for a perfect score: every day done, from day 1.
-    An athlete with no points is not told their place.
+    Gives the final points with the place among everyone ('1,083 points, 3rd of 10'), then
+    the days done out of the days the athlete could complete ('21 of 25 days'). The closing
+    is different when every day was done, from day 1. An athlete with no points is not told
+    their place.
     """
     score = score_of(person)
     total_days = roster['total_days']
     place = place_phrase(person, roster)
-    # With no points the place is left out: last of N adds nothing kind.
-    place_clause = f', which puts you {place}' if score.points > 0 else ''
     joined_late = score.first_day_number > 1
-    perfect = score.points == score.possible_days and not joined_late
+    all_days_done = score.points == score.possible_days and not joined_late
+
+    # With no points the place is left out: last of N adds nothing kind.
+    if score.score > 0:
+        points_and_place = f'{_points(score.score)}, {place}, and'
+    else:
+        points_and_place = f'{_points(score.score)} and'
 
     if joined_late:
         score_line = (
             f'The {_days(total_days)} are over. You joined on day {score.first_day_number} '
-            f'and finish with {score.points} of the {_points(score.possible_days)} you '
-            f'could reach{place_clause}.'
+            f'and finish with {points_and_place} {score.points} of your '
+            f'{_days(score.possible_days)} done.'
         )
     else:
         score_line = (
-            f'The {_days(total_days)} are over, and you finish with {score.points} of '
-            f'{_points(score.possible_days)}{place_clause}.'
+            f'The {_days(total_days)} are over, and you finish with {points_and_place} '
+            f'{score.points} of {_days(score.possible_days)} done.'
         )
 
-    if perfect:
+    if all_days_done:
         closing_line = (
-            'That is a perfect score: every single day, without one miss. Thank you for '
-            'showing up each time. Take a rest day now, because you have more than earned '
-            'it.'
+            'Not one day missed, from the first to the last. Thank you for showing up each '
+            'time. Take a rest day now, because you have more than earned it.'
         )
     else:
         closing_line = (
@@ -701,16 +704,16 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
             'rest day now, and I hope you will be back for the next one.'
         )
 
-    final_score = _points(score.points)
+    final_score = [_points(score.score), f'{score.points} of {_days(score.possible_days)}']
 
-    if score.points > 0:
-        final_score = f'{final_score}{SEPARATOR}{place}'
+    if score.score > 0:
+        final_score.insert(1, place)
 
     blocks = [
         Block('kicker', f'{BRAND}{SEPARATOR}final result'),
         Block('headline', f"Happy New Year, {person['name']}."),
         Block('line', f'{score_line} {closing_line}'),
-        Block('target', final_score, label='Your final score'),
+        Block('target', SEPARATOR.join(final_score), label='Your final score'),
         Block('button', 'See the final leaderboard', url=leaderboard_url(site_url)),
     ]
     return _build(f'Your final score: {BRAND}', blocks, site_url)

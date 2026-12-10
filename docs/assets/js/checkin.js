@@ -5,10 +5,10 @@ import {
   api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
 } from './api.js';
 import { confetti } from './confetti.js';
-import { buildProgress } from './progress.js';
+import { buildProgress, extraParts } from './progress.js';
 import {
-  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatTimeLeft, formatValue,
-  ordinal, plural, writeSummary, zoneOf, zoneTime,
+  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatCount, formatPoints,
+  formatTimeLeft, formatValue, ordinal, plural, writeSummary, zoneOf, zoneTime,
 } from './ui.js';
 
 const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
@@ -26,7 +26,7 @@ let celebrated = false;
 let busy = false;            // a check-in or progress call is in flight
 let lastChange = null;       // { key, amount, day }: what "Undo" would take back
 let addingMore = false;      // done view: the "Add more" buttons are open
-const progressLists = {};    // view name -> { signature, update, fail, clearErrors }
+const progressLists = {};    // list id -> { signature, has, update, fail, clearErrors }
 
 // ---------------------------------------------------------------------------------------
 // Small render helpers
@@ -76,7 +76,9 @@ function render({ celebrate = false } = {}) {
   const s = state;
   const during = s.phase === 'during';
 
-  fill('score', `${plural(s.points, 'point', 'points')} · ${placeOf(s)}`);
+  fill('score', `${formatPoints(s.score)} · ${placeOf(s)}`);
+  fill('days', `${daysDone(s)} · streak ${s.streak}`);
+  fill('score-today', `Today: ${formatPoints(s.score_today)}`);
   fill('zone-time', zoneTime(s.tz));
   fillTargets(s.commitment);
   renderProgress();
@@ -133,13 +135,18 @@ function placeOf(s) {
   return `${ordinal(s.rank)} of ${s.total}`;
 }
 
-// One quiet line under "Today": yesterday's miss, or the run of days the athlete is on.
+// "3 days done", or for someone who joined late "2 days done since day 3".
+function daysDone(s) {
+  const first = s.first_day_number || 1;
+  return `${plural(s.points, 'day', 'days')} done${first > 1 ? ` since day ${first}` : ''}`;
+}
+
+// One quiet line under "Today", after a missed day. The streak is in the summary above.
 function renderNote() {
   const s = state;
   const missedYesterday = s.days_missed.includes(s.day_number - 1);
 
-  const note = missedYesterday ? 'No point yesterday. Today’s is yours to take.'
-    : s.streak > 0 ? `Streak: ${plural(s.streak, 'day', 'days')}.` : '';
+  const note = missedYesterday ? 'Yesterday did not count. Today is yours to take.' : '';
   $('todo-note').textContent = note;
   $('todo-note').hidden = !note;
 }
@@ -150,13 +157,15 @@ function renderDone() {
 
   fill('day-done', `Day ${s.day_number} of ${s.total_days} · logged`);
   fill('done-title', lastDay ? 'Finished.' : 'Done.');
-  fill('points', `${s.points}`);
-  fill('points-label', s.points === 1 ? 'point' : 'points');
+  fill('days-done', daysDone(s));
+  fill('points', formatCount(s.score));
+  fill('points-label', s.score === 1 ? 'point' : 'points');
   fill('place', ordinal(s.rank));
   fill('place-label', `of ${s.total}`);
   fill('streak', `${s.streak}`);
   fill('next', lastDay
-    ? `That was the last day. You have ${s.points} of ${s.possible_days} points.`
+    ? `That was the last day. You have ${formatPoints(s.score)} and `
+      + `${s.points} of ${plural(s.possible_days, 'day', 'days')}.`
     : `Tomorrow: ${describe(s.next_commitment || s.commitment)}.`);
 
   const hasPhoto = Boolean(s.photo_path);
@@ -167,22 +176,36 @@ function renderDone() {
   }
 }
 
-// The closing view, after the athlete's last day. Returns true for a perfect score: every
-// one of the 25 days, which only someone who started on day 1 can have.
+// The closing view, after the athlete's last day: final points and place, then days.
+// Returns true for perfect days: every one of the 25, which only someone who started on
+// day 1 can have.
 function renderFinished() {
   const s = state;
   const perfect = s.points === s.possible_days && s.first_day_number === 1;
 
-  fill('finished-title', perfect ? `A perfect ${s.possible_days}, ${s.name}.`
+  fill('finished-title', perfect ? `All ${s.possible_days} days, ${s.name}.`
     : `Finished, ${s.name}.`);
   $('finished-score').replaceChildren('You finished with ',
-    el('b', {}, `${s.points} of ${s.possible_days} points`), '.');
-  $('finished-text').textContent = perfect ? 'You did not miss a single day.'
-    : `You placed ${placeOf(s)}.`;
+    el('b', {}, formatPoints(s.score)), `, ${placeOf(s)}.`);
+  $('finished-text').textContent = perfect
+    ? `${s.points} of ${s.possible_days} days. You did not miss a single day.`
+    : `${s.points} of ${plural(s.possible_days, 'day', 'days')} done.`;
   return perfect;
 }
 
-// Today's progress rows. They are built once per view, day and commitment and then only
+// The lists of progress rows on the page in view: the commitment and the extra work while
+// the day is open; one list of all three activities once it is logged.
+function listIds() {
+  return state.checked_in_today ? ['done-progress'] : ['todo-progress', 'todo-extra'];
+}
+
+// The list that holds `key`, or the first one, for an error message.
+function listFor(key) {
+  const lists = listIds().map((id) => progressLists[id]).filter(Boolean);
+  return lists.find((list) => list.has(key)) || lists[0];
+}
+
+// Today's progress rows. They are built once per list, day and commitment and then only
 // updated, so an open "Other amount" field and the keyboard focus survive a refresh.
 function renderProgress() {
   const s = state;
@@ -190,29 +213,41 @@ function renderProgress() {
 
   // An older database sends no progress: the plain targets stay and the rows are hidden.
   const tracked = Boolean(s.progress) && typeof s.progress === 'object';
+  const extras = extraParts(s.commitment);
   $('todo-targets').hidden = tracked;
   $('todo-progress').hidden = !tracked;
+  $('todo-score').hidden = !tracked;
   $('todo-hint').hidden = !tracked;
+  $('todo-extra-section').hidden = !tracked || extras.length === 0;
   $('done-today').hidden = !tracked;
   if (!tracked || s.status !== 'active' || s.phase !== 'during') {
     return;
   }
 
+  const parts = {
+    'todo-progress': chosen(s.commitment),
+    'todo-extra': extras,
+    'done-progress': [...chosen(s.commitment), ...extras],
+  };
   const signature = JSON.stringify([s.today, s.commitment]);
-  if (!progressLists[view] || progressLists[view].signature !== signature) {
-    progressLists[view] = {
-      signature,
-      ...buildProgress($(`${view}-progress`), s.commitment, {
-        compact: view === 'done', onAdd: addProgress, onUndo: undoLastChange,
-      }),
-    };
-  }
+  for (const id of listIds()) {
+    if (!progressLists[id] || progressLists[id].signature !== signature) {
+      progressLists[id] = {
+        signature,
+        ...buildProgress($(id), parts[id], {
+          compact: view === 'done', onAdd: addProgress, onUndo: undoLastChange,
+        }),
+      };
+    }
 
-  progressLists[view].update(s.progress, {
-    busy,
-    open: view === 'todo' || addingMore,
-    undo: lastChange && lastChange.day === s.today ? lastChange : null,
-  });
+    // Everything logged today, in or outside the commitment (an older database: progress).
+    progressLists[id].update(s.work_today || s.progress, {
+      busy,
+      open: view === 'todo' || addingMore,
+      undo: lastChange && lastChange.day === s.today ? lastChange : null,
+      points: s.score_by_activity || null,
+    });
+  }
 
   $('more-open').textContent = addingMore ? 'Close' : 'Add more';
   $('more-open').setAttribute('aria-expanded', String(addingMore));
@@ -430,8 +465,10 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
   }
 
   const before = state;
-  const list = progressLists[before.checked_in_today ? 'done' : 'todo'];
-  list.clearErrors();
+  const list = listFor(key);
+  for (const id of listIds()) {
+    progressLists[id]?.clearErrors();
+  }
   setBusy(true);
 
   let result;
@@ -448,9 +485,8 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 
   // "Undo" takes back what the total really moved by: a total never goes below zero.
   const sameDay = result.today === before.today;
-  const moved = sameDay && result.progress && before.progress
-    ? Math.round((Number(result.progress[key]) - Number(before.progress[key] ?? 0)) * 10) / 10
-    : 0;
+  const totalOf = (s) => Number((s.work_today || s.progress || {})[key] ?? 0);
+  const moved = sameDay ? Math.round((totalOf(result) - totalOf(before)) * 10) / 10 : 0;
   lastChange = isUndo || !moved ? null : { key, amount: moved, day: result.today };
 
   // Reaching the last target logs the day: celebrate exactly as "I did it" does.

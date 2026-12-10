@@ -293,6 +293,42 @@ h2.display {
   }
 }
 
+/* Rules: the points for a few amounts of each activity. Hairlines between activities,
+   numbers right-aligned in tabular figures, the points row in the muted colour. */
+.score-table {
+  width: 100%;
+  max-width: 26em;
+  border-collapse: collapse;
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.score-table caption {
+  text-align: left;
+  padding-bottom: 4px;
+}
+.score-table tbody + tbody {
+  border-top: 1px solid var(--line);
+}
+.score-table th {
+  text-align: left;
+  font-weight: 400;
+  padding: 3px 8px 3px 0;
+  white-space: nowrap;
+}
+.score-table td {
+  text-align: right;
+  padding: 3px 0 3px 8px;
+}
+.score-table tr:first-child th,
+.score-table tr:first-child td {
+  padding-top: 7px;
+}
+.score-table tr.pts {
+  color: var(--muted);
+}
+.score-table tr.pts td {
+  padding-bottom: 7px;
+}
+
 /* Key facts in a row, separated by hairlines */
 .facts {
   display: grid;
@@ -839,6 +875,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   line-height: 1.05;
   color: var(--text);
 }
+.board .days,
 .board .streak {
   display: block;
   font-size: var(--fs-caption);
@@ -938,6 +975,47 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .chart-readout b {
   color: var(--text);
+}
+
+/* The chart's title and its two-way switch, Points or Days: hairline segments, the chosen
+   one filled with the accent. */
+.chart-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px var(--gap);
+  flex-wrap: wrap;
+}
+.switcher {
+  display: inline-flex;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.switcher button {
+  appearance: none;
+  min-width: 76px;
+  min-height: 44px;
+  padding: 6px 16px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.switcher button + button {
+  border-left: 1px solid var(--line-strong);
+}
+.switcher button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+.switcher button:focus-visible {
+  outline-color: var(--text);
+  outline-offset: -4px;
 }
 
 dialog.lightbox {
@@ -1069,6 +1147,28 @@ dialog.lightbox p {
 .progress-name {
   flex: none;
   width: 5.2em;
+}
+
+/* The points an activity has earned today: quiet, at the right of the target, or under the
+   name in the done view. An extra activity has no target, so no bar: only its count. */
+.progress-points {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+.progress-head .progress-points {
+  margin-left: auto;
+}
+.progress-name .progress-points {
+  display: block;
+  line-height: 1.2;
+}
+.progress-extra-name {
+  font-size: var(--fs-body);
+  font-weight: 700;
+}
+.bar.none {
+  visibility: hidden;
 }
 
 /* Number field and drop-down, set like the text fields. */

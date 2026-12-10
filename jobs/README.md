@@ -16,9 +16,11 @@ Run them from the repository root. Install once with `pip install -r jobs/requir
 their own day, in the time zone they picked, and `due` prepares whatever each one is due
 at that moment on their own clock.
 
-Nobody is ever out. A day an athlete completes before their own midnight is 1 point, a
-missed day is 0, and they carry on the next day. So every athlete gets the emails below,
-whatever their score.
+Nobody is ever out. Two measures are kept. Days: a day counts when the athlete hits their
+full target before their own midnight; a missed day does not, and they carry on the next
+day. Points: everything logged scores (1 mile, 50 push-ups or 100 sit-ups are worth 100
+each), and the place is by points. So every athlete gets the emails below, whatever their
+score.
 
 ### prepare
 
@@ -74,18 +76,21 @@ What `due` prepares for one athlete, in their own time zone:
   `local_today`, `local_day_number`, `local_phase`, `local_hour`, `seconds_left`.
 - The emails name the athlete's own deadline ("midnight, Italy time"). The last call says
   what is still missing from the day's progress ("Still to do: 1 mile and 40 push-ups.").
-- The roster also carries each athlete's score: `points`, `streak`, `rank`,
+- The roster also carries each athlete's standing: `points` (the number of days done, under
+  its old name), `score` and `score_today` (points), `streak`, `rank` (place by points),
   `first_day_number`, `possible_days` and `missed_yesterday`. A roster where one of them is
-  missing or out of range is refused (exit code 1), and the log names the athlete and the
-  field.
-- The morning email's status line carries the score ("Day 3 of 25 · 2 points"). An athlete
-  who did not log the day before reads one more sentence at the end of the paragraph. There
-  is no separate email for a missed day.
-- The final-score email gives the points ("21 of 25 points") and the place ("3rd of 10",
-  or "tied for 3rd of 10" when another athlete has the same rank), with a different closing
-  for a perfect score. It keeps the kind `finisher` in the database.
-- An athlete who joined after day 1 is told in the welcome how many days they can score
-  (`possible_days`), and their final score is counted out of those days.
+  missing, not an integer or below its minimum is refused (exit code 1), and the log names
+  the athlete and the field. A score is never refused for being large.
+- Numbers of 1,000 or more are written with a thousands separator ("1,083 points").
+- The morning email's status line carries points and days ("Day 9 of 25 · 1,083 points ·
+  8 days"). An athlete who did not log the day before reads one more sentence at the end of
+  the paragraph. There is no separate email for a missed day.
+- The final-score email gives the points and the place ("1,083 points, 3rd of 10", or "tied
+  for 3rd of 10" when another athlete has the same rank), then the days ("21 of 25 days"),
+  with a different closing when every day was done from day 1. An athlete with 0 points is
+  not told their place. It keeps the kind `finisher` in the database.
+- An athlete who joined after day 1 is told in the welcome how many days they can complete
+  (`possible_days`), and their final days are counted out of those days.
 - `emails_sent` can still hold the kind `eliminated`, from before the points rule. It is
   ignored, and `sent` no longer accepts it.
 - The morning text comes from the `daily_content` table (`supabase/daily_content.sql`),

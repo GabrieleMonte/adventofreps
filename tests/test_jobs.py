@@ -8,6 +8,7 @@ Run from the repository root:
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import re
 from pathlib import Path
@@ -40,7 +41,8 @@ DAILY_CONTENT_SQL = Path(__file__).resolve().parent.parent / 'supabase' / 'daily
 # =============================================================================
 
 def person(number, name='Ada', **fields):
-    """One participant record: in from day 1, no points yet, not logged, unless told otherwise.
+    """One participant record: in from day 1, no days or points yet, not logged, unless told
+    otherwise. `points` is the number of days done; `score` is the points.
 
     The record has no clock of its own (tz, local_today, ...) unless `fields` gives one:
     make_roster puts every such athlete on Central, on the roster's day.
@@ -56,6 +58,8 @@ def person(number, name='Ada', **fields):
         'situps': None,
         'checked_in_today': False,
         'points': 0,
+        'score': 0,
+        'score_today': 0,
         'streak': 0,
         'rank': 1,
         'first_day_number': 1,
@@ -272,9 +276,9 @@ def html_text(text):
 def render_all(name='Ada', gif=True, tz='America/Chicago'):
     """One email of each kind, keyed by kind."""
     roster = make_roster([
-        person(1, name=name, miles=10.0, pushups=500, situps=500, points=7, streak=3, rank=2,
-               missed_yesterday=True, tz=tz),
-        person(2, points=8, streak=8),
+        person(1, name=name, miles=10.0, pushups=500, situps=500, points=7, score=1083,
+               score_today=241, streak=3, rank=2, missed_yesterday=True, tz=tz),
+        person(2, points=8, score=1200, streak=8),
     ])
     somebody = roster['participants'][0]
     content = emails.DailyContent.from_row(roster['content'])
@@ -850,7 +854,7 @@ def test_names_are_html_escaped_in_every_email():
 
 
 def test_daily_content_is_html_escaped_and_in_order():
-    people = [person(1, pushups=100, situps=200, points=8, streak=8), person(2)]
+    people = [person(1, pushups=100, situps=200, points=8, score=1083, streak=8), person(2)]
     roster = make_roster(people, content=content_row(
         headline='Reps <now> & later', gif_query="tired 'dog'", body='One.\nTwo.\n\n Three. \n'
     ))
@@ -864,7 +868,7 @@ def test_daily_content_is_html_escaped_and_in_order():
     assert email.subject == 'Day 15: The shortest day of the year'
 
     order = [
-        'Day 9 of 25 &#183; 8 points', "<img src='cid:att0'",
+        'Day 9 of 25 &#183; 1,083 points &#183; 8 days', "<img src='cid:att0'",
         'Reps &lt;now&gt; &amp; later', 'One.', 'Three.', 'Ada, your target today',
         '3 miles, 100 push-ups and 200 sit-ups', 'Log today', 'Leaderboard</a>', 'Rules</a>',
         'GIF via GIPHY.',
@@ -1356,22 +1360,36 @@ def test_ordinal_rejects_what_is_not_a_place(number):
 
 
 def test_points_in_words():
-    assert [emails._points(count) for count in (0, 1, 2, 25)] == [
-        '0 points', '1 point', '2 points', '25 points',
+    assert [emails._points(count) for count in (0, 1, 2, 999, 1000, 1083, 12345)] == [
+        '0 points', '1 point', '2 points', '999 points', '1,000 points', '1,083 points',
+        '12,345 points',
     ]
 
 
 def test_score_of_reads_the_athlete_fields():
-    record = late_joiner(1, 3, points=5, streak=2, rank=4, missed_yesterday=True)
+    record = late_joiner(1, 3, points=5, score=1083, score_today=241, streak=2, rank=4,
+                         missed_yesterday=True)
 
     assert common.score_of(record) == common.Score(
-        points=5, streak=2, rank=4, first_day_number=3, possible_days=23,
-        missed_yesterday=True,
+        points=5, score=1083, score_today=241, streak=2, rank=4, first_day_number=3,
+        possible_days=23, missed_yesterday=True,
     )
+
+
+def test_a_large_score_is_accepted():
+    # No upper bound: a score that looks large must not stop everyone's emails.
+    roster = make_roster([person(1, points=3, score=10 ** 7, score_today=10 ** 6), person(2)])
+
+    assert common.validate_roster(roster) is roster
+    assert common.score_of(roster['participants'][0]).score == 10 ** 7
 
 
 BAD_SCORES = [
     ('points', -1), ('points', '3'), ('points', 2.0), ('points', None), ('points', True),
+    ('score', -1), ('score', '1083'), ('score', 1083.0), ('score', 12.5), ('score', None),
+    ('score', True),
+    ('score_today', -1), ('score_today', '241'), ('score_today', 2.5), ('score_today', None),
+    ('score_today', False),
     ('streak', -1), ('streak', None),
     ('rank', 0), ('rank', 1.5), ('rank', None), ('rank', False),
     ('first_day_number', 0), ('first_day_number', None),
@@ -1400,8 +1418,8 @@ def test_a_roster_with_a_bad_score_is_refused(field, value):
     assert 'user2@example.com' not in str(raised.value)
 
 
-@pytest.mark.parametrize('field', ['points', 'streak', 'rank', 'first_day_number',
-                                   'possible_days', 'missed_yesterday'])
+@pytest.mark.parametrize('field', ['points', 'score', 'score_today', 'streak', 'rank',
+                                   'first_day_number', 'possible_days', 'missed_yesterday'])
 def test_a_roster_from_before_the_points_rule_is_refused(monkeypatch, tmp_path, capsys, caplog,
                                                         field):
     monkeypatch.setenv('AOR_MAILER_KEY', MAILER_KEY)
@@ -1436,7 +1454,12 @@ def test_no_planned_kind_is_the_eliminated_email():
 # Points instead of elimination: wording
 # =============================================================================
 
-MISSED = "You missed yesterday, so no point there, but today's is still yours to take."
+MISSED = 'You missed yesterday, so that day does not count, but today is still yours to take.'
+# A completed day called a point, as the emails and the daily texts said before the score.
+DAY_AS_POINT = re.compile(
+    r"\b(a|one|today'?s?|no) point\b|point for every day|is 1 point|the points you have are",
+    re.IGNORECASE,
+)
 OUT_WORDS = re.compile(
     r'standing|eliminat|knock|surviv|undefeated|you are out|out for good|you are safe|lose you',
     re.IGNORECASE,
@@ -1456,11 +1479,16 @@ def prewritten_rows():
     ]
 
 
-@pytest.mark.parametrize('points, status', [
-    (0, 'Day 9 of 25 · 0 points'), (1, 'Day 9 of 25 · 1 point'), (8, 'Day 9 of 25 · 8 points'),
+@pytest.mark.parametrize('points, score, status', [
+    (0, 0, 'Day 9 of 25 · 0 points · 0 days'),
+    (0, 1, 'Day 9 of 25 · 1 point · 0 days'),
+    (1, 100, 'Day 9 of 25 · 100 points · 1 day'),
+    (8, 999, 'Day 9 of 25 · 999 points · 8 days'),
+    (8, 1083, 'Day 9 of 25 · 1,083 points · 8 days'),
+    (9, 12345, 'Day 9 of 25 · 12,345 points · 9 days'),
 ])
-def test_morning_status_line_carries_the_score(points, status):
-    roster = make_roster([person(1, points=points), person(2), person(3)])
+def test_morning_status_line_carries_the_score(points, score, status):
+    roster = make_roster([person(1, points=points, score=score), person(2), person(3)])
     content = emails.DailyContent.from_row(roster['content'])
     email = emails.render_morning(roster['participants'][0], roster, content, SITE)
 
@@ -1527,8 +1555,8 @@ def test_an_athlete_who_was_out_under_the_old_rule_gets_the_morning_email(monkey
     install(monkeypatch)
     # Day 3, 07:00 Central. Remo missed day 2 and was sent "You are out" under the old rule.
     people = [
-        person(1, name='Ada', points=2, streak=2),
-        person(2, name='Remo', points=1, rank=2, missed_yesterday=True,
+        person(1, name='Ada', points=2, score=400, streak=2),
+        person(2, name='Remo', points=1, score=150, rank=2, missed_yesterday=True,
                emails_sent=['welcome', 'eliminated']),
     ]
     summary, records = prepare('due', make_roster(people, day_number=3, seconds_left=61200),
@@ -1540,22 +1568,41 @@ def test_an_athlete_who_was_out_under_the_old_rule_gets_the_morning_email(monkey
     ]
 
     ada, remo = records
-    assert 'Day 3 of 25 · 2 points' in ada['text'] and MISSED not in ada['text']
-    assert 'Day 3 of 25 · 1 point\n' in remo['text'] and MISSED in remo['text']
+    assert 'Day 3 of 25 · 400 points · 2 days\n' in ada['text'] and MISSED not in ada['text']
+    assert 'Day 3 of 25 · 150 points · 1 day\n' in remo['text'] and MISSED in remo['text']
     assert 'Remo, your target today' in remo['text']
     assert len(remo['attachments']) == 1
 
 
-def test_last_call_is_about_the_point_of_the_day():
+def test_no_prewritten_morning_still_to_be_sent_calls_a_day_a_point():
+    # December 10 and earlier were sent before the score; only later days must change.
+    later = [row for row in prewritten_rows() if row['day'] >= '2026-12-11']
+
+    assert len(later) == 21
+
+    for row in later:
+        for field in ('subject', 'headline', 'body'):
+            assert not DAY_AS_POINT.search(row[field]), (row['day'], field)
+
+    bodies = {row['day']: row['body'] for row in later}
+
+    assert 'the only item on the list that earns you points.' in bodies['2026-12-23']
+    assert 'a sad way to lose a day this close to the end.' in bodies['2026-12-29']
+    assert 'The days and points you have are yours' in bodies['2026-12-31']
+    assert 'the whole point' in bodies['2026-12-20']               # the idiom stays
+
+
+def test_last_call_is_about_the_day_not_a_point():
     roster = make_roster([person(1, points=0, missed_yesterday=True)])
     email = emails.render_last_call(roster['participants'][0], roster, SITE)
 
     assert prose(email) == (
         'Today is not logged yet, and your day closes at midnight, Central time. Still to '
-        "do: 3 miles. If the work is already done, tap the button and today's point is "
-        'yours. If it is not, there is still time for a quick one. It would be a shame to '
-        'lose it over a forgotten tap.'
+        'do: 3 miles. If the work is already done, tap the button. If it is not, there is '
+        'still time for a quick one: today still counts if you finish before midnight. It '
+        'would be a shame to lose a day over a forgotten tap.'
     )
+    assert 'point' not in email.text and 'point' not in email.html
     assert word_count(prose(email)) < WORD_LIMIT
 
 
@@ -1566,83 +1613,112 @@ def final_score(somebody, others=(), total=10):
     return emails.render_finisher(roster['participants'][0], roster, SITE)
 
 
-def test_final_score_for_a_perfect_score():
-    email = final_score(person(1, points=25, streak=25, rank=1), [person(2, points=24, rank=2)])
+def test_final_score_when_every_day_was_done():
+    email = final_score(person(1, points=25, score=4210, streak=25, rank=1),
+                        [person(2, points=24, score=3900, rank=2)])
 
     assert email.subject == 'Your final score: Advent of Reps'
     assert paragraphs(email)[:2] == ['Advent of Reps · final result', 'Happy New Year, Ada.']
     assert prose(email) == (
-        'The 25 days are over, and you finish with 25 of 25 points, which puts you 1st of 10. '
-        'That is a perfect score: every single day, without one miss. Thank you for showing '
-        'up each time. Take a rest day now, because you have more than earned it.'
+        'The 25 days are over, and you finish with 4,210 points, 1st of 10, and 25 of 25 days '
+        'done. Not one day missed, from the first to the last. Thank you for showing up each '
+        'time. Take a rest day now, because you have more than earned it.'
     )
-    assert paragraphs(email)[3] == 'Your final score: 25 points · 1st of 10'
-    assert word_count(prose(email)) < WORD_LIMIT
-
-
-def test_final_score_for_a_partial_score():
-    email = final_score(person(1, points=21, streak=4, rank=3),
-                        [person(2, points=25, rank=1), person(3, points=23, rank=2)])
-
-    assert prose(email) == (
-        'The 25 days are over, and you finish with 21 of 25 points, which puts you 3rd of 10. '
-        'Thank you for being part of it: December was better with you in it. Take a rest day '
-        'now, and I hope you will be back for the next one.'
-    )
-    assert paragraphs(email)[3] == 'Your final score: 21 points · 3rd of 10'
+    assert paragraphs(email)[3] == 'Your final score: 4,210 points · 1st of 10 · 25 of 25 days'
     assert 'perfect' not in email.text
     assert word_count(prose(email)) < WORD_LIMIT
 
 
+def test_final_score_for_a_partial_score():
+    email = final_score(person(1, points=21, score=1083, streak=4, rank=3),
+                        [person(2, points=25, score=4000, rank=1),
+                         person(3, points=23, score=2000, rank=2)])
+
+    assert prose(email) == (
+        'The 25 days are over, and you finish with 1,083 points, 3rd of 10, and 21 of 25 days '
+        'done. Thank you for being part of it: December was better with you in it. Take a '
+        'rest day now, and I hope you will be back for the next one.'
+    )
+    assert paragraphs(email)[3] == 'Your final score: 1,083 points · 3rd of 10 · 21 of 25 days'
+    assert 'Not one day missed' not in email.text
+    assert word_count(prose(email)) < WORD_LIMIT
+
+
 def test_final_score_for_a_tie():
-    others = [person(2, points=25, rank=1), person(3, points=25, rank=1),
-              person(4, points=21, rank=3), person(5, points=20, rank=5)]
-    tied = final_score(person(1, points=21, rank=3), others)
-    tied_perfect = final_score(others[0], [others[1], person(1, points=21, rank=3)])
+    others = [person(2, points=25, score=4000, rank=1), person(3, points=20, score=4000, rank=1),
+              person(4, points=24, score=1083, rank=3), person(5, points=25, score=900, rank=5)]
+    tied = final_score(person(1, points=21, score=1083, rank=3), others)
+    tied_all_days = final_score(others[0], [others[1], person(1, points=21, rank=3)])
     alone = final_score(others[3], others[:3])
 
-    assert 'with 21 of 25 points, which puts you tied for 3rd of 10.' in prose(tied)
-    assert paragraphs(tied)[3] == 'Your final score: 21 points · tied for 3rd of 10'
+    assert 'with 1,083 points, tied for 3rd of 10, and 21 of 25 days done.' in prose(tied)
+    assert paragraphs(tied)[3] == (
+        'Your final score: 1,083 points · tied for 3rd of 10 · 21 of 25 days'
+    )
 
-    assert 'with 25 of 25 points, which puts you tied for 1st of 10.' in prose(tied_perfect)
-    assert 'That is a perfect score' in prose(tied_perfect)
+    assert 'with 4,000 points, tied for 1st of 10, and 25 of 25 days' in prose(tied_all_days)
+    assert 'Not one day missed' in prose(tied_all_days)
 
-    assert 'which puts you 5th of 10.' in prose(alone) and 'tied' not in alone.text
+    # Every day done, but the fewest points: the place is by points.
+    assert 'with 900 points, 5th of 10, and 25 of 25 days done.' in prose(alone)
+    assert 'tied' not in alone.text and 'Not one day missed' in prose(alone)
+
+
+def test_place_phrase_is_by_points_and_ties_share_a_place():
+    roster = make_roster([
+        person(1, points=9, score=900, rank=2),
+        person(2, points=5, score=1200, rank=1),        # fewer days, more points: first
+        person(3, points=4, score=900, rank=2),
+    ])
+    first, second, third = roster['participants']
+
+    assert emails.place_phrase(second, roster) == '1st of 3'
+    assert emails.place_phrase(first, roster) == 'tied for 2nd of 3'
+    assert emails.place_phrase(third, roster) == 'tied for 2nd of 3'
 
 
 def test_final_score_for_a_late_joiner():
-    email = final_score(late_joiner(1, 3, points=20, rank=5), [person(2, points=25, rank=1)])
+    email = final_score(late_joiner(1, 3, points=20, score=1500, rank=5),
+                        [person(2, points=25, score=4000, rank=1)])
 
     assert prose(email) == (
-        'The 25 days are over. You joined on day 3 and finish with 20 of the 23 points you '
-        'could reach, which puts you 5th of 10. Thank you for being part of it: December was '
-        'better with you in it. Take a rest day now, and I hope you will be back for the next '
-        'one.'
+        'The 25 days are over. You joined on day 3 and finish with 1,500 points, 5th of 10, '
+        'and 20 of your 23 days done. Thank you for being part of it: December was better '
+        'with you in it. Take a rest day now, and I hope you will be back for the next one.'
     )
-    assert paragraphs(email)[3] == 'Your final score: 20 points · 5th of 10'
+    assert paragraphs(email)[3] == 'Your final score: 1,500 points · 5th of 10 · 20 of 23 days'
 
-    # Every day they could score is not the perfect score: that needs all 25.
-    full = final_score(late_joiner(1, 3, points=23, rank=3), [person(2, points=25, rank=1)])
+    # Every day they could do is not every day of the challenge: that needs all 25.
+    full = final_score(late_joiner(1, 3, points=23, score=2300, rank=3),
+                       [person(2, points=25, score=4000, rank=1)])
 
-    assert 'finish with 23 of the 23 points you could reach' in prose(full)
-    assert 'perfect' not in full.text
+    assert 'finish with 2,300 points, 3rd of 10, and 23 of your 23 days done.' in prose(full)
+    assert 'Not one day missed' not in full.text
     assert word_count(prose(email)) < WORD_LIMIT
 
 
 def test_final_score_with_no_points_is_still_kind():
-    email = final_score(person(1, points=0, rank=10, missed_yesterday=True),
-                        [person(2, points=25, rank=1)])
+    email = final_score(person(1, points=0, score=0, rank=10, missed_yesterday=True),
+                        [person(2, points=25, score=4000, rank=1)])
 
-    assert 'you finish with 0 of 25 points. Thank you' in prose(email)
+    assert 'you finish with 0 points and 0 of 25 days done. Thank you' in prose(email)
     assert '10th' not in email.text and '10th' not in email.html
     assert 'Thank you for being part of it' in prose(email)
-    assert paragraphs(email)[3] == 'Your final score: 0 points'
+    assert paragraphs(email)[3] == 'Your final score: 0 points · 0 of 25 days'
+
+
+def test_final_score_with_points_but_no_day_done_gives_the_place():
+    # Work that never completed a day still scores, so the place is told.
+    email = final_score(person(1, points=0, score=310, rank=9),
+                        [person(2, points=25, score=4000, rank=1)])
+
+    assert 'you finish with 310 points, 9th of 10, and 0 of 25 days done.' in prose(email)
 
 
 def test_final_score_needs_no_target(monkeypatch, tmp_path):
     install(monkeypatch)
     after = in_zone('Europe/Rome', hour=8, today='2027-01-01', day_number=26, phase='after')
-    people = [person(1, points=25, streak=25, miles=None, **after)]     # no commitment row
+    people = [person(1, points=25, score=4000, streak=25, miles=None, **after)]     # no row
     summary, records = prepare('due', make_roster(people, phase='after', day_number=26),
                                tmp_path / 'out')
 
@@ -1651,32 +1727,36 @@ def test_final_score_needs_no_target(monkeypatch, tmp_path):
     assert records[0]['subject'] == 'Your final score: Advent of Reps'
 
 
-def test_welcome_states_the_points_rule():
+def test_welcome_states_the_rules_for_days_and_points():
     roster = make_roster([person(1, emails_sent=[])], phase='before', day_number=0)
     email = emails.render_welcome(roster['participants'][0], roster, SITE)
 
     assert paragraphs(email)[0] == 'Advent of Reps · 25 days'
     assert '- 25 days, December 7 to 31.' in email.text
-    assert ('- Every day you finish is 1 point. Miss a day and you score nothing for it. You '
-            'are back in the next morning.') in email.text
-    assert '- Most points on December 31 wins. 25 is a perfect score.' in email.text
-    assert not OUT_WORDS.search(email.text)
+    assert ('- A day counts when you hit your full target before your midnight. Miss one and '
+            'you are back in the next morning.') in email.text
+    assert ('- Everything you log scores points: 1 mile, 50 push-ups or 100 sit-ups are worth '
+            '100 each.') in email.text
+    assert '- Most points on December 31 wins.\n' in email.text
+    assert 'perfect' not in email.text
+    assert not OUT_WORDS.search(email.text) and not DAY_AS_POINT.search(email.text)
     assert word_count(prose(email)) < WORD_LIMIT
 
 
-def test_welcome_for_a_late_joiner_counts_the_days_they_can_score():
+def test_welcome_for_a_late_joiner_counts_the_days_they_can_complete():
     roster = make_roster([late_joiner(1, 3, emails_sent=[], tz='Europe/Rome')], day_number=3)
     email = emails.render_welcome(roster['participants'][0], roster, SITE)
 
     assert paragraphs(email)[:2] == ['Advent of Reps · day 3 of 25', 'You are in, Ada.']
     assert prose(email) == (
         'Thank you for joining. You come in on day 3 of 25, which leaves 23 days you can '
-        'score, and today counts: do your target and log it before midnight, Italy time. '
-        'From here on it is one point for every day you finish, and I am glad you are in.'
+        'complete, and today counts: do your target and log it before midnight, Italy time. '
+        'From here on everything you log scores points, and I am glad you are in.'
     )
     assert '- Your 23 days: December 9 to 31.' in email.text
-    assert '- Most points on December 31 wins. The most you can reach is 23.' in email.text
+    assert '- Most points on December 31 wins.\n' in email.text
     assert '25 days' not in email.text and 'perfect' not in email.text
+    assert not DAY_AS_POINT.search(email.text)
     assert word_count(prose(email)) < WORD_LIMIT
 
 
@@ -1684,9 +1764,8 @@ def test_welcome_for_someone_who_joins_on_the_last_day():
     roster = make_roster([late_joiner(1, 25, emails_sent=[])], day_number=25)
     text = emails.render_welcome(roster['participants'][0], roster, SITE).text
 
-    assert 'You come in on day 25 of 25, which leaves 1 day you can score' in text
+    assert 'You come in on day 25 of 25, which leaves 1 day you can complete' in text
     assert '- Your 1 day: December 31.' in text
-    assert 'The most you can reach is 1.' in text
 
 
 def test_no_email_speaks_of_being_out_and_every_paragraph_is_short():
@@ -1697,9 +1776,12 @@ def test_no_email_speaks_of_being_out_and_every_paragraph_is_short():
     for kind, email in rendered.items():
         for body in (email.subject, email.text, email.html):
             assert not OUT_WORDS.search(body), kind
+            assert not DAY_AS_POINT.search(html.unescape(body)), kind
             assert '!' not in body and '—' not in body and '&#8212;' not in body, kind
 
         assert '\n' not in prose(email) or kind == 'morning', kind    # one paragraph
         assert word_count(prose(email)) < WORD_LIMIT, kind
 
     assert MISSED in rendered['morning'].text
+    assert paragraphs(rendered['morning'])[0] == 'Day 9 of 25 · 1,083 points · 7 days'
+    assert 'Your final score: 1,083 points · 2nd of 2 · 7 of 25 days' in rendered['finisher'].text

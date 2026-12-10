@@ -2,8 +2,11 @@
 
 A daily athletic challenge among friends, December 7 to 31, 2026. Each athlete follows
 their own time zone (Eastern, Central, Mountain, Pacific or Italy).
-Pick running, push-ups or sit-ups and log every day. Each day completed before midnight
-earns one point; a missed day earns none and cannot be made up. Most points wins.
+Pick running, push-ups or sit-ups and log every day. Two things are counted. Days: a day
+counts when the full target is reached before the athlete's midnight; a missed day cannot be
+made up. Points: everything logged scores, `round(100 * sqrt(amount / benchmark))` per
+activity per day with benchmarks of 1 mile, 50 push-ups and 100 sit-ups, so each benchmark
+is worth 100 and four times the work is worth twice the points. Most points wins.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
@@ -23,7 +26,8 @@ The pages have no build step. They call the public database functions (`sign_up`
 security blocks every direct table read, so emails and personal links never leave the
 database. A day belongs to an athlete only if the database receives the check-in, or the
 last piece of progress that completes the target, before midnight in the athlete's own
-zone; points, misses and streaks are derived from the check-ins, not from when a job runs.
+zone; days, misses and streaks are derived from the check-ins and points from the logged
+work, not from when a job runs.
 
 ## Set-up
 

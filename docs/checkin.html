@@ -65,11 +65,12 @@
       <section id="view-todo" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" data-fill="day"></p>
-          <p class="label" data-fill="score"></p>
+          <p class="label"><span data-fill="score"></span><br><span data-fill="days"></span></p>
         </div>
         <h2 class="display" data-fill="hello-today"></h2>
         <p class="small muted" id="todo-note" hidden></p>
         <ul class="targets" id="todo-targets" data-fill="targets"></ul>
+        <p class="label" id="todo-score" data-fill="score-today" hidden></p>
         <ul class="targets progress" id="todo-progress" aria-label="Today so far" hidden></ul>
 
         <button class="btn block huge" id="did-it" type="button">I did it</button>
@@ -87,12 +88,20 @@
           target is reached.</p>
         <p class="small"><span class="accent" data-fill="time-left"></span> left today,
           <span data-fill="zone-time">Central Time</span>.</p>
+
+        <!-- Work outside today's commitment: it scores, but never completes the day -->
+        <div id="todo-extra-section" class="stack-s" hidden>
+          <p class="label">Extra</p>
+          <p class="small muted">Did more than your target? It all scores.</p>
+          <ul class="targets progress" id="todo-extra" aria-label="Extra work today"></ul>
+        </div>
       </section>
 
       <!-- Today is logged -->
       <section id="view-done" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" data-fill="day-done"></p>
+          <p class="label" data-fill="days-done"></p>
         </div>
         <h2 class="display pop" data-fill="done-title"></h2>
 
@@ -103,7 +112,7 @@
         </div>
 
         <div id="done-today" class="stack-s" hidden>
-          <p class="label">Today</p>
+          <p class="label" data-fill="score-today">Today</p>
           <ul class="targets progress compact" id="done-progress" aria-label="Today's totals"></ul>
           <p><button class="linklike" id="more-open" type="button" aria-expanded="false"
                      aria-controls="done-progress">Add more</button></p>

@@ -26,8 +26,9 @@ const MESSAGES = {
   unknown_token: 'This link is not valid. Use the link in your email.',
   not_started: 'The challenge starts on Monday, December 7.',
   challenge_over: 'The challenge is over.',
-  bad_activity: 'That activity is not in your target today.',
-  bad_amount: 'That amount does not work. Use a whole number, or miles to one decimal.',
+  bad_activity: 'That activity is not recognised.',
+  bad_amount: 'That amount does not work. Use whole reps or miles to one decimal, '
+    + 'up to 30 miles and 2,000 reps a day.',
   bad_tz: 'Pick one of the five time zones.',
   bad_photo: 'That photo could not be attached.',
   photo_failed: 'The photo did not upload.',

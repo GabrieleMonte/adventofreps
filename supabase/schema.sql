@@ -17,9 +17,12 @@
 --     previous one ends, so an athlete's current day is the first one whose end is still
 --     in the future. An athlete who never leaves Central has plain Central calendar days.
 --   * A check-in belongs to the athlete's day on which the database receives it.
---   * Nobody is eliminated. A day completed before its end earns one point; a missed
---     day earns none and cannot be made up. Points, misses and streaks are derived
---     from the check-ins, so they do not depend on the moment a scheduled job runs.
+--   * Nobody is eliminated. Two measures are kept. Days: a day completed before its end
+--     counts; a missed day does not and cannot be made up (the JSON key is still
+--     "points"). Score: everything logged in the progress table scores, by a
+--     decathlon-style table (aor_activity_score), and the ranking is by score. Days,
+--     misses and streaks are derived from the check-ins and the score from the progress
+--     rows, so they do not depend on the moment a scheduled job runs.
 --   * The leaderboard header and the sign-up deadline stay on config.tz.
 -- =====================================================================================
 
@@ -139,8 +142,9 @@ create table if not exists public.timezones (
 );
 
 -- What an athlete has done so far on one of their days: one row per athlete per day.
--- Units: miles in steps of 0.1, push-ups and sit-ups as whole numbers. An activity that
--- is not in that day's commitment stays at 0. Totals may exceed the targets.
+-- Units: miles in steps of 0.1, push-ups and sit-ups as whole numbers. Totals may exceed
+-- the targets, and an activity outside that day's commitment can be logged too: all of it
+-- counts towards the score (aor_day_score).
 create table if not exists public.progress (
   participant_id uuid not null references public.participants (id) on delete cascade,
   day            date not null,                               -- the athlete's own day
@@ -360,7 +364,7 @@ as $$
   select encode(sha256(convert_to(p_id::text || ':' || p_pin, 'UTF8')), 'hex')
 $$;
 
--- Points: one for every day the athlete has completed.
+-- Days: one point for every day the athlete has completed. The site calls this "days".
 create or replace function public.aor_points(p_id uuid)
 returns integer
 language sql stable security definer set search_path = public
@@ -368,7 +372,47 @@ as $$
   select count(*)::integer from checkins where participant_id = p_id
 $$;
 
--- Place of the athlete by points. 1 is the most points; athletes level on points share a
+-- Score of one activity for one day's work, built like a decathlon table. The benchmark
+-- amount is worth 100 and the score grows with the square root of the work, so four times
+-- the benchmark is worth 200:
+--   score = round(100 * sqrt(amount / benchmark))
+--   benchmarks: 1 mile, 50 push-ups, 100 sit-ups
+-- p_activity is 'miles', 'pushups' or 'situps'; anything else, or no work, scores 0.
+create or replace function public.aor_activity_score(p_activity text, p_amount numeric)
+returns integer
+language sql immutable
+as $$
+  select round(100 * sqrt(greatest(coalesce(p_amount, 0), 0) / case p_activity
+    when 'miles' then 1.0
+    when 'pushups' then 50.0
+    when 'situps' then 100.0
+  end))::integer
+$$;
+
+-- Score of one day's work: the three activity scores added up.
+create or replace function public.aor_day_score(
+  p_miles numeric, p_pushups integer, p_situps integer
+)
+returns integer
+language sql immutable
+as $$
+  select aor_activity_score('miles', p_miles)
+       + aor_activity_score('pushups', p_pushups)
+       + aor_activity_score('situps', p_situps)
+$$;
+
+-- Score of the athlete: the day scores of every challenge day added up. Work on a day
+-- that was not completed counts too.
+create or replace function public.aor_score(p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(sum(aor_day_score(g.miles, g.pushups, g.situps)), 0)::integer
+  from progress g cross join config f
+  where g.participant_id = p_id and g.day between f.start_date and f.end_date
+$$;
+
+-- Place of the athlete by score. 1 is the highest score; athletes level on score share a
 -- place, and the next place is skipped (1, 1, 3).
 create or replace function public.aor_rank(p_id uuid)
 returns integer
@@ -376,7 +420,7 @@ language sql stable security definer set search_path = public
 as $$
   select 1 + count(*)::integer
   from participants q
-  where aor_points(q.id) > aor_points(p_id)
+  where aor_score(q.id) > aor_score(p_id)
 $$;
 
 -- Missed days of the athlete: every day from their first day up to their own last finished
@@ -495,6 +539,15 @@ begin
     end,
     'progress', aor_progress_json(
       v_cur.miles, v_cur.pushups, v_cur.situps, v_done.miles, v_done.pushups, v_done.situps),
+    'work_today', jsonb_build_object(
+      'miles', coalesce(v_done.miles, 0), 'pushups', coalesce(v_done.pushups, 0),
+      'situps', coalesce(v_done.situps, 0)),
+    'score', aor_score(p_id),
+    'score_today', aor_day_score(v_done.miles, v_done.pushups, v_done.situps),
+    'score_by_activity', jsonb_build_object(
+      'miles', aor_activity_score('miles', v_done.miles),
+      'pushups', aor_activity_score('pushups', v_done.pushups),
+      'situps', aor_activity_score('situps', v_done.situps)),
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
     'points', jsonb_array_length(v_days),
@@ -682,10 +735,11 @@ end
 $$;
 
 -- Add to today's progress of one activity (the athlete's own current day). p_activity is
--- 'miles', 'pushups' or 'situps' and must be in today's commitment. p_amount is added to
+-- 'miles', 'pushups' or 'situps'; it does not have to be in today's commitment, and work
+-- beyond a target is welcome: all of it counts towards the score. p_amount is added to
 -- the day's total; a negative amount is a correction, and the total never goes below 0.
---   miles:   steps of 0.1, one amount up to 100, a day's total up to 200
---   reps:    whole numbers, one amount up to 5000, a day's total up to 20000
+--   miles:   steps of 0.1, a day's total up to 30
+--   reps:    whole numbers, a day's total up to 2000
 -- As soon as every chosen activity has reached its target the day is logged, and it stays
 -- logged if a later correction lowers a total. Returns the state plus completed_now, which
 -- is true when this very call logged the day.
@@ -699,7 +753,6 @@ declare
   v_phase     text;
   v_cur       commitments;
   v_done      progress;
-  v_target    numeric;       -- today's target for p_activity; null when it is not chosen
   v_scale     integer;       -- smallest step is 1 / v_scale
   v_max_step  integer;       -- largest single amount, in miles or reps
   v_max_total integer;       -- largest total for one day
@@ -727,24 +780,18 @@ begin
   where participant_id = v_p.id and effective_date <= v_today
   order by effective_date desc limit 1;
 
-  v_target := case p_activity
-    when 'miles' then v_cur.miles
-    when 'pushups' then v_cur.pushups
-    when 'situps' then v_cur.situps
-  end;
-
-  if v_target is null then
+  if p_activity is null or p_activity not in ('miles', 'pushups', 'situps') then
     raise exception 'bad_activity';
   end if;
 
   if p_activity = 'miles' then
     v_scale := 10;
-    v_max_step := 100;
-    v_max_total := 200;
+    v_max_step := 30;
+    v_max_total := 30;
   else
     v_scale := 1;
-    v_max_step := 5000;
-    v_max_total := 20000;
+    v_max_step := 2000;
+    v_max_total := 2000;
   end if;
 
   if p_amount is null or p_amount = 'NaN'::numeric or p_amount = 0
@@ -939,8 +986,10 @@ $$;
 -- tokens. The header (phase, today, day_number, seconds_left, sign-up) is on the Central
 -- clock. Each row of athletes is on that athlete's own current day: targets, progress,
 -- logged_today, photo_path, plus their zone (tz) and their own day_number. The rows come
--- in display order: most points first, then the longer streak, then the name. Athletes
--- level on points share a rank. days_done lists the day numbers each athlete completed.
+-- in display order: highest score first, then more days, then the longer streak, then the
+-- name. Athletes level on score share a rank. points is the number of completed days and
+-- days_done lists their day numbers. work_today is everything logged today, score_today
+-- its score, daily_scores the score of every day with work, and totals the work so far.
 create or replace function public.leaderboard()
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -955,12 +1004,14 @@ begin
 
   v_today := aor_today();
 
-  select coalesce(jsonb_agg(to_jsonb(s) order by s.rank, s.streak desc, lower(s.name)), '[]')
+  select coalesce(jsonb_agg(to_jsonb(s)
+           order by s.rank, s.points desc, s.streak desc, lower(s.name)), '[]')
   into v_athletes
   from (
     select p.display_name as name, c.miles, c.pushups, c.situps,
            n.points,
-           rank() over (order by n.points desc)::integer as rank,
+           w.score,
+           rank() over (order by w.score desc)::integer as rank,
            aor_streak(p.id) as streak,
            t.participant_id is not null as logged_today,
            t.photo_path,
@@ -970,6 +1021,12 @@ begin
              - v_cfg.start_date + 1 as first_day_number,
            aor_progress_json(c.miles, c.pushups, c.situps, g.miles, g.pushups, g.situps)
              as progress,
+           jsonb_build_object(
+             'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
+             'situps', coalesce(g.situps, 0)) as work_today,
+           aor_day_score(g.miles, g.pushups, g.situps) as score_today,
+           w.daily_scores,
+           w.totals,
            coalesce((
              select jsonb_agg(k.day - v_cfg.start_date + 1 order by k.day)
              from checkins k where k.participant_id = p.id
@@ -977,6 +1034,20 @@ begin
     from participants p
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_points(p.id) as points) n
+    cross join lateral (
+      select coalesce(sum(aor_day_score(h.miles, h.pushups, h.situps)), 0)::integer
+               as score,
+             coalesce(jsonb_agg(jsonb_build_object(
+               'day_number', h.day - v_cfg.start_date + 1,
+               'score', aor_day_score(h.miles, h.pushups, h.situps)) order by h.day)
+               filter (where aor_day_score(h.miles, h.pushups, h.situps) > 0),
+               '[]'::jsonb) as daily_scores,
+             jsonb_build_object(
+               'miles', coalesce(sum(h.miles), 0), 'pushups', coalesce(sum(h.pushups), 0),
+               'situps', coalesce(sum(h.situps), 0)) as totals
+      from progress h
+      where h.participant_id = p.id and h.day between v_cfg.start_date and v_cfg.end_date
+    ) w
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
       where m.participant_id = p.id
@@ -1029,7 +1100,8 @@ $$;
 --   tz, local_today, local_day_number, local_phase, local_hour (0 to 23, wall clock in tz),
 --   seconds_left (until the end of their current day),
 --   miles, pushups, situps (commitment), progress and checked_in_today for that day,
---   points, streak, rank, first_day_number, possible_days (the most they can score),
+--   points (completed days), streak, score, score_today, rank (place by score),
+--   first_day_number, possible_days (the most days they can complete),
 --   missed_yesterday: their previous day was one they could score and they did not log,
 --   emails_sent: kinds sent on that day, plus 'welcome' if it was ever sent.
 -- contents maps each date in use (the athletes' local days and the Central day) to its
@@ -1070,6 +1142,8 @@ begin
              as checked_in_today,
            aor_points(p.id) as points,
            aor_streak(p.id) as streak,
+           aor_score(p.id) as score,
+           aor_day_score(g.miles, g.pushups, g.situps) as score_today,
            aor_rank(p.id) as rank,
            s.first_day - v_cfg.start_date + 1 as first_day_number,
            v_cfg.end_date - s.first_day + 1 as possible_days,
@@ -1202,6 +1276,8 @@ revoke all on function
   public.aor_progress_json(numeric, integer, integer, numeric, integer, integer),
   public.aor_validate_commitment(numeric, integer, integer), public.aor_points(uuid),
   public.aor_rank(uuid), public.aor_missed_days(uuid), public.aor_streak(uuid),
+  public.aor_activity_score(text, numeric), public.aor_day_score(numeric, integer, integer),
+  public.aor_score(uuid),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
