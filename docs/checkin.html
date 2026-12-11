@@ -68,7 +68,9 @@
           <p class="label"><span data-fill="score"></span><br><span data-fill="days"></span></p>
         </div>
         <h2 class="display" data-fill="hello-today"></h2>
+        <p class="day-rule" id="todo-rule" data-rule hidden></p>
         <p class="small muted" id="todo-note" hidden></p>
+        <p class="small muted" id="todo-bonus" hidden></p>
         <ul class="targets" id="todo-targets" data-fill="targets"></ul>
         <p class="label" id="todo-score" data-fill="score-today" hidden></p>
         <ul class="targets progress" id="todo-progress" aria-label="Today so far" hidden></ul>
@@ -104,12 +106,15 @@
           <p class="label" data-fill="days-done"></p>
         </div>
         <h2 class="display pop" data-fill="done-title"></h2>
+        <p class="summary" id="done-bonus-earned" hidden></p>
+        <p class="day-rule" id="done-rule" data-rule hidden></p>
 
         <div class="facts">
           <div><span class="big" data-fill="points"></span><span class="label" data-fill="points-label"></span></div>
           <div><span class="big" data-fill="place"></span><span class="label" data-fill="place-label"></span></div>
           <div><span class="big" data-fill="streak"></span><span class="label">in a row</span></div>
         </div>
+        <p class="small muted" id="done-bonus-next" hidden></p>
 
         <div id="done-today" class="stack-s" hidden>
           <p class="label" data-fill="score-today">Today</p>

@@ -103,6 +103,16 @@ function renderHead() {
   }
 
   $('head-zone').hidden = b.phase !== 'during';
+
+  // Today's special rule (a tough day or a theme day), on the header's day only. A page
+  // still cached from before the rule existed has no line for it.
+  const rule = b.phase === 'during' && b.today_rule && typeof b.today_rule.label === 'string'
+    ? b.today_rule.label : '';
+  const ruleLine = $('head-rule');
+  if (ruleLine) {
+    ruleLine.textContent = rule;
+    ruleLine.hidden = !rule;
+  }
   $('mine').hidden = !readToken();
   $('head').hidden = false;
 }

@@ -31,7 +31,7 @@ TOMORROW = '2026-12-16'
 CLOCK_FIELDS = ('tz', 'local_today', 'local_day_number', 'local_phase', 'local_hour',
                 'seconds_left')
 ENV_NAMES = ('AOR_MAILER_KEY', 'AOR_REST_URL', 'AOR_PUBLIC_KEY', 'SITE_URL')
-HTML_LIMITS = {'welcome': 3500, 'morning': 3000, 'last_call': 3000, 'finisher': 3000}
+HTML_LIMITS = {'welcome': 3600, 'morning': 3000, 'last_call': 3000, 'finisher': 3000}
 WORD_LIMIT = 100                # the one paragraph of an email: about 50 words, 100 at most
 DAILY_CONTENT_SQL = Path(__file__).resolve().parent.parent / 'supabase' / 'daily_content.sql'
 
@@ -1735,8 +1735,10 @@ def test_welcome_states_the_rules_for_days_and_points():
     assert '- 25 days, December 7 to 31.' in email.text
     assert ('- A day counts when you hit your full target before your midnight. Miss one and '
             'you are back in the next morning.') in email.text
-    assert ('- Everything you log scores points: 1 mile, 50 push-ups or 100 sit-ups are worth '
-            '100 each.') in email.text
+    assert ('- Everything you log scores points: 1 mile of running or walking, 75 push-ups '
+            'or 200 sit-ups are worth 100 each.') in email.text
+    assert '- Every 5 days in a row earns a bonus, and some days have their own.\n' in email.text
+    assert '50 push-ups' not in email.text and '100 sit-ups' not in email.text
     assert '- Most points on December 31 wins.\n' in email.text
     assert 'perfect' not in email.text
     assert not OUT_WORDS.search(email.text) and not DAY_AS_POINT.search(email.text)
@@ -1785,3 +1787,152 @@ def test_no_email_speaks_of_being_out_and_every_paragraph_is_short():
     assert MISSED in rendered['morning'].text
     assert paragraphs(rendered['morning'])[0] == 'Day 9 of 25 · 1,083 points · 7 days'
     assert 'Your final score: 1,083 points · 2nd of 2 · 7 of 25 days' in rendered['finisher'].text
+
+
+# =============================================================================
+# Special days: the rule of the athlete's day in the morning email
+# =============================================================================
+
+SITUPS_DOUBLE = {'label': 'Sit-ups score double today.', 'completion_bonus': 0,
+                 'double_activity': 'situps', 'all_three_bonus': 0}
+ALL_THREE = {'label': '75 bonus points for logging all three activities today: at least 1 '
+                      'mile, 25 push-ups and 50 sit-ups.',
+             'completion_bonus': 0, 'double_activity': None, 'all_three_bonus': 75}
+SATURDAY = {'label': 'Saturday: 50 bonus points for completing your day.',
+            'completion_bonus': 50, 'double_activity': None, 'all_three_bonus': 0}
+
+
+@pytest.mark.parametrize('label, line', [
+    ('Sit-ups score double today.', 'Today only: Sit-ups score double.'),
+    ('Push-ups score double.', 'Today only: Push-ups score double.'),
+    ('75 bonus points for logging all three activities today: at least 1 mile, 25 push-ups '
+     'and 50 sit-ups.',
+     'Today only: 75 bonus points for logging all three activities: at least 1 mile, 25 '
+     'push-ups and 50 sit-ups.'),
+    ('Saturday: 50 bonus points for completing your day.',
+     'Saturday: 50 bonus points for completing your day.'),
+    ('Christmas Eve: 100 bonus points for completing your day.',
+     'Christmas Eve: 100 bonus points for completing your day.'),
+])
+def test_rule_line_never_says_today_twice(label, line):
+    assert emails.rule_line(label) == line
+    assert line.lower().count('today') <= 1
+
+
+@pytest.mark.parametrize('rule, line', [
+    (SITUPS_DOUBLE, 'Today only: Sit-ups score double.'),
+    (ALL_THREE, 'Today only: 75 bonus points for logging all three activities: at least 1 '
+                'mile, 25 push-ups and 50 sit-ups.'),
+    (SATURDAY, 'Saturday: 50 bonus points for completing your day.'),
+])
+def test_morning_states_the_rule_of_the_day_after_the_paragraph(rule, line):
+    roster = make_roster([person(1, missed_yesterday=True, today_rule=rule), person(2)],
+                         content=content_row(body='One. Two.'))
+    content = emails.DailyContent.from_row(roster['content'])
+    special, plain = [
+        emails.render_morning(somebody, roster, content, SITE, gif_attached=True)
+        for somebody in roster['participants']
+    ]
+
+    assert prose(special) == f'One. Two. {MISSED}'                  # the paragraph is untouched
+    assert paragraphs(special)[3] == line
+    assert paragraphs(special)[4].startswith('Ada, your target today: ')
+    assert f"padding:6px 0 8px'>{html_text(line)}</div>" in special.html
+    assert special.html.count(html_text(line)) == 1
+    assert 'Today only' not in plain.text and paragraphs(plain)[3].startswith('Ada, your target')
+    assert word_count(prose(special)) + word_count(line) < WORD_LIMIT
+    assert len(special.html) < HTML_LIMITS['morning']
+    assert '!' not in line and '—' not in line
+
+
+def test_every_prewritten_morning_with_the_longest_rule_stays_short():
+    # Days up to December 11 were sent before the special days existed.
+    for number, row in enumerate(prewritten_rows(), start=1):
+        if row['day'] < '2026-12-12':
+            continue
+
+        somebody = person(1, missed_yesterday=True, today_rule=ALL_THREE,
+                          **in_zone('Europe/Rome', hour=7, today=row['day'], day_number=number))
+        roster = make_roster([somebody], content=dict(row, gif_url=None))
+        content = emails.DailyContent.from_row(roster['content'])
+        email = emails.render_morning(roster['participants'][0], roster, content, SITE)
+
+        assert word_count(prose(email)) + word_count(paragraphs(email)[3]) < WORD_LIMIT, row['day']
+
+
+def test_a_rule_label_is_html_escaped():
+    rule = dict(SITUPS_DOUBLE, label='<b>Sit-ups</b> & more score double.')
+    roster = make_roster([person(1, today_rule=rule)])
+    content = emails.DailyContent.from_row(roster['content'])
+    email = emails.render_morning(roster['participants'][0], roster, content, SITE)
+
+    assert '<b>Sit-ups</b>' not in email.html
+    assert 'Today only: &lt;b&gt;Sit-ups&lt;/b&gt; &amp; more score double.' in email.html
+
+
+def test_today_rule_label_reads_the_optional_rule():
+    assert common.today_rule_label(person(1)) is None
+    assert common.today_rule_label(person(1, today_rule=None)) is None
+    assert common.today_rule_label(person(1, today_rule=SITUPS_DOUBLE)) == (
+        'Sit-ups score double today.')
+    assert common.today_rule_label(
+        person(1, today_rule={'label': '  Push-ups\n score   double. '})) == (
+        'Push-ups score double.')
+
+
+BAD_RULES = [
+    ('today_rule', 'Sit-ups score double.'), ('today_rule', []), ('today_rule', True),
+    ('today_rule.label', {}), ('today_rule.label', {'label': ''}),
+    ('today_rule.label', {'label': '   '}), ('today_rule.label', {'label': None}),
+    ('today_rule.label', {'label': 7}),
+]
+
+
+@pytest.mark.parametrize('field, rule', BAD_RULES)
+def test_a_bad_rule_is_named(field, rule):
+    with pytest.raises(ValueError, match=re.escape(f"'{field}'")):
+        common.today_rule_label(person(1, today_rule=rule))
+
+
+@pytest.mark.parametrize('field, rule', BAD_RULES)
+def test_a_roster_with_a_bad_rule_is_refused(field, rule):
+    people = [person(1), person(2, today_rule=rule)]
+
+    with pytest.raises(common.RosterError, match=re.escape(f"'{field}'")) as raised:
+        common.validate_roster(make_roster(people))
+
+    assert people[1]['id'] in str(raised.value)
+
+
+def test_a_roster_with_rules_or_without_the_key_is_accepted():
+    roster = make_roster([person(1, today_rule=SATURDAY), person(2, today_rule=None), person(3)])
+
+    assert common.validate_roster(roster) is roster
+
+
+def test_prepare_due_puts_the_rule_in_the_morning_email_only(monkeypatch, tmp_path):
+    install(monkeypatch)
+    people = [person(1, today_rule=SITUPS_DOUBLE), person(2, emails_sent=[])]
+    summary, records = prepare('due', make_roster(people), tmp_path / 'out')
+
+    by_kind = {(r['kind'], r['to']): r for r in records}
+    assert 'Today only: Sit-ups score double.' in by_kind[('morning', 'user1@example.com')]['text']
+    assert 'Today only' not in by_kind[('morning', 'user2@example.com')]['text']
+    assert 'Today only' not in by_kind[('welcome', 'user2@example.com')]['text']
+
+
+def test_the_december_12_morning_announces_the_new_scoring():
+    row = {r['day']: r for r in prewritten_rows()}['2026-12-12']
+
+    assert row['subject'].startswith('Day 6: ')
+    assert 40 <= word_count(row['body']) <= 65
+    assert not row['body'].startswith('After many requests')
+
+    for words in ('walk', '75 push-ups', '200 sit-ups', '100 points', '5 days in a row',
+                  'Saturday', 'Christmas', 'theme'):
+        assert words in row['body'], words
+
+
+def test_no_email_names_running_alone():
+    for kind, email in render_all().items():
+        assert 'running' not in email.text.replace('running or walking', ''), kind

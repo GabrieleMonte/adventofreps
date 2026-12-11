@@ -81,9 +81,10 @@ function render({ celebrate = false } = {}) {
 
   fill('score', `${formatPoints(s.score)} · ${placeOf(s)}`);
   fill('days', `${daysDone(s)} · streak ${s.streak}`);
-  fill('score-today', `Today: ${formatPoints(s.score_today)}`);
+  fill('score-today', todayText(s));
   fill('zone-time', zoneTime(s.tz));
   fillTargets(s.commitment);
+  renderRule();
   renderProgress();
 
   if (s.status === 'finished') {
@@ -144,14 +145,95 @@ function daysDone(s) {
   return `${plural(s.points, 'day', 'days')} done${first > 1 ? ` since day ${first}` : ''}`;
 }
 
-// One quiet line under "Today", after a missed day. The streak is in the summary above.
+// The bonus earned today (streak, tough day, theme): 0 on most days, and from an older
+// database.
+function bonusToday(s) {
+  return Number(s.bonus_today) || 0;
+}
+
+// Today's special rule, { label, completion_bonus, double_activity, all_three_bonus }, or
+// null on an ordinary day (and from an older database).
+function todayRule(s) {
+  return s.today_rule && typeof s.today_rule.label === 'string' ? s.today_rule : null;
+}
+
+// The name a tough day gives itself at the start of its label ("Saturday: 50 bonus points
+// for completing your day." -> "Saturday"), or "Tough day".
+function toughDayName(rule) {
+  const match = rule ? /^([A-Z][A-Za-z ]{0,24}):\s/.exec(rule.label) : null;
+  return match ? match[1] : 'Tough day';
+}
+
+// What today's bonus was earned for: "5 days in a row", "Saturday", "All three", joined
+// with "and" when there are several. An older database sends no parts: the bonus was then
+// always a streak bonus.
+function bonusReasons(s) {
+  const parts = s.bonus_today_parts || { streak: bonusToday(s), tough_day: 0, theme: 0 };
+  const rule = todayRule(s);
+  const reasons = [];
+  if (Number(parts.streak) > 0) {
+    reasons.push(`${s.streak} days in a row`);
+  }
+  if (Number(parts.tough_day) > 0) {
+    reasons.push(toughDayName(rule));
+  }
+  if (Number(parts.theme) > 0) {
+    reasons.push(rule && rule.all_three_bonus > 0 ? 'All three' : 'Theme day');
+  }
+  if (reasons.length < 2) {
+    return reasons[0] || 'Bonus';
+  }
+  return `${reasons.slice(0, -1).join(', ')} and ${reasons[reasons.length - 1]}`;
+}
+
+// "Today: 168 points", or on a bonus day "Today: 168 points + 50 bonus" (short enough for
+// one line on a phone). score_today includes the bonus, score_by_activity does not.
+function todayText(s) {
+  const bonus = bonusToday(s);
+  if (bonus <= 0) {
+    return `Today: ${formatPoints(s.score_today)}`;
+  }
+  return `Today: ${formatPoints(s.score_today - bonus)} + ${formatCount(bonus)} bonus`;
+}
+
+// The way to the next streak bonus: "2 more days in a row for a 75-point bonus.", or "Log
+// today for a 50-point bonus." when today is the day. Empty when none can be earned before
+// the last day, or when an older database sends none.
+function nextBonusText(s) {
+  const next = s.next_bonus;
+  if (!next || s.status !== 'active') {
+    return '';
+  }
+  const prize = `a ${formatCount(next.amount)}-point bonus`;
+  if (next.days === 1 && !s.checked_in_today) {
+    return `Log today for ${prize}.`;
+  }
+  const more = s.streak > 0 ? ' more' : '';
+  return `${next.days}${more} ${next.days === 1 ? 'day' : 'days'} in a row for ${prize}.`;
+}
+
+function showLine(id, text) {
+  $(id).textContent = text;
+  $(id).hidden = !text;
+}
+
+// Today's special rule, one highlighted line near the top of the to-do and done views.
+function renderRule() {
+  const rule = todayRule(state);
+  for (const node of document.querySelectorAll('[data-rule]')) {
+    node.textContent = rule ? rule.label : '';
+    node.hidden = !rule;
+  }
+}
+
+// Quiet lines under "Today": after a missed day, and the next streak bonus. The streak is
+// in the summary above.
 function renderNote() {
   const s = state;
   const missedYesterday = s.days_missed.includes(s.day_number - 1);
 
-  const note = missedYesterday ? 'Yesterday did not count. Today is yours to take.' : '';
-  $('todo-note').textContent = note;
-  $('todo-note').hidden = !note;
+  showLine('todo-note', missedYesterday ? 'Yesterday did not count. Today is yours to take.' : '');
+  showLine('todo-bonus', nextBonusText(s));
 }
 
 function renderDone() {
@@ -166,6 +248,16 @@ function renderDone() {
   fill('place', ordinal(s.rank));
   fill('place-label', `of ${s.total}`);
   fill('streak', `${s.streak}`);
+
+  // A bonus earned today stays in view all day, under the title, with what it was for:
+  // "5 days in a row: 50 bonus points.", "5 days in a row and Saturday: 100 bonus points."
+  const bonus = bonusToday(s);
+  $('done-bonus-earned').hidden = bonus <= 0;
+  $('done-bonus-earned').replaceChildren(...(bonus > 0
+    ? [`${bonusReasons(s)}: `, el('b', {}, `${formatCount(bonus)} bonus points`), '.']
+    : []));
+  showLine('done-bonus-next', nextBonusText(s));
+
   fill('next', lastDay
     ? `That was the last day. You have ${formatPoints(s.score)} and `
       + `${s.points} of ${plural(s.possible_days, 'day', 'days')}.`
@@ -256,6 +348,7 @@ function renderProgress() {
       open: view === 'todo' || addingMore,
       undo: lastChange && lastChange.day === s.today ? lastChange : null,
       points: s.score_by_activity || null,
+      doubled: todayRule(s)?.double_activity || null,
     });
   }
 

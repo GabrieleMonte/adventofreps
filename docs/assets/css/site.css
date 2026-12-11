@@ -489,6 +489,16 @@ h2.display {
   font-size: var(--fs-small);
 }
 
+/* Today's special rule (a tough day or a theme day): one highlighted line, set like a
+   notice but in the accent colour. */
+.day-rule {
+  padding: 10px 0 10px 16px;
+  border-left: 2px solid var(--accent);
+  color: var(--accent);
+  font-size: var(--fs-small);
+  line-height: 1.35;
+}
+
 /* ---------------------------------------------------------------------------------------
    Activity cards: toggle, animated number, slider. Golden-ratio panels.
    --------------------------------------------------------------------------------------- */
@@ -1249,6 +1259,19 @@ dialog.note-dialog::backdrop {
   margin-left: auto;
 }
 .progress-name .progress-points {
+  display: block;
+  line-height: 1.2;
+}
+/* "x2 today": the activity the day's theme doubles. Small, in the accent colour. */
+.progress-double {
+  color: var(--accent);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+.progress-head .progress-double {
+  margin-left: -6px;
+}
+.progress-name .progress-double {
   display: block;
   line-height: 1.2;
 }

@@ -45,9 +45,10 @@ function amountError(activity, text) {
 //            extra row with nothing logged stays hidden until then).
 //   onAdd(key, amount): called for every addition; resolves true when it was saved.
 //   onUndo(): called by the "Undo" button.
-// Returns { has(key), update(work, { busy, open, undo, points }), fail(key, message),
+// Returns { has(key), update(work, { busy, open, undo, points, doubled }), fail(key, message),
 // clearErrors() }. `work` and `points` are { miles, pushups, situps }: today's totals and
-// the points each activity has earned today.
+// the points each activity has earned today. `doubled` is the key of the activity that
+// scores double today (a theme day), or null; its row is marked "x2 today".
 export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
   const rows = new Map();
   list.replaceChildren();
@@ -60,8 +61,9 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
     const count = el('span', { class: 'progress-count num' });
     const fill = el('span', {});
     const points = el('span', { class: 'progress-points num' });
+    const double = el('span', { class: 'progress-double', hidden: true }, 'x2 today');
     const meter = el('div', { class: 'progress-meter' },
-      compact && el('span', { class: 'progress-name' }, activity.name, points),
+      compact && el('span', { class: 'progress-name' }, activity.name, points, double),
       el('div', { class: `bar${extra ? ' none' : ''}`, 'aria-hidden': 'true' }, fill),
       count);
 
@@ -127,18 +129,19 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
       extra ? el('span', { class: 'progress-extra-name' }, activity.name)
         : [el('span', { class: 'value' }, formatValue(part.value)),
           el('span', { class: 'unit' }, part.unit)],
-      points);
+      points, double);
     const item = el('li', {}, head, meter, controls);
     list.append(item);
 
     rows.set(part.key, {
-      activity, target: part.value, item, count, fill, points, controls, error, undo, undoText,
+      activity, target: part.value, item, count, fill, points, double, controls, error, undo,
+      undoText,
       buttons: [...quick, otherOpen, addOther, undoButton],
     });
   }
 
   function update(work, {
-    busy = false, open = true, undo = null, points = null,
+    busy = false, open = true, undo = null, points = null, doubled = null,
   } = {}) {
     for (const [key, row] of rows) {
       const done = Number(work[key] ?? 0);
@@ -159,6 +162,7 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
       if (row.points.textContent !== earned) {
         row.points.textContent = earned;
       }
+      row.double.hidden = key !== doubled;
 
       // A calm, logged day lists extra work only once there is some.
       row.item.hidden = row.target === null && !open && done === 0;

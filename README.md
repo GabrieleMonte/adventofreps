@@ -2,11 +2,17 @@
 
 A daily athletic challenge among friends, December 7 to 31, 2026. Each athlete follows
 their own time zone (Eastern, Central, Mountain, Pacific or Italy).
-Pick running, push-ups or sit-ups and log every day. Two things are counted. Days: a day
+Pick run/walk, push-ups or sit-ups and log every day. Two things are counted. Days: a day
 counts when the full target is reached before the athlete's midnight; a missed day cannot be
-made up. Points: everything logged scores, `round(100 * sqrt(amount / benchmark))` per
-activity per day with benchmarks of 1 mile, 50 push-ups and 100 sit-ups, so each benchmark
-is worth 100 and four times the work is worth twice the points. Most points wins. After
+made up. Points: everything logged scores, `round(100 * (amount / benchmark) ^ 0.75)` per
+activity per day with benchmarks of 1 mile (run or walk), 75 push-ups and 200 sit-ups (about
+15 minutes each), so each benchmark is worth 100 and more work keeps paying. Bonuses come on
+top: a streak bonus of 50, 75, 100, 125 and 150 points on days 5, 10, 15, 20 and 25 of every
+run of consecutive completed days; tough days (completing your day on a Saturday pays 50,
+on Christmas Eve or Christmas Day 100); and theme days (one activity scores double, or a
+bonus for logging all three), revealed only on the day. The schedule of special days lives
+in the git-ignored `supabase/private/` folder, never in this public repository: run
+`supabase/private/day_rules.sql` after the schema. Most points wins. After
 logging a day, an athlete can add a public note of up to 140 characters, shown under their
 photo on the leaderboard.
 
@@ -33,9 +39,9 @@ work, not from when a job runs.
 
 ## Set-up
 
-1. **Supabase.** Create a project, open the SQL editor, run `supabase/schema.sql` and then
-   `supabase/daily_content.sql`. Copy the project URL and the publishable key into
-   `docs/assets/js/config.js`.
+1. **Supabase.** Create a project, open the SQL editor, run `supabase/schema.sql`, then
+   `supabase/daily_content.sql` and the private `supabase/private/day_rules.sql`. Copy the
+   project URL and the publishable key into `docs/assets/js/config.js`.
 2. **GitHub Pages.** Settings, Pages: deploy from branch `main`, folder `/docs`.
 3. **Mailer key.** Generate a random key, store its SHA-256 (hex) in `config.mailer_key_hash`,
    and give the key itself to the scheduled tasks. See `jobs/README.md`.

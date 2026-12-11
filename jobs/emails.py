@@ -25,11 +25,12 @@ from __future__ import annotations
 import datetime
 import html
 import math
+import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from jobs.common import Email, local_clock, score_of
+from jobs.common import Email, local_clock, score_of, today_rule_label
 
 # =============================================================================
 # Design constants (colours as on the site, sizes in px)
@@ -71,6 +72,13 @@ FOOTER_NOTE = f'You get this email because you joined {BRAND}.'
 MISSED_YESTERDAY_SENTENCE = (
     'You missed yesterday, so that day does not count, but today is still yours to take.'
 )
+
+# The morning line of a special day is RULE_PREFIX + the rule's label, with the label's
+# own 'today' dropped so the line does not say it twice. A label that opens with the
+# name of the day ('Saturday: ...') is used as it is.
+RULE_PREFIX = 'Today only: '
+RULE_TODAY_WORD = re.compile(r'\s+today\b', re.IGNORECASE)
+RULE_DAY_NAME = re.compile(r'^[A-Z][A-Za-z ]{0,24}: ')
 
 
 # =============================================================================
@@ -339,9 +347,10 @@ def time_left_phrase(seconds_left: int) -> str:
 class Block:
     """One piece of an email.
 
-    kind: 'kicker' (small line on top), 'gif', 'headline', 'line' (body text), 'note'
-    (secondary text), 'caption', 'list', 'target' (label + value between hairlines) or
-    'button'. `text` is the main text (the alt text for a gif, the value for a target).
+    kind: 'kicker' (small line on top), 'gif', 'headline', 'line' (body text), 'rule'
+    (one line of body text in the accent colour, its own paragraph), 'note' (secondary
+    text), 'caption', 'list', 'target' (label + value between hairlines) or 'button'.
+    `text` is the main text (the alt text for a gif, the value for a target).
     """
 
     kind: str
@@ -386,6 +395,9 @@ def _html_block(block: Block) -> str:
 
     if block.kind == 'line':
         return _div('padding-bottom:8px', text)
+
+    if block.kind == 'rule':
+        return _div(f'color:{COLOR_ACCENT};padding:6px 0 8px', text)
 
     if block.kind == 'note':
         return _div(f'font-size:{SIZE_SECONDARY}px;color:{COLOR_MUTED};padding-top:14px', text)
@@ -580,8 +592,9 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
             f'Your day ends at {deadline}.',
             'A day counts when you hit your full target before your midnight. Miss one and '
             'you are back in the next morning.',
-            'Everything you log scores points: 1 mile, 50 push-ups or 100 sit-ups are worth '
-            '100 each.',
+            'Everything you log scores points: 1 mile of running or walking, 75 push-ups or '
+            '200 sit-ups are worth 100 each.',
+            'Every 5 days in a row earns a bonus, and some days have their own.',
             f'Most points on {last_day} wins.',
             'Honor system. A photo is optional and public.',
             'Change your target or your time zone on the check-in page. Changes apply '
@@ -590,6 +603,18 @@ def render_welcome(person: dict, roster: dict, site_url: str) -> Email:
         )),
     ]
     return _build(f'You are in: {BRAND}', blocks, site_url)
+
+
+def rule_line(label: str) -> str:
+    """The morning line for a special day, from the rule's label.
+
+    'Sit-ups score double today.' -> 'Today only: Sit-ups score double.'
+    'Saturday: 50 bonus points for completing your day.' -> the same line.
+    """
+    if RULE_DAY_NAME.match(label):
+        return label
+
+    return RULE_PREFIX + RULE_TODAY_WORD.sub('', label)
 
 
 def render_morning(person: dict, roster: dict, content: DailyContent, site_url: str,
@@ -602,10 +627,12 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
     The status line carries the athlete's points and days ('Day 9 of 25 · 1,083 points ·
     8 days'). An athlete who missed their previous day reads one more sentence, at the end
-    of the day's paragraph.
+    of the day's paragraph. On a special day (the record's `today_rule`), one line after the
+    paragraph states the rule (see rule_line).
     """
     clock = local_clock(person)
     score = score_of(person)
+    rule_label = today_rule_label(person)
     kicker = (
         f"Day {clock.day_number} of {roster['total_days']}"
         f'{SEPARATOR}{_points(score.score)}{SEPARATOR}{_days(score.points)}'
@@ -626,6 +653,10 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
     blocks.append(Block('headline', content.headline))
     blocks.extend(Block('line', line) for line in lines)
+
+    if rule_label:
+        blocks.append(Block('rule', rule_line(rule_label)))
+
     blocks.append(Block('target', target_of(person), label=f"{person['name']}, your target today"))
     blocks.append(Block('button', 'Log today', url=checkin_url(site_url, person['token'])))
 

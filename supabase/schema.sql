@@ -20,7 +20,8 @@
 --   * Nobody is eliminated. Two measures are kept. Days: a day completed before its end
 --     counts; a missed day does not and cannot be made up (the JSON key is still
 --     "points"). Score: everything logged in the progress table scores, by a
---     decathlon-style table (aor_activity_score), and the ranking is by score. Days,
+--     decathlon-style table (aor_activity_score), plus a bonus for every 5 days in a row
+--     (aor_streak_bonuses), and the ranking is by score. Days,
 --     misses and streaks are derived from the check-ins and the score from the progress
 --     rows, so they do not depend on the moment a scheduled job runs.
 --   * The leaderboard header and the sign-up deadline stay on config.tz.
@@ -88,6 +89,18 @@ alter table public.checkins add column if not exists note text;
 alter table public.checkins drop constraint if exists checkins_note_check;
 alter table public.checkins add constraint checkins_note_check
   check (note is null or char_length(note) between 1 and 140);
+
+-- Special days: tough days (a bonus for completing the day) and theme days (one activity
+-- scores double, or a bonus for logging all three activities). The schedule is secret: it
+-- is filled from a file kept out of the public repository (supabase/private/), and the
+-- functions only ever reveal the rule of the day an athlete is on.
+create table if not exists public.day_rules (
+  day              date primary key,
+  label            text not null,          -- one public line, e.g. 'Push-ups score double.'
+  completion_bonus integer not null default 0 check (completion_bonus >= 0),
+  double_activity  text check (double_activity in ('miles', 'pushups', 'situps')),
+  all_three_bonus  integer not null default 0 check (all_three_bonus >= 0)
+);
 
 create table if not exists public.daily_content (
   day        date primary key,
@@ -176,15 +189,16 @@ alter table public.email_log     enable row level security;
 alter table public.login_attempts enable row level security;
 alter table public.timezones     enable row level security;
 alter table public.progress      enable row level security;
+alter table public.day_rules     enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
               public.daily_content, public.email_log, public.login_attempts,
-              public.timezones, public.progress
+              public.timezones, public.progress, public.day_rules
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
              public.daily_content, public.email_log, public.login_attempts,
-             public.timezones, public.progress
+             public.timezones, public.progress, public.day_rules
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -379,21 +393,54 @@ as $$
   select count(*)::integer from checkins where participant_id = p_id
 $$;
 
--- Score of one activity for one day's work, built like a decathlon table. The benchmark
--- amount is worth 100 and the score grows with the square root of the work, so four times
--- the benchmark is worth 200:
---   score = round(100 * sqrt(amount / benchmark))
---   benchmarks: 1 mile, 50 push-ups, 100 sit-ups
+-- Score of one activity for one day's work, built like a decathlon table. Each benchmark
+-- is about 15 minutes of work for an average person and is worth 100; the score grows
+-- with the work to the power 0.75, so 5 times the benchmark is worth 334:
+--   score = round(100 * (amount / benchmark) ^ 0.75)
+--   benchmarks: 1 mile (run or walk), 75 push-ups, 200 sit-ups
 -- p_activity is 'miles', 'pushups' or 'situps'; anything else, or no work, scores 0.
 create or replace function public.aor_activity_score(p_activity text, p_amount numeric)
 returns integer
 language sql immutable
 as $$
-  select round(100 * sqrt(greatest(coalesce(p_amount, 0), 0) / case p_activity
+  select round(100 * power(greatest(coalesce(p_amount, 0), 0) / case p_activity
     when 'miles' then 1.0
-    when 'pushups' then 50.0
-    when 'situps' then 100.0
-  end))::integer
+    when 'pushups' then 75.0
+    when 'situps' then 200.0
+  end, 0.75))::integer
+$$;
+
+-- Streak bonus for the n-th day of a run of consecutive completed days: 50, 75, 100, 125
+-- and 150 points on days 5, 10, 15, 20 and 25 of the run, 0 on any other day. Every run
+-- pays again: a run of 5, a missed day and another run of 5 earn 50 twice.
+create or replace function public.aor_milestone_bonus(p_run_day integer)
+returns integer
+language sql immutable
+as $$
+  select case p_run_day
+    when 5 then 50 when 10 then 75 when 15 then 100 when 20 then 125 when 25 then 150
+    else 0
+  end
+$$;
+
+-- The streak bonuses of one athlete: one row per completed challenge day that is a
+-- milestone of its run, with the bonus earned on that day.
+create or replace function public.aor_streak_bonuses(p_id uuid)
+returns table (day date, bonus integer)
+language sql stable security definer set search_path = public
+as $$
+  with done as (
+    select k.day, k.day - (row_number() over (order by k.day))::integer as run
+    from checkins k cross join config f
+    where k.participant_id = p_id and k.day between f.start_date and f.end_date
+  ), runs as (
+    select d.day, (row_number() over (partition by d.run order by d.day))::integer as run_day
+    from done d
+  )
+  select r.day, aor_milestone_bonus(r.run_day)
+  from runs r
+  where aor_milestone_bonus(r.run_day) > 0
+  order by r.day
 $$;
 
 -- Score of one day's work: the three activity scores added up.
@@ -408,15 +455,133 @@ as $$
        + aor_activity_score('situps', p_situps)
 $$;
 
--- Score of the athlete: the day scores of every challenge day added up. Work on a day
+-- The special rule of one day, as JSON for the pages and the emails, or null.
+create or replace function public.aor_rule_json(p_day date)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'label', r.label, 'completion_bonus', r.completion_bonus,
+    'double_activity', r.double_activity, 'all_three_bonus', r.all_three_bonus)
+  from day_rules r where r.day = p_day
+$$;
+
+-- Score of one activity on a given day: doubled when the day's theme doubles it.
+create or replace function public.aor_rule_activity_score(
+  p_day date, p_activity text, p_amount numeric
+)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select aor_activity_score(p_activity, p_amount) * case when exists (
+    select 1 from day_rules r where r.day = p_day and r.double_activity = p_activity
+  ) then 2 else 1 end
+$$;
+
+-- Score of one day's work on a given day, with the day's theme applied.
+create or replace function public.aor_rule_work(
+  p_day date, p_miles numeric, p_pushups integer, p_situps integer
+)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select aor_rule_activity_score(p_day, 'miles', p_miles)
+       + aor_rule_activity_score(p_day, 'pushups', p_pushups)
+       + aor_rule_activity_score(p_day, 'situps', p_situps)
+$$;
+
+-- Every challenge day of one athlete with work or a bonus: the work points (theme
+-- applied) and the bonus points in three parts: the streak bonus, the completion bonus of
+-- a tough day (completed days only) and the all-three bonus of a theme day (at least 1
+-- mile, 25 push-ups and 50 sit-ups logged that day).
+create or replace function public.aor_daily_parts(p_id uuid)
+returns table (day date, work integer, streak integer, tough_day integer, theme integer)
+language sql stable security definer set search_path = public
+as $$
+  select d.day,
+         coalesce(aor_rule_work(d.day, g.miles, g.pushups, g.situps), 0),
+         coalesce(s.bonus, 0)::integer,
+         (case when k.day is not null then coalesce(r.completion_bonus, 0) else 0 end)::integer,
+         (case when coalesce(r.all_three_bonus, 0) > 0 and g.miles >= 1
+                    and g.pushups >= 25 and g.situps >= 50
+               then r.all_three_bonus else 0 end)::integer
+  from (
+    select x.day from progress x where x.participant_id = p_id
+    union
+    select y.day from checkins y where y.participant_id = p_id
+  ) d
+  cross join config f
+  left join progress g on g.participant_id = p_id and g.day = d.day
+  left join checkins k on k.participant_id = p_id and k.day = d.day
+  left join aor_streak_bonuses(p_id) s on s.day = d.day
+  left join day_rules r on r.day = d.day
+  where d.day between f.start_date and f.end_date
+  order by d.day
+$$;
+
+-- Every challenge day of one athlete with work or a bonus: the work points (theme
+-- applied) and the bonus points, the three parts of aor_daily_parts added up.
+create or replace function public.aor_daily(p_id uuid)
+returns table (day date, work integer, bonus integer)
+language sql stable security definer set search_path = public
+as $$
+  select a.day, a.work, a.streak + a.tough_day + a.theme
+  from aor_daily_parts(p_id) a
+  order by a.day
+$$;
+
+-- Score of the athlete: work and bonuses of every challenge day added up. Work on a day
 -- that was not completed counts too.
 create or replace function public.aor_score(p_id uuid)
 returns integer
 language sql stable security definer set search_path = public
 as $$
-  select coalesce(sum(aor_day_score(g.miles, g.pushups, g.situps)), 0)::integer
-  from progress g cross join config f
-  where g.participant_id = p_id and g.day between f.start_date and f.end_date
+  select coalesce(sum(a.work + a.bonus), 0)::integer from aor_daily(p_id) a
+$$;
+
+-- Bonus points earned by the athlete on one day (streak, tough day, theme), or 0.
+create or replace function public.aor_bonus_on(p_id uuid, p_day date)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((select a.bonus from aor_daily(p_id) a where a.day = p_day), 0)
+$$;
+
+-- What the bonus of one day is made of: {"streak": s, "tough_day": t, "theme": h}, all
+-- integers (0 when not earned), adding up to aor_bonus_on.
+create or replace function public.aor_bonus_parts(p_id uuid, p_day date)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'streak', coalesce(max(a.streak), 0), 'tough_day', coalesce(max(a.tough_day), 0),
+    'theme', coalesce(max(a.theme), 0))
+  from aor_daily_parts(p_id) a where a.day = p_day
+$$;
+
+-- The next streak bonus the athlete can earn: {"days": n, "amount": a}, where n is the
+-- number of days still to complete, today included when it is not logged yet. Null when
+-- the next milestone falls after the last day.
+create or replace function public.aor_next_bonus(p_id uuid)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select case when t.today + m.days - case when t.logged then 0 else 1 end <= f.end_date
+    then jsonb_build_object('days', m.days, 'amount', aor_milestone_bonus(m.run_day)) end
+  from config f
+  cross join lateral (
+    select aor_local_today(p_id) as today,
+           exists (select 1 from checkins k
+                   where k.participant_id = p_id and k.day = aor_local_today(p_id)) as logged,
+           aor_streak(p_id) as streak
+  ) t
+  cross join lateral (
+    select ms.run_day, ms.run_day - t.streak as days
+    from (values (5), (10), (15), (20), (25)) as ms (run_day)
+    where ms.run_day > t.streak
+    order by ms.run_day limit 1
+  ) m
+  where t.today >= f.start_date
 $$;
 
 -- Place of the athlete by score. 1 is the highest score; athletes level on score share a
@@ -550,11 +715,17 @@ begin
       'miles', coalesce(v_done.miles, 0), 'pushups', coalesce(v_done.pushups, 0),
       'situps', coalesce(v_done.situps, 0)),
     'score', aor_score(p_id),
-    'score_today', aor_day_score(v_done.miles, v_done.pushups, v_done.situps),
+    'score_today', aor_rule_work(v_today, v_done.miles, v_done.pushups, v_done.situps)
+      + aor_bonus_on(p_id, v_today),
+    'bonus_today', aor_bonus_on(p_id, v_today),
+    'bonus_today_parts', aor_bonus_parts(p_id, v_today),
+    'bonus', (select coalesce(sum(a.bonus), 0) from aor_daily(p_id) a)::integer,
+    'next_bonus', aor_next_bonus(p_id),
+    'today_rule', case when v_phase = 'during' then aor_rule_json(v_today) end,
     'score_by_activity', jsonb_build_object(
-      'miles', aor_activity_score('miles', v_done.miles),
-      'pushups', aor_activity_score('pushups', v_done.pushups),
-      'situps', aor_activity_score('situps', v_done.situps)),
+      'miles', aor_rule_activity_score(v_today, 'miles', v_done.miles),
+      'pushups', aor_rule_activity_score(v_today, 'pushups', v_done.pushups),
+      'situps', aor_rule_activity_score(v_today, 'situps', v_done.situps)),
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
     'note', v_checkin.note,
@@ -1043,7 +1214,9 @@ $$;
 -- in display order: highest score first, then more days, then the longer streak, then the
 -- name. Athletes level on score share a rank. points is the number of completed days and
 -- days_done lists their day numbers. work_today is everything logged today, score_today
--- its score, daily_scores the score of every day with work, and totals the work so far.
+-- its score (with any streak bonus earned today), daily_scores the score of every day
+-- with work or a bonus ({day_number, score, bonus}, score includes the bonus), bonus the
+-- streak bonuses so far, and totals the work so far.
 -- photos lists the logged days with a photo or a note (photo_path may then be null),
 -- newest first.
 create or replace function public.leaderboard()
@@ -1080,9 +1253,11 @@ begin
            jsonb_build_object(
              'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
              'situps', coalesce(g.situps, 0)) as work_today,
-           aor_day_score(g.miles, g.pushups, g.situps) as score_today,
+           aor_rule_work(l.today, g.miles, g.pushups, g.situps) + aor_bonus_on(p.id, l.today)
+             as score_today,
+           w.bonus,
            w.daily_scores,
-           w.totals,
+           wt.totals,
            coalesce((
              select jsonb_agg(k.day - v_cfg.start_date + 1 order by k.day)
              from checkins k where k.participant_id = p.id
@@ -1091,19 +1266,21 @@ begin
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_points(p.id) as points) n
     cross join lateral (
-      select coalesce(sum(aor_day_score(h.miles, h.pushups, h.situps)), 0)::integer
-               as score,
+      select coalesce(sum(x.work + x.bonus), 0)::integer as score,
+             coalesce(sum(x.bonus), 0)::integer as bonus,
              coalesce(jsonb_agg(jsonb_build_object(
-               'day_number', h.day - v_cfg.start_date + 1,
-               'score', aor_day_score(h.miles, h.pushups, h.situps)) order by h.day)
-               filter (where aor_day_score(h.miles, h.pushups, h.situps) > 0),
-               '[]'::jsonb) as daily_scores,
-             jsonb_build_object(
+               'day_number', x.day - v_cfg.start_date + 1,
+               'score', x.work + x.bonus, 'bonus', x.bonus) order by x.day)
+               filter (where x.work + x.bonus > 0), '[]'::jsonb) as daily_scores
+      from aor_daily(p.id) x
+    ) w
+    cross join lateral (
+      select jsonb_build_object(
                'miles', coalesce(sum(h.miles), 0), 'pushups', coalesce(sum(h.pushups), 0),
                'situps', coalesce(sum(h.situps), 0)) as totals
       from progress h
       where h.participant_id = p.id and h.day between v_cfg.start_date and v_cfg.end_date
-    ) w
+    ) wt
     left join lateral (
       select m.miles, m.pushups, m.situps from commitments m
       where m.participant_id = p.id
@@ -1135,6 +1312,7 @@ begin
     'end_date', v_cfg.end_date,
     'seconds_left', aor_seconds_left(),
     'tz', v_cfg.tz,
+    'today_rule', case when aor_phase() = 'during' then aor_rule_json(v_today) end,
     'signup_open', v_today <= v_cfg.signup_deadline,
     'signup_deadline', v_cfg.signup_deadline,
     'total', jsonb_array_length(v_athletes),
@@ -1199,7 +1377,9 @@ begin
            aor_points(p.id) as points,
            aor_streak(p.id) as streak,
            aor_score(p.id) as score,
-           aor_day_score(g.miles, g.pushups, g.situps) as score_today,
+           aor_rule_work(l.today, g.miles, g.pushups, g.situps) + aor_bonus_on(p.id, l.today)
+             as score_today,
+           aor_rule_json(l.today) as today_rule,
            aor_rank(p.id) as rank,
            s.first_day - v_cfg.start_date + 1 as first_day_number,
            v_cfg.end_date - s.first_day + 1 as possible_days,
@@ -1333,7 +1513,12 @@ revoke all on function
   public.aor_validate_commitment(numeric, integer, integer), public.aor_points(uuid),
   public.aor_rank(uuid), public.aor_missed_days(uuid), public.aor_streak(uuid),
   public.aor_activity_score(text, numeric), public.aor_day_score(numeric, integer, integer),
-  public.aor_score(uuid),
+  public.aor_score(uuid), public.aor_milestone_bonus(integer),
+  public.aor_streak_bonuses(uuid), public.aor_bonus_on(uuid, date),
+  public.aor_next_bonus(uuid), public.aor_rule_json(date),
+  public.aor_rule_activity_score(date, text, numeric),
+  public.aor_rule_work(date, numeric, integer, integer), public.aor_daily(uuid),
+  public.aor_daily_parts(uuid), public.aor_bonus_parts(uuid, date),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
   public.set_note(text, text),

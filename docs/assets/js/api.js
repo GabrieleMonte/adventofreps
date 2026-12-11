@@ -20,7 +20,7 @@ const MESSAGES = {
   bad_login: 'Email or code not recognised.',
   locked: 'Too many wrong codes. Wait 15 minutes, or use the link in your email.',
   no_activity: 'Switch on at least one activity.',
-  bad_miles: 'Running must be 1 to 10 miles.',
+  bad_miles: 'Run/walk must be 1 to 10 miles.',
   bad_pushups: 'Push-ups must be 20 to 500.',
   bad_situps: 'Sit-ups must be 50 to 500.',
   unknown_token: 'This link is not valid. Use the link in your email.',

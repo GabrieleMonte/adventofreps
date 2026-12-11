@@ -47,8 +47,9 @@ $$;
 truncate public.participants cascade;
 truncate public.daily_content;
 
--- The checks below assume the sign-up deadline the schema ships with.
+-- The checks below assume the sign-up deadline the schema ships with, and no special days.
 update public.config set signup_deadline = date '2026-12-08';
+delete from public.day_rules;
 
 -- -------------------------------------------------------------------------------------
 -- The public key cannot touch tables or internal functions
@@ -92,6 +93,12 @@ select pg_temp.expect_error($q$select public.aor_validate_tz('Europe/Rome')$q$,
 select pg_temp.expect_error(
   'select public.aor_progress_json(1, 1, 1, 0, 0, 0)',
   'permission denied for function aor_progress_json');
+select pg_temp.expect_error('select public.aor_bonus_parts(gen_random_uuid(), current_date)',
+                            'permission denied for function aor_bonus_parts');
+select pg_temp.expect_error('select * from public.aor_daily_parts(gen_random_uuid())',
+                            'permission denied for function aor_daily_parts');
+select pg_temp.expect_error('select * from public.day_rules',
+                            'permission denied for table day_rules');
 select pg_temp.expect_error($q$select public.log_progress('nope', 'miles', 1)$q$,
                             'unknown_token');
 select pg_temp.expect_error($q$select public.set_timezone('nope', 'Europe/Rome')$q$,
@@ -215,10 +222,12 @@ begin
   s := check_in(ta);
   assert (s->>'checked_in_today')::boolean and (s->>'streak')::int = 1, 'streak 1';
   assert (s->>'points')::int = 1 and (s->>'rank')::int = 1, 'one day, first place';
-  -- 4 miles are worth 200 and 100 push-ups 141: the benchmark (1 mile, 50 push-ups,
-  -- 100 sit-ups) is worth 100, and the score grows with the square root of the work.
-  assert (s->>'score')::int = 341 and (s->>'score_today')::int = 341
-    and s->'score_by_activity' = '{"miles": 200, "pushups": 141, "situps": 0}'::jsonb,
+  -- 4 miles are worth 283 and 100 push-ups 124: the benchmark (1 mile, 75 push-ups,
+  -- 200 sit-ups) is worth 100, and the score grows with the work to the power 0.75.
+  assert (s->>'score')::int = 407 and (s->>'score_today')::int = 407
+    and s->'score_by_activity' = '{"miles": 283, "pushups": 124, "situps": 0}'::jsonb
+    and (s->>'bonus')::int = 0 and (s->>'bonus_today')::int = 0
+    and s->'next_bonus' = '{"days": 4, "amount": 50}'::jsonb,
     'the tap scores the whole commitment';
   assert s->'work_today' = '{"miles": 4.0, "pushups": 100, "situps": 0}'::jsonb,
     'work_today lists all three activities';
@@ -286,16 +295,18 @@ begin
             and f->'photo_path' = 'null'::jsonb) = 1, 'a note alone is listed too';
   assert (select array_agg(a->>'name' order by o) from jsonb_array_elements(l->'athletes')
           with ordinality as t (a, o)) = array['Ada L', 'Dee', 'Bob', 'Cy'],
-    'highest score first, then by name';
+    'highest score first';
   assert (select array_agg((a->>'score')::int order by o)
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
-    = array[341, 341, 100, 0], 'scores of day 1';
+    = array[407, 301, 59, 0], 'scores of day 1';
   assert (select array_agg((a->>'rank')::int order by o)
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
-    = array[1, 1, 3, 4], 'athletes level on score share a place, and the next is skipped';
-  assert l->'athletes'->0->'daily_scores' = '[{"day_number": 1, "score": 341}]'::jsonb
+    = array[1, 2, 3, 4], 'places follow the score';
+  assert l->'athletes'->0->'daily_scores'
+      = '[{"day_number": 1, "score": 407, "bonus": 0}]'::jsonb
     and l->'athletes'->3->'daily_scores' = '[]'::jsonb
-    and (l->'athletes'->0->>'score_today')::int = 341
+    and (l->'athletes'->0->>'score_today')::int = 407
+    and (l->'athletes'->0->>'bonus')::int = 0
     and l->'athletes'->0->'totals' = '{"miles": 4.0, "pushups": 100, "situps": 0}'::jsonb,
     'rows carry the score of each day and the work so far';
   assert l->'athletes'->0->'days_done' = '[1]'::jsonb
@@ -412,17 +423,17 @@ begin
   assert (s->>'completed_now')::boolean and s->'days_done' = '[2]'::jsonb
     and s->'days_missed' = '[1]'::jsonb, 'Cy logs day 2; day 1 stays missed';
   assert (s->>'points')::int = 1 and (s->>'streak')::int = 1 and (s->>'rank')::int = 4
-    and (s->>'score')::int = 100,
-    'Cy has a day, a streak of one and 100 points, still behind the others';
+    and (s->>'score')::int = 74,
+    'Cy has a day, a streak of one and 74 points, still behind the others';
   s := change_commitment(tc, 2, null, null);
   assert s->'next_commitment'->>'effective_date' = '2026-12-09', 'Cy can change commitment';
   s := log_progress(tc, 'pushups', 10);
-  assert s->>'status' = 'active' and (s->>'score')::int = 110,
-    'and add to today''s progress: 60 push-ups are worth 110';
-  assert (pg_temp.in_roster(job_roster(), 'cy@example.com')->>'score')::int = 110
-    and (pg_temp.in_roster(job_roster(), 'cy@example.com')->>'score_today')::int = 110
-    and (pg_temp.in_roster(job_roster(), 'ada@example.com')->>'score')::int = 663
-    and (pg_temp.in_roster(job_roster(), 'ada@example.com')->>'score_today')::int = 322,
+  assert s->>'status' = 'active' and (s->>'score')::int = 85,
+    'and add to today''s progress: 60 push-ups are worth 85';
+  assert (pg_temp.in_roster(job_roster(), 'cy@example.com')->>'score')::int = 85
+    and (pg_temp.in_roster(job_roster(), 'cy@example.com')->>'score_today')::int = 85
+    and (pg_temp.in_roster(job_roster(), 'ada@example.com')->>'score')::int = 697
+    and (pg_temp.in_roster(job_roster(), 'ada@example.com')->>'score_today')::int = 290,
     'roster carries the score';
 
   -- Someone who joins on December 8 at the new minimums can score from December 8, and
@@ -462,7 +473,7 @@ begin
     'ordered by score';
   assert (select array_agg((a->>'score')::int order by o)
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
-    = array[663, 341, 200, 110, 0], 'scores add up over the days';
+    = array[697, 301, 118, 85, 0], 'scores add up over the days';
   assert (select array_agg((a->>'rank')::int order by o)
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
     = array[1, 2, 3, 4, 5], 'places follow the score';
@@ -470,7 +481,8 @@ begin
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
     = array[2, 1, 2, 1, 0], 'points are the days completed, whatever the score';
   assert pg_temp.board_row(l, 'Ada L')->'daily_scores'
-    = '[{"day_number": 1, "score": 341}, {"day_number": 2, "score": 322}]'::jsonb
+    = '[{"day_number": 1, "score": 407, "bonus": 0},
+        {"day_number": 2, "score": 290, "bonus": 0}]'::jsonb
     and (pg_temp.board_row(l, 'Ada L')->>'score_today')::int = 0,
     'the graph gets one score per day worked';
   assert pg_temp.board_row(l, 'Cy')->'days_done' = '[2]'::jsonb
@@ -493,17 +505,16 @@ begin
   assert (select bool_and((p->>'missed_yesterday')::boolean)
           from jsonb_array_elements(r->'participants') p), 'everyone missed yesterday';
 
-  -- A miss never closes the door: Dee logs day 6 and takes the lead on score with fewer
-  -- days than it took Ada.
+  -- A miss never closes the door: Dee logs day 6 and closes in on Ada.
   s := check_in(td);
   assert (s->>'completed_now')::boolean and (s->>'points')::int = 2
-    and (s->>'streak')::int = 1 and (s->>'rank')::int = 1 and (s->>'score')::int = 682,
-    'Dee leads on score';
+    and (s->>'streak')::int = 1 and (s->>'rank')::int = 2 and (s->>'score')::int = 602,
+    'Dee is second on score';
   assert s->'days_done' = '[1, 6]'::jsonb and s->'days_missed' = '[2, 3, 4, 5]'::jsonb,
     'her calendar shows both';
   l := leaderboard();
-  assert l->'athletes'->0->>'name' = 'Dee' and (l->>'logged_count')::int = 1,
-    'the leader comes first';
+  assert l->'athletes'->1->>'name' = 'Dee' and (l->>'logged_count')::int = 1,
+    'Dee comes second';
   assert (pg_temp.in_roster(job_roster(), 'dee@example.com')->>'missed_yesterday')::boolean,
     'logging today does not erase yesterday''s miss';
 end
@@ -555,7 +566,35 @@ begin
   loop
     perform pg_temp.set_clock(d + time '21:00');
     s := check_in(te);
+
+    -- Streak bonus: 50 on the 5th day in a row, 75 on the 10th, ..., 150 on the 25th.
+    if d = date '2026-12-10' then
+      assert s->'next_bonus' = '{"days": 1, "amount": 50}'::jsonb and (s->>'bonus')::int = 0,
+        'one more day for the first bonus';
+    elsif d = date '2026-12-11' then
+      assert (s->>'bonus_today')::int = 50 and (s->>'score_today')::int = 218
+        and (s->>'bonus')::int = 50 and (s->>'score')::int = 890
+        and s->'next_bonus' = '{"days": 5, "amount": 75}'::jsonb,
+        'day 5 in a row: 168 for the work and 50 bonus';
+      assert s->'bonus_today_parts' = '{"streak": 50, "tough_day": 0, "theme": 0}'::jsonb,
+        'the bonus of day 5 is a streak bonus';
+      assert (pg_temp.in_roster(job_roster(), 'eve@example.com')->>'score_today')::int = 218,
+        'the roster counts the bonus in today''s score';
+      l := leaderboard();
+      assert (pg_temp.board_row(l, 'Eve')->'daily_scores'->4)
+          = '{"day_number": 5, "score": 218, "bonus": 50}'::jsonb
+        and (pg_temp.board_row(l, 'Eve')->>'bonus')::int = 50
+        and (pg_temp.board_row(l, 'Eve')->>'score_today')::int = 218,
+        'the graph gets the bonus on the day it was earned';
+    elsif d = date '2026-12-12' then
+      assert (s->>'bonus_today')::int = 0 and (s->>'score_today')::int = 168
+        and s->'bonus_today_parts' = '{"streak": 0, "tough_day": 0, "theme": 0}'::jsonb,
+        'no bonus on day 6';
+    end if;
   end loop;
+
+  assert (s->>'bonus')::int = 500 and (s->>'score')::int = 4700
+    and s->'next_bonus' = 'null'::jsonb, '25 days in a row: 4200 for the work and 500 bonus';
 
   assert (s->>'streak')::int = 25 and (s->>'points')::int = 25 and s->>'status' = 'active',
     '25 days logged';
@@ -592,6 +631,141 @@ begin
     'roster: the last day can be missed too';
 end
 $$;
+
+-- Every run of 5 days in a row pays again. Ray logs days 1 to 5, misses day 6, then
+-- logs days 7 to 11: 50 twice. A miss just before a milestone resets the count.
+select pg_temp.set_clock('2026-12-06 12:00');
+select sign_up('ray@example.com', 'Ray', null, 20, null) \gset
+
+do $$
+declare
+  tr text := (select token from participants where email = 'ray@example.com');
+  d  date;
+  s  jsonb;
+begin
+  for d in select generate_series(date '2026-12-07', date '2026-12-20', interval '1 day')::date
+  loop
+    perform pg_temp.set_clock(d + time '21:00');
+    if d not in (date '2026-12-12', date '2026-12-16') then
+      s := check_in(tr);
+    end if;
+  end loop;
+
+  -- Runs: days 1-5 (50), days 7-9 (none), days 11-14 (none so far, 4 in a row).
+  assert (s->>'bonus')::int = 50, 'the first run paid 50, the second broke at 3';
+  assert s->'next_bonus' = '{"days": 1, "amount": 50}'::jsonb, 'one more day for 50 again';
+  perform pg_temp.set_clock('2026-12-21 21:00');
+  s := check_in(tr);
+  assert (s->>'bonus')::int = 100 and (s->>'bonus_today')::int = 50,
+    'a new run of 5 pays 50 again';
+  assert (s->>'score')::int = 13 * 37 + 100, '13 days of 20 push-ups and two bonuses';
+
+  -- The next milestone is out of reach when it would fall after the last day.
+  perform pg_temp.set_clock('2026-12-28 09:00');
+  assert get_me(tr)->'next_bonus' = 'null'::jsonb, 'a new run of 5 cannot end by December 31';
+end
+$$;
+
+delete from participants where email = 'ray@example.com';
+
+-- Special days: a tough day pays for completing it, a theme doubles one activity or pays
+-- for logging all three. Only the rule of the athlete's current day is ever shown.
+insert into day_rules (day, label, completion_bonus, double_activity, all_three_bonus)
+values ('2026-12-12', 'Saturday: 50 points for completing your day.', 50, null, 0),
+       ('2026-12-15', 'Push-ups score double.', 0, 'pushups', 0),
+       ('2026-12-16', '75 points for logging all three activities.', 0, null, 75);
+
+select pg_temp.set_clock('2026-12-06 12:00');
+select sign_up('tia@example.com', 'Tia', 1, 30, 50) \gset
+
+do $$
+declare
+  tt text := (select token from participants where email = 'tia@example.com');
+  s  jsonb;
+  l  jsonb;
+begin
+  perform pg_temp.set_clock('2026-12-11 10:00');
+  assert get_me(tt)->'today_rule' = 'null'::jsonb, 'an ordinary day has no rule';
+
+  perform pg_temp.set_clock('2026-12-12 10:00');
+  s := get_me(tt);
+  assert s->'today_rule'->>'label' = 'Saturday: 50 points for completing your day.'
+    and (s->'today_rule'->>'completion_bonus')::int = 50, 'today''s rule is shown';
+  l := leaderboard();
+  assert l->'today_rule'->>'label' like 'Saturday%', 'the leaderboard shows today''s rule';
+  assert l::text not like '%score double%' and l::text not like '%all three%'
+    and s::text not like '%score double%' and s::text not like '%all three%'
+    and l->'today_rule'->'double_activity' = 'null'::jsonb, 'future rules stay secret';
+  assert (pg_temp.in_roster(job_roster(), 'tia@example.com')->'today_rule'->>'label')
+    like 'Saturday%', 'the roster carries the rule for the morning email';
+  s := log_progress(tt, 'pushups', 25);
+  assert (s->>'bonus_today')::int = 0, 'no completion bonus before the day is complete';
+  assert s->'bonus_today_parts' = '{"streak": 0, "tough_day": 0, "theme": 0}'::jsonb,
+    'no bonus parts before the day is complete';
+  s := check_in(tt);
+  assert (s->>'bonus_today')::int = 50 and (s->>'score_today')::int = 100 + 50 + 35 + 50,
+    'completing a tough day pays 50';
+  assert s->'bonus_today_parts' = '{"streak": 0, "tough_day": 50, "theme": 0}'::jsonb,
+    'the bonus of a tough day is a tough-day bonus';
+
+  perform pg_temp.set_clock('2026-12-15 10:00');
+  s := log_progress(tt, 'pushups', 25);
+  assert (s->'score_by_activity'->>'pushups')::int = 88 and (s->>'score_today')::int = 88
+    and s->'today_rule'->>'double_activity' = 'pushups', 'push-ups score double today';
+  perform log_progress(tt, 'pushups', -25);
+
+  perform pg_temp.set_clock('2026-12-16 10:00');
+  s := log_progress(tt, 'miles', 1);
+  s := log_progress(tt, 'pushups', 24);
+  s := log_progress(tt, 'situps', 50);
+  assert (s->>'bonus_today')::int = 0, '24 push-ups is not quite all three';
+  s := log_progress(tt, 'pushups', 1);
+  assert (s->>'bonus_today')::int = 75 and not (s->>'checked_in_today')::boolean,
+    'all three activities logged: 75 bonus points, even before the day is complete';
+  assert s->'bonus_today_parts' = '{"streak": 0, "tough_day": 0, "theme": 75}'::jsonb,
+    'the all-three bonus is a theme bonus';
+  assert (s->>'score')::int = 235 + 254, 'Tia: day 6 and day 10, each with its bonus';
+  assert (pg_temp.board_row(leaderboard(), 'Tia')->'daily_scores')
+    = '[{"day_number": 6, "score": 235, "bonus": 50},
+        {"day_number": 10, "score": 254, "bonus": 75}]'::jsonb,
+    'the graph gets each day with its bonus';
+end
+$$;
+
+delete from participants where email = 'tia@example.com';
+
+-- Several bonuses on one day: Uma's 5th day in a row is the Saturday, so she earns the
+-- streak bonus and the tough-day bonus, and the parts add up to today's bonus.
+select pg_temp.set_clock('2026-12-06 12:00');
+select sign_up('uma@example.com', 'Uma', null, 20, null) \gset
+
+do $$
+declare
+  tu text := (select token from participants where email = 'uma@example.com');
+  d  date;
+  s  jsonb;
+begin
+  for d in select generate_series(date '2026-12-08', date '2026-12-12', interval '1 day')::date
+  loop
+    perform pg_temp.set_clock(d + time '21:00');
+    s := check_in(tu);
+  end loop;
+
+  assert (s->>'bonus_today')::int = 100
+    and s->'bonus_today_parts' = '{"streak": 50, "tough_day": 50, "theme": 0}'::jsonb,
+    'day 5 in a row on a Saturday: 50 for the streak and 50 for the tough day';
+  assert (s->>'score_today')::int = 37 + 100 and (s->>'bonus')::int = 100,
+    'the work and both bonuses count today';
+
+  perform pg_temp.set_clock('2026-12-13 10:00');
+  s := get_me(tu);
+  assert s->'bonus_today_parts' = '{"streak": 0, "tough_day": 0, "theme": 0}'::jsonb
+    and (s->>'bonus_today')::int = 0, 'a new day starts with no bonus';
+end
+$$;
+
+delete from participants where email = 'uma@example.com';
+delete from day_rules;
 
 -- =====================================================================================
 -- Time zones and partial progress. Clock times below are Central, as everywhere in this
@@ -756,11 +930,11 @@ begin
     and (s->>'completed_now')::boolean = false,
     'sit-ups are not a target for Pat, so progress does not list them';
   assert s->'work_today' = '{"miles": 1.5, "pushups": 0, "situps": 100}'::jsonb
-    and s->'score_by_activity' = '{"miles": 122, "pushups": 0, "situps": 100}'::jsonb
-    and (s->>'score_today')::int = 222 and (s->>'score')::int = 222,
+    and s->'score_by_activity' = '{"miles": 136, "pushups": 0, "situps": 59}'::jsonb
+    and (s->>'score_today')::int = 195 and (s->>'score')::int = 195,
     'but they are logged and they score';
   s := log_progress(tp, 'situps', -100);
-  assert (s->>'score')::int = 122 and (s->'work_today'->>'situps')::int = 0,
+  assert (s->>'score')::int = 136 and (s->'work_today'->>'situps')::int = 0,
     'a correction takes the score back';
 
   -- Unknown activities, and amounts that make no sense.
@@ -826,7 +1000,7 @@ begin
   s := log_progress(tp, 'miles', -28);
   assert s->'progress' = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb,
     'back to sensible numbers';
-  assert (s->>'score')::int = 314, '2 miles are worth 141 and 150 push-ups 173';
+  assert (s->>'score')::int = 336, '2 miles are worth 168 and 150 push-ups 168';
 
   -- "I did it" fills every chosen activity up to its target, and never lowers a total.
   s := log_progress(ti, 'situps', 130);
@@ -849,10 +1023,10 @@ begin
     = '{"miles": 2.0, "pushups": 150, "situps": null}'::jsonb, 'leaderboard row carries progress';
   assert pg_temp.board_row(l, 'Pat')->'work_today'
     = '{"miles": 2.0, "pushups": 150, "situps": 0}'::jsonb
-    and (pg_temp.board_row(l, 'Pat')->>'score')::int = 314
+    and (pg_temp.board_row(l, 'Pat')->>'score')::int = 336
     and (pg_temp.board_row(l, 'Pat')->>'rank')::int = 1,
     'and the work and the score, which put Pat in front';
-  assert (pg_temp.board_row(l, 'Ida')->>'score')::int = 114
+  assert (pg_temp.board_row(l, 'Ida')->>'score')::int = 72
     and (pg_temp.board_row(l, 'Ida')->>'points')::int = 1,
     'Ida keeps her day, and scores only what is still logged after her correction';
   assert (pg_temp.board_row(l, 'Pat')->>'logged_today')::boolean, 'Pat is logged';

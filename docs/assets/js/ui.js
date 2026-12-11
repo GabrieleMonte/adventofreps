@@ -23,7 +23,7 @@ export const ICONS = {
 
 // Limits match the database rules in supabase/schema.sql.
 export const ACTIVITIES = [
-  { key: 'miles', name: 'Running', unit: 'miles', min: 1, max: 10, step: 0.5 },
+  { key: 'miles', name: 'Run/walk', unit: 'miles', min: 1, max: 10, step: 0.5 },
   { key: 'pushups', name: 'Push-ups', unit: 'push-ups', min: 20, max: 500, step: 10 },
   { key: 'situps', name: 'Sit-ups', unit: 'sit-ups', min: 50, max: 500, step: 10 },
 ];

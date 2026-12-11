@@ -14,6 +14,9 @@ Nobody is ever out. Two measures are kept: days (a day counts when the full targ
 reached before the athlete's own midnight; the roster key is still `points`) and points
 (`score`, the work itself, scored like a decathlon table). The place is by points. The
 roster carries both for each athlete (see score_of).
+
+Some days have a special rule (a tough day or a theme day). The roster carries the rule of
+each athlete's own day as `today_rule`, null on an ordinary day (see today_rule_label).
 """
 
 from __future__ import annotations
@@ -310,6 +313,7 @@ def validate_roster(roster: Any) -> dict:
         try:
             score = score_of(person)
             _check_days_fit(score, roster['total_days'])
+            today_rule_label(person)
         except ValueError as exc:
             raise RosterError(
                 f"Participant {person.get('id', '?')}: {exc}. Is the database on the "
@@ -437,6 +441,28 @@ def score_of(person: dict) -> Score:
         possible_days=person['possible_days'],
         missed_yesterday=missed_yesterday,
     )
+
+
+def today_rule_label(person: dict) -> str | None:
+    """The one public line of the special rule of the athlete's day, or None.
+
+    `today_rule` is optional: absent or null on an ordinary day, otherwise an object with a
+    non-empty `label` string. Raises ValueError naming the field for anything else.
+    """
+    rule = person.get('today_rule')
+
+    if rule is None:
+        return None
+
+    if not isinstance(rule, dict):
+        raise ValueError("participant field 'today_rule' must be an object or null")
+
+    label = rule.get('label')
+
+    if not isinstance(label, str) or not label.strip():
+        raise ValueError("participant field 'today_rule.label' must be a non-empty string")
+
+    return ' '.join(label.split())
 
 
 def check_participant(person: dict) -> None:

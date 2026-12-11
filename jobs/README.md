@@ -18,9 +18,9 @@ at that moment on their own clock.
 
 Nobody is ever out. Two measures are kept. Days: a day counts when the athlete hits their
 full target before their own midnight; a missed day does not, and they carry on the next
-day. Points: everything logged scores (1 mile, 50 push-ups or 100 sit-ups are worth 100
-each), and the place is by points. So every athlete gets the emails below, whatever their
-score.
+day. Points: everything logged scores (1 mile of running or walking, 75 push-ups or 200
+sit-ups are worth 100 each, with bonuses on top), and the place is by points. So every
+athlete gets the emails below, whatever their score.
 
 ### prepare
 
@@ -85,6 +85,12 @@ What `due` prepares for one athlete, in their own time zone:
 - The morning email's status line carries points and days ("Day 9 of 25 · 1,083 points ·
   8 days"). An athlete who did not log the day before reads one more sentence at the end of
   the paragraph. There is no separate email for a missed day.
+- On a special day the roster carries the rule of the athlete's own day as `today_rule`
+  (null on an ordinary day, otherwise an object with a non-empty `label`; anything else is
+  refused like a bad score). The morning email adds one line after the paragraph, built from
+  the label without saying "today" twice ("Today only: Sit-ups score double."). A label that
+  opens with the day's name is used as it is ("Saturday: 50 bonus points for completing
+  your day.").
 - The final-score email gives the points and the place ("1,083 points, 3rd of 10", or "tied
   for 3rd of 10" when another athlete has the same rank), then the days ("21 of 25 days"),
   with a different closing when every day was done from day 1. An athlete with 0 points is
@@ -144,7 +150,7 @@ otherwise the address in `docs/assets/js/config.js` is used.
 ## The HTML
 
 Written for the Gmail connector and for an agent that types it into a tool call:
-one line, ASCII only, no double quotes, under 3 KB (welcome under 3.5 KB).
+one line, ASCII only, no double quotes, under 3 KB (welcome under 3.6 KB).
 Colours use `background-color` and `bgcolor`, because the connector strips `background:`.
 
 ## Tests
