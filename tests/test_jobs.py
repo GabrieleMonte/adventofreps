@@ -585,6 +585,66 @@ def test_missing_content_falls_back_to_the_generic_text(monkeypatch, tmp_path, c
     assert records[0]['attachments'] == [] and http.calls == []
 
 
+def day_file(monkeypatch, tmp_path, exists=True):
+    """Point DAY_FILES at a small PDF for the roster's day; returns the source path."""
+    source = tmp_path / 'rules.pdf'
+    if exists:
+        source.write_bytes(b'%PDF-1.7 rules')
+    monkeypatch.setattr(mailer, 'DAY_FILES', {
+        TODAY: (source, 'Advent-of-Reps-scoring.pdf', 'application/pdf'),
+    })
+    return source
+
+
+def test_a_day_file_follows_the_gif_as_a_regular_attachment(monkeypatch, tmp_path):
+    install(monkeypatch)
+    day_file(monkeypatch, tmp_path)
+    after = in_zone('Europe/Rome', hour=8, today='2027-01-01', day_number=26, phase='after')
+    people = [person(1), person(2, emails_sent=[]), person(3, points=25, **after)]
+    summary, records = prepare('morning', make_roster(people), tmp_path / 'out')
+
+    copy = (tmp_path / 'out' / f'file_{TODAY}_Advent-of-Reps-scoring.pdf').resolve()
+    digest = hashlib.sha256(b'%PDF-1.7 rules').hexdigest()
+    morning = [r for r in records if r['kind'] == 'morning']
+
+    assert copy.read_bytes() == b'%PDF-1.7 rules'
+    assert f'Advent-of-Reps-scoring.pdf attached for {TODAY}' in summary['note']
+    assert len(morning) == 2
+    for record in morning:
+        gif, pdf = record['attachments']
+        assert gif['inline'] is True and gif['filename'] == 'today.gif'
+        assert pdf == {'content': f'sha256:{digest}:{copy}',
+                       'filename': 'Advent-of-Reps-scoring.pdf',
+                       'mimeType': 'application/pdf', 'inline': False}
+        assert "<img src='cid:att0'" in record['html']          # the GIF is still att0
+    assert [len(r['attachments']) for r in records if r['kind'] != 'morning'] == [0, 0]
+
+
+def test_a_day_file_goes_alone_when_there_is_no_gif(monkeypatch, tmp_path):
+    http = install(monkeypatch)
+    day_file(monkeypatch, tmp_path)
+    roster = make_roster([person(1)], content=content_row(gif_url=None))
+    summary, records = prepare('morning', roster, tmp_path / 'out')
+
+    assert [a['filename'] for a in records[0]['attachments']] == ['Advent-of-Reps-scoring.pdf']
+    assert '<img' not in records[0]['html'] and http.calls == []
+
+
+def test_a_missing_day_file_is_left_out_and_noted(monkeypatch, tmp_path):
+    install(monkeypatch)
+    day_file(monkeypatch, tmp_path, exists=False)
+    summary, records = prepare('morning', make_roster([person(1)]), tmp_path / 'out')
+
+    assert f'Advent-of-Reps-scoring.pdf for {TODAY} not found' in summary['note']
+    assert [a['filename'] for a in records[0]['attachments']] == ['today.gif']
+
+
+def test_the_december_12_rules_pdf_is_in_the_repository():
+    source, filename, mime_type = mailer.DAY_FILES['2026-12-12']
+    assert source.is_file() and source.read_bytes().startswith(b'%PDF')
+    assert filename.endswith('.pdf') and mime_type == 'application/pdf'
+
+
 def test_only_the_morning_emails_carry_the_gif(monkeypatch, tmp_path):
     install(monkeypatch)
     after = in_zone('Europe/Rome', hour=8, today='2027-01-01', day_number=26, phase='after')

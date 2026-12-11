@@ -64,6 +64,15 @@ GIF_MAX_BYTES = 4 * 1024 * 1024     # a larger GIF is left out of the email
 GIF_TIMEOUT_SECONDS = 30.0          # for the connection, and for the download as a whole
 GIF_SIGNATURES = (b'GIF87a', b'GIF89a')
 
+# Files attached to the morning email of one local day, after the GIF (so the GIF stays
+# cid:att0). Each is copied into DIR, next to the GIFs, as file_<day>_<filename>.
+REPO_DIR = Path(__file__).resolve().parent.parent
+DAY_FILES = {
+    '2026-12-12': (REPO_DIR / 'docs' / 'assets' / 'advent-of-reps-scoring.pdf',
+                   'Advent-of-Reps-scoring.pdf', 'application/pdf'),
+}
+DAY_FILE_PATTERN = 'file_{day}_{name}'
+
 # Used when a challenge day has no row in daily_content (see generic_content).
 GENERIC_HEADLINE = 'Today counts too.'
 GENERIC_LINES = (
@@ -247,27 +256,58 @@ def generic_content(clock: common.LocalClock) -> emails.DailyContent:
 
 def prepare_day(roster: dict, day: str, out_dir: Path) -> tuple[
         emails.DailyContent | None, list[dict], list[str]]:
-    """Content and GIF attachment of one local day. Returns (content, attachments, notes).
+    """Content and attachments of one local day. Returns (content, attachments, notes).
 
-    The GIF is downloaded once to DIR/gif_<day>.gif. `attachments` is empty when the day
-    has no GIF or the download fails; the notes say which.
+    The GIF is downloaded once to DIR/gif_<day>.gif and comes first; it is missing when
+    the day has no GIF or the download fails, and the notes say which. A file listed in
+    DAY_FILES for the day follows it (see day_file_attachments).
     """
     content, content_note = daily_content(roster, day)
 
     if content is None:
         return None, [], [content_note]
 
+    files, file_notes = day_file_attachments(day, out_dir)
+
     if not content.gif_url:
-        return content, [], [f'no GIF for {day}']
+        return content, files, [f'no GIF for {day}'] + file_notes
 
     gif_path = out_dir / GIF_FILE_PATTERN.format(day=day)
 
     try:
         size = download_gif(content.gif_url, gif_path)
     except GifError as exc:
-        return content, [], [f'no GIF for {day}: {exc}']
+        return content, files, [f'no GIF for {day}: {exc}'] + file_notes
 
-    return content, [gif_attachment(gif_path)], [f'GIF for {day} attached ({size / 1e6:.1f} MB)']
+    gif_note = f'GIF for {day} attached ({size / 1e6:.1f} MB)'
+    return content, [gif_attachment(gif_path)] + files, [gif_note] + file_notes
+
+
+def day_file_attachments(day: str, out_dir: Path) -> tuple[list[dict], list[str]]:
+    """Regular attachments for the morning email of `day` (DAY_FILES), and notes.
+
+    The file is copied into DIR so that the sending agent finds it next to the GIF. A
+    missing file is left out, and the note says so; the email still goes out.
+    """
+    if day not in DAY_FILES:
+        return [], []
+
+    source, filename, mime_type = DAY_FILES[day]
+
+    if not source.is_file():
+        return [], [f'{filename} for {day} not found, not attached']
+
+    copy = (out_dir / DAY_FILE_PATTERN.format(day=day, name=filename)).resolve()
+    data = source.read_bytes()
+    copy.write_bytes(data)
+    digest = hashlib.sha256(data).hexdigest()
+    attachment = {
+        'content': f'sha256:{digest}:{copy}',
+        'filename': filename,
+        'mimeType': mime_type,
+        'inline': False,
+    }
+    return [attachment], [f'{filename} attached for {day}']
 
 
 def download_gif(url: str, path: Path) -> int:
@@ -333,13 +373,16 @@ def gif_attachment(path: Path) -> dict:
 # =============================================================================
 
 def clear_out_dir(out_dir: Path) -> None:
-    """Create the folder and remove the files of an earlier run (NNN.json and the GIFs)."""
+    """Create the folder and remove the files of an earlier run (NNN.json, GIFs, files)."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
     for old in out_dir.glob('[0-9][0-9][0-9].json'):
         old.unlink()
 
     for old in out_dir.glob(GIF_FILE_PATTERN.format(day='*')):
+        old.unlink()
+
+    for old in out_dir.glob(DAY_FILE_PATTERN.format(day='*', name='*')):
         old.unlink()
 
     (out_dir / OLD_GIF_FILE_NAME).unlink(missing_ok=True)
@@ -397,9 +440,8 @@ def prepare(job: str, roster: dict, out_dir: Path, site_url: str) -> dict:
     def render_morning(person: dict) -> emails.Email:
         clock = common.local_clock(person)
         content = contents[clock.today] or generic_content(clock)
-        return emails.render_morning(
-            person, roster, content, site_url, gif_attached=bool(attachments[clock.today])
-        )
+        gif_attached = any(item['inline'] for item in attachments[clock.today])
+        return emails.render_morning(person, roster, content, site_url, gif_attached=gif_attached)
 
     renderers = {
         'welcome': lambda person: emails.render_welcome(person, roster, site_url),

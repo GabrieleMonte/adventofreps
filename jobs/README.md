@@ -120,6 +120,11 @@ and its HTML shows it with `<img src='cid:att0'>`. Pass `attachments` to the Gma
 If the download fails, takes over 30 seconds or is over 4 MB, the email has no GIF and the
 `note` says why.
 
+A day can also carry a file, listed in `DAY_FILES` in `mailer.py` (December 12: the rules
+PDF, `docs/assets/advent-of-reps-scoring.pdf`). It is copied into `DIR` as
+`file_<date>_<name>` and follows the GIF as a regular attachment (`"inline": false`), so the
+GIF stays `cid:att0`. A missing file is left out and the `note` says so.
+
 ## Settings
 
 | Name | Needed | What it is |

@@ -22,7 +22,7 @@ values
    'After many requests, every rep now scores points. A mile, 50 push-ups and 100 sit-ups are each worth 100, and four times the work is worth twice the points, so mixing activities pays best. Anything beyond your target counts, even an activity you did not pick, and your days are still counted. The leaderboard now ranks by points, and the rules page has the table.',
    'https://media.giphy.com/media/HaK6kZHQEsbN55IZAM/giphy.gif', 'HaK6kZHQEsbN55IZAM', 'friday dance', 'prewritten'),
   ('2026-12-12', 'Day 6: A few new ways to score', 'Run, walk, and a bonus or two.',
-   'I have a few changes, starting today. Run or walk: both count now. A mile, 75 push-ups or 200 sit-ups, about fifteen minutes each, are worth 100 points, and more work keeps paying. Every 5 days in a row earns a bonus, Saturdays and Christmas pay extra for completing your day, and today is Saturday. Expect the odd surprise theme day too.',
+   'A few changes start today. Run or walk: both count now. A mile, 75 push-ups or 200 sit-ups, about fifteen minutes each, are worth 100 points, and more work keeps paying. Every 5 days in a row earns a bonus, Saturdays like today and Christmas pay extra, and surprise theme days are coming. The attached PDF and the new scoring page explain it all.',
    'https://media.giphy.com/media/gH9mmqt8VKfe0/giphy.gif', 'gH9mmqt8VKfe0', 'lazy saturday cat', 'prewritten'),
   ('2026-12-13', 'Day 7: One full week', 'Seven days. Look at you.',
    'One full week. Seven days ago this was only an idea you agreed to, and now it is a week of work with your name on it. Sundays are made for rest, so take it, right after the reps. Log today and spend the evening enjoying the fact that the first week is on the board.',
