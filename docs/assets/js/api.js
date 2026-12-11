@@ -33,6 +33,20 @@ const MESSAGES = {
   bad_photo: 'That photo could not be attached.',
   not_logged: 'Log today first, then add a note.',
   bad_note: 'Keep it to one line of 140 characters or fewer.',
+  heist_used: 'You have already pulled your heist.',
+  heist_not_ready: 'Not yet: log today, add a photo and reach 3 times your target day.',
+  not_above: 'You can only take points from someone ranked above you.',
+  victim_hit_today: 'Someone already pulled a heist on them today. Pick someone else.',
+  unknown_athlete: 'That athlete is not in the challenge.',
+  bad_day: 'Pick a day at least two days from now, up to December 31.',
+  bad_stake: 'The stake is 100, 200 or 300 points.',
+  busy_day: 'One of you already has a duel on that day.',
+  unknown_duel: 'That duel is not yours to change.',
+  not_pending: 'That challenge has already been answered, cancelled or has expired.',
+  too_late: 'Too late: challenges close at the end of the day before the duel.',
+  bad_goal: 'The goal must be at least 2 times your target day for December 31.',
+  bad_wager: 'The wager must be a whole number from 1 up to 15% of your points.',
+  wager_locked: 'The final wager is locked.',
   photo_failed: 'The photo did not upload.',
   not_configured: 'The site is not connected to its database yet.',
   network: 'No connection. Check your signal and try again.',
@@ -111,6 +125,20 @@ export const api = {
   setTimezone: (token, tz) => rpc('set_timezone', { p_token: token, p_tz: tz }),
   // Today's public note, once today is logged. An empty note clears it.
   setNote: (token, note) => rpc('set_note', { p_token: token, p_note: note }),
+  // Big moves. Athletes are named by their public_id (never by name).
+  claimHeist: (token, victim) => rpc('claim_heist', { p_token: token, p_victim: victim }),
+  // `day` is 'YYYY-MM-DD'; `stake` is 100, 200 or 300.
+  challengeDuel: (token, opponent, day, stake) => rpc('challenge_duel', {
+    p_token: token, p_opponent: opponent, p_day: day, p_stake: stake,
+  }),
+  respondDuel: (token, duel, accept) => rpc('respond_duel', {
+    p_token: token, p_duel: duel, p_accept: accept,
+  }),
+  cancelDuel: (token, duel) => rpc('cancel_duel', { p_token: token, p_duel: duel }),
+  setWager: (token, goal, amount) => rpc('set_wager', {
+    p_token: token, p_goal: goal, p_amount: amount,
+  }),
+  clearWager: (token) => rpc('clear_wager', { p_token: token }),
   leaderboard: () => rpc('leaderboard'),
 };
 

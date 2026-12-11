@@ -1,10 +1,11 @@
 // Check-in page: today's target and progress, the "I did it" button, optional photo and note,
-// change commitment, change time zone.
+// the big moves (moves.js), change commitment, change time zone.
 
 import {
   api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
 } from './api.js';
 import { confetti } from './confetti.js';
+import { renderMoves, setupMoves } from './moves.js';
 import { buildProgress, extraParts } from './progress.js';
 import {
   ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatCount, formatPoints,
@@ -56,8 +57,11 @@ function show(view) {
     $(`view-${name}`).hidden = name !== view;
   }
   if (view === 'nolink') {
-    for (const id of ['calendar-section', 'change-section', 'tz-section', 'pin-section']) {
-      $(id).hidden = true;
+    for (const id of ['moves-section', 'calendar-section', 'change-section', 'tz-section',
+      'pin-section']) {
+      if ($(id)) {
+        $(id).hidden = true;
+      }
     }
   }
 }
@@ -103,6 +107,9 @@ function render({ celebrate = false } = {}) {
     renderNote();
     show('todo');
   }
+
+  // Heist, duels and the final wager, under today's card.
+  renderMoves();
 
   // The 25-day calendar, once the challenge has started.
   $('calendar-section').hidden = s.phase === 'before';
@@ -1016,6 +1023,13 @@ $('pin-panel').addEventListener('submit', async (event) => {
 $('log-out').addEventListener('click', () => {
   forgetToken();
   location.href = 'checkin.html';
+});
+
+setupMoves({
+  state: () => state,
+  token: () => token,
+  accept: (newState) => accept(newState),
+  reload: () => load(),
 });
 
 load();

@@ -1141,6 +1141,139 @@ dialog.note-dialog::backdrop {
 }
 
 /* ---------------------------------------------------------------------------------------
+   Big moves (check-in): one quiet panel per move, lists between hairlines, small buttons
+   --------------------------------------------------------------------------------------- */
+.moves-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px var(--gap);
+  flex-wrap: wrap;
+}
+.move {
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: var(--fs-small);
+}
+.move > * + * {
+  margin-top: 12px;
+}
+.move h3 {
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+.move h3 .muted {
+  font-size: var(--fs-small);
+  font-weight: 400;
+}
+.move-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.move-list li {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.move-when {
+  font-size: var(--fs-caption);
+  letter-spacing: 0.04em;
+  color: var(--muted);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.move-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+}
+.btn.small {
+  min-height: 44px;
+  padding: 8px 20px;
+  font-size: var(--fs-small);
+}
+.move-picks {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.pick-row {
+  appearance: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-height: 52px;
+  padding: 12px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.pick-row:hover:not([disabled]) .pick-take {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+.pick-row[disabled] {
+  color: var(--muted);
+  cursor: not-allowed;
+}
+.pick-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pick-take {
+  flex: none;
+  color: var(--accent);
+}
+.pick-row[disabled] .pick-take {
+  color: var(--muted);
+}
+.switcher.stakes {
+  display: flex;
+}
+.switcher.stakes button {
+  flex: 1;
+  min-width: 0;
+}
+
+/* Leaderboard: the big moves feed, one line per move between hairlines. */
+.feed {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+  font-size: var(--fs-small);
+}
+.feed li {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+.feed .move-when {
+  display: block;
+}
+.board .moves {
+  display: block;
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+
+/* ---------------------------------------------------------------------------------------
    Progress during the day and time zones (check-in, sign-up and leaderboard)
    --------------------------------------------------------------------------------------- */
 
@@ -1434,10 +1567,6 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
 }
 .s-card > * + * {
   margin-top: 10px;
-}
-.s-soon .s-card {
-  border-style: dashed;
-  border-color: var(--line-strong);
 }
 
 /* The three 100-point amounts: rows between hairlines on a phone, three columns wider. */

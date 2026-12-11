@@ -18,6 +18,10 @@ single quotes), no comments, no <style> block and no <head>. The connector strip
 and `bgcolor`, and the only image is the day's GIF, attached inline as `cid:att0`.
 Spacing uses padding only. Every value that comes from a user or from the daily content is
 HTML-escaped.
+
+The big moves (heists, duels, the final wager) add short lines after the morning paragraph,
+only when they concern the athlete (see move_lines), and one line to the final email when
+the athlete had a wager (see wager_line). The paragraph itself never changes.
 """
 
 from __future__ import annotations
@@ -30,7 +34,7 @@ from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
 
-from jobs.common import Email, local_clock, score_of, today_rule_label
+from jobs.common import Email, local_clock, moves_of, score_of, today_rule_label
 
 # =============================================================================
 # Design constants (colours as on the site, sizes in px)
@@ -79,6 +83,10 @@ MISSED_YESTERDAY_SENTENCE = (
 RULE_PREFIX = 'Today only: '
 RULE_TODAY_WORD = re.compile(r'\s+today\b', re.IGNORECASE)
 RULE_DAY_NAME = re.compile(r'^[A-Z][A-Za-z ]{0,24}: ')
+
+# Days before the last day on which an athlete without a final wager is reminded of it
+# (December 29 and 30); the wager can be set until the end of the day before the last.
+WAGER_REMINDER_DAYS_BEFORE_END = (2, 1)
 
 
 # =============================================================================
@@ -348,8 +356,9 @@ class Block:
     """One piece of an email.
 
     kind: 'kicker' (small line on top), 'gif', 'headline', 'line' (body text), 'rule'
-    (one line of body text in the accent colour, its own paragraph), 'note' (secondary
-    text), 'caption', 'list', 'target' (label + value between hairlines) or 'button'.
+    (one line of body text in the accent colour, its own paragraph), 'aside' (one line of
+    body text, its own paragraph: a big move), 'note' (secondary text), 'caption', 'list',
+    'target' (label + value between hairlines) or 'button'.
     `text` is the main text (the alt text for a gif, the value for a target).
     """
 
@@ -398,6 +407,9 @@ def _html_block(block: Block) -> str:
 
     if block.kind == 'rule':
         return _div(f'color:{COLOR_ACCENT};padding:6px 0 8px', text)
+
+    if block.kind == 'aside':
+        return _div('padding:6px 0 8px', text)
 
     if block.kind == 'note':
         return _div(f'font-size:{SIZE_SECONDARY}px;color:{COLOR_MUTED};padding-top:14px', text)
@@ -617,6 +629,82 @@ def rule_line(label: str) -> str:
     return RULE_PREFIX + RULE_TODAY_WORD.sub('', label)
 
 
+def _shift(iso_date: str, days: int) -> str:
+    """'2026-12-15', -1 -> '2026-12-14'."""
+    return (datetime.date.fromisoformat(iso_date) + datetime.timedelta(days=days)).isoformat()
+
+
+def _move_event_line(event: Any, yesterday: str) -> str:
+    """One line for a heist made or suffered, or a duel result (common.MoveEvent)."""
+    if event.kind == 'heist_suffered':
+        return f'Yesterday {event.other} pulled a heist on you: {_points(event.points)}.'
+
+    if event.kind == 'heist_made':
+        return f'Your heist on {event.other} took {_points(event.points)}.'
+
+    # A duel decided late (an opponent far to the west) is told the morning after: by date.
+    if event.day == yesterday:
+        duel = f"yesterday's duel with {event.other}"
+    else:
+        duel = f'your duel with {event.other} on {_month_day(event.day)}'
+
+    if event.outcome == 'tie':
+        return f'{duel[0].upper()}{duel[1:]} was a tie: no points moved.'
+
+    return f'You {event.outcome} {duel}: {_points(event.points)}.'
+
+
+def move_lines(person: dict, roster: dict) -> list[str]:
+    """The morning lines about the big moves of the athlete, in this order, each only when
+    it applies: the moves of their previous day, today's duel, the challenges to answer, and
+    on December 29 and 30 a reminder to set the final wager to those who have none.
+
+    'Yesterday Lane pulled a heist on you: 800 points.'
+    'Today you duel Gab for 200 points: beat your own target day by more than they beat
+    theirs.'
+    'Gab challenged you to a duel on December 15 for 200 points. Accept or decline on the
+    check-in page by the end of December 14.'
+    'Set your final wager by the end of December 30.'
+    """
+    clock = local_clock(person)
+    moves = moves_of(person)
+    lines = [_move_event_line(event, _shift(clock.today, -1)) for event in moves.yesterday]
+
+    if moves.today_duel and moves.today_duel.day == clock.today:
+        lines.append(
+            f'Today you duel {moves.today_duel.other} for {_points(moves.today_duel.stake)}: '
+            'beat your own target day by more than they beat theirs.'
+        )
+
+    for challenge in moves.incoming:
+        lines.append(
+            f'{challenge.other} challenged you to a duel on {_month_day(challenge.day)} for '
+            f'{_points(challenge.stake)}. Accept or decline on the check-in page by the end '
+            f'of {_month_day(challenge.answer_by)}.'
+        )
+
+    reminder_days = {_shift(roster['end_date'], -n) for n in WAGER_REMINDER_DAYS_BEFORE_END}
+
+    if moves.has_wager is False and clock.phase == 'during' and clock.today in reminder_days:
+        deadline = _month_day(_shift(roster['end_date'], -1))
+        lines.append(f'Set your final wager by the end of {deadline}.')
+
+    return lines
+
+
+def wager_line(person: dict) -> str | None:
+    """The final email's line about the final wager, or None without a result.
+
+    'You won your final wager: 1,200 points.' / 'You lost your final wager: 1,200 points.'
+    """
+    result = moves_of(person).wager_result
+
+    if result is None:
+        return None
+
+    return f"You {'won' if result.won else 'lost'} your final wager: {_points(result.amount)}."
+
+
 def render_morning(person: dict, roster: dict, content: DailyContent, site_url: str,
                    gif_attached: bool = False) -> Email:
     """The 7:00 AM email around the shared content of the athlete's own day.
@@ -628,7 +716,8 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
     The status line carries the athlete's points and days ('Day 9 of 25 · 1,083 points ·
     8 days'). An athlete who missed their previous day reads one more sentence, at the end
     of the day's paragraph. On a special day (the record's `today_rule`), one line after the
-    paragraph states the rule (see rule_line).
+    paragraph states the rule (see rule_line). The big moves that concern the athlete follow
+    it, one line each (see move_lines).
     """
     clock = local_clock(person)
     score = score_of(person)
@@ -657,6 +746,7 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
     if rule_label:
         blocks.append(Block('rule', rule_line(rule_label)))
 
+    blocks.extend(Block('aside', line) for line in move_lines(person, roster))
     blocks.append(Block('target', target_of(person), label=f"{person['name']}, your target today"))
     blocks.append(Block('button', 'Log today', url=checkin_url(site_url, person['token'])))
 
@@ -698,7 +788,8 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
     Gives the final points with the place among everyone ('1,083 points, 3rd of 10'), then
     the days done out of the days the athlete could complete ('21 of 25 days'). The closing
     is different when every day was done, from day 1. An athlete with no points is not told
-    their place.
+    their place. An athlete who had a final wager reads its result on one line after the
+    paragraph (see wager_line).
     """
     score = score_of(person)
     total_days = roster['total_days']
@@ -744,7 +835,15 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
         Block('kicker', f'{BRAND}{SEPARATOR}final result'),
         Block('headline', f"Happy New Year, {person['name']}."),
         Block('line', f'{score_line} {closing_line}'),
+    ]
+
+    wager = wager_line(person)
+
+    if wager:
+        blocks.append(Block('aside', wager))
+
+    blocks.extend([
         Block('target', SEPARATOR.join(final_score), label='Your final score'),
         Block('button', 'See the final leaderboard', url=leaderboard_url(site_url)),
-    ]
+    ])
     return _build(f'Your final score: {BRAND}', blocks, site_url)

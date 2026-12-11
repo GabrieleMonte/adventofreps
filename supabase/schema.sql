@@ -175,6 +175,56 @@ create table if not exists public.progress (
   primary key (participant_id, day)
 );
 
+-- A public, non-secret id for each athlete, so that the pages can name a heist target or a
+-- duel opponent (display names can repeat). Never a token or an email. Existing rows get
+-- one when the column is added.
+alter table public.participants
+  add column if not exists public_id uuid not null default gen_random_uuid() unique;
+
+-- Big moves (scoring.html, "Big moves"). They move points only, never days, streaks or
+-- bonuses. Times are stored on the database clock (aor_now()).
+
+-- Heists: once per athlete for the whole challenge (thief_id is the key). day is the thief's
+-- own day on which it was claimed; nobody can be hit by more than one heist on one date.
+-- amount is 10% of the victim's score at that moment, rounded to the nearest point.
+create table if not exists public.heists (
+  thief_id   uuid primary key references public.participants (id) on delete cascade,
+  victim_id  uuid not null references public.participants (id) on delete cascade,
+  day        date not null,
+  amount     integer not null check (amount >= 0),
+  created_at timestamptz not null default now(),
+  check (victim_id <> thief_id),
+  unique (victim_id, day)
+);
+
+-- Duels: a challenge for day `day`, for a stake of 100, 200 or 300 points. A pending
+-- challenge the opponent has not answered by the end of day - 1 (opponent's clock) is
+-- shown as 'expired'; the result is derived from the progress rows (aor_duel_outcome).
+create table if not exists public.duels (
+  id            uuid primary key default gen_random_uuid(),
+  challenger_id uuid not null references public.participants (id) on delete cascade,
+  opponent_id   uuid not null references public.participants (id) on delete cascade,
+  day           date not null,
+  stake         integer not null check (stake in (100, 200, 300)),
+  status        text not null default 'pending'
+                check (status in ('pending', 'accepted', 'declined', 'cancelled')),
+  created_at    timestamptz not null default now(),
+  responded_at  timestamptz,
+  check (opponent_id <> challenger_id)
+);
+
+create index if not exists duels_challenger_idx on public.duels (challenger_id, day);
+create index if not exists duels_opponent_idx on public.duels (opponent_id, day);
+
+-- The final wager: one row per athlete, set or changed until the end of December 30 on the
+-- athlete's own clock. goal is in work points for December 31; amount is the wager in points.
+create table if not exists public.wagers (
+  participant_id uuid primary key references public.participants (id) on delete cascade,
+  goal           integer not null check (goal > 0),
+  amount         integer not null check (amount >= 1),
+  updated_at     timestamptz not null default now()
+);
+
 
 -- =====================================================================================
 -- 2. Row level security: no direct table access for the public key
@@ -190,15 +240,20 @@ alter table public.login_attempts enable row level security;
 alter table public.timezones     enable row level security;
 alter table public.progress      enable row level security;
 alter table public.day_rules     enable row level security;
+alter table public.heists        enable row level security;
+alter table public.duels         enable row level security;
+alter table public.wagers        enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
               public.daily_content, public.email_log, public.login_attempts,
-              public.timezones, public.progress, public.day_rules
+              public.timezones, public.progress, public.day_rules, public.heists,
+              public.duels, public.wagers
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
              public.daily_content, public.email_log, public.login_attempts,
-             public.timezones, public.progress, public.day_rules
+             public.timezones, public.progress, public.day_rules, public.heists,
+             public.duels, public.wagers
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -530,13 +585,159 @@ as $$
   order by a.day
 $$;
 
--- Score of the athlete: work and bonuses of every challenge day added up. Work on a day
--- that was not completed counts too.
+-- -------------------------------------------------------------------------------------
+-- Big moves: heists, duels and the final wager. Each is measured against the athlete's own
+-- target day, with plain work points (no theme doubling, no bonus).
+-- -------------------------------------------------------------------------------------
+
+-- Target day: what the athlete's daily target in effect on p_day is worth in points, by the
+-- plain table (aor_day_score). Days outside the challenge use its first or last day. 0 for
+-- an athlete with no commitment.
+create or replace function public.aor_target_day(p_id uuid, p_day date)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((
+    select aor_day_score(m.miles, m.pushups, m.situps)
+    from commitments m cross join config f
+    where m.participant_id = p_id
+      and m.effective_date <= least(greatest(p_day, f.start_date), f.end_date)
+    order by m.effective_date desc limit 1), 0)
+$$;
+
+-- Work points of one athlete on one of their days: the plain score of that day's progress
+-- (aor_day_score, no theme doubling, no bonus), 0 when nothing is logged.
+create or replace function public.aor_work_on(p_id uuid, p_day date)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((
+    select aor_day_score(g.miles, g.pushups, g.situps)
+    from progress g where g.participant_id = p_id and g.day = p_day), 0)
+$$;
+
+-- What a heist takes from a victim with this score: 10%, rounded to the nearest point
+-- (halves away from zero), never below 0.
+create or replace function public.aor_heist_take(p_score integer)
+returns integer
+language sql immutable
+as $$
+  select greatest(round(coalesce(p_score, 0) / 10.0), 0)::integer
+$$;
+
+-- A duel's status as the pages show it: a pending challenge becomes 'expired' once the
+-- opponent's day before the duel day is over (the answer window closes at the end of D - 1
+-- on the opponent's own clock).
+create or replace function public.aor_duel_status(p_status text, p_opponent uuid, p_day date)
+returns text
+language sql stable security definer set search_path = public
+as $$
+  select case
+    when p_status = 'pending' and aor_now() >= aor_day_end(p_opponent, p_day - 1) then 'expired'
+    else p_status
+  end
+$$;
+
+-- True when the athlete already has a pending (unexpired) or accepted duel on p_day: one
+-- duel per person per day.
+create or replace function public.aor_duel_busy(p_id uuid, p_day date)
+returns boolean
+language sql stable security definer set search_path = public
+as $$
+  select exists (
+    select 1 from duels d
+    where d.day = p_day and p_id in (d.challenger_id, d.opponent_id)
+      and aor_duel_status(d.status, d.opponent_id, d.day) in ('pending', 'accepted'))
+$$;
+
+-- The result of an accepted duel. is_over: the duel day is over for both athletes. Each
+-- athlete's factor is work / target on the duel day; the higher factor wins (compared
+-- exactly, by cross-multiplying), an exact tie has no winner. winner_id and loser_id are
+-- null until the duel is over and on a tie. No row for a duel that is not accepted.
+create or replace function public.aor_duel_outcome(p_duel uuid)
+returns table (
+  is_over boolean, challenger_work integer, challenger_target integer,
+  opponent_work integer, opponent_target integer, winner_id uuid, loser_id uuid
+)
+language sql stable security definer set search_path = public
+as $$
+  select o.is_over, o.cw, o.ct, o.ow, o.ot,
+         case when o.is_over and o.cw::bigint * o.ot > o.ow::bigint * o.ct then d.challenger_id
+              when o.is_over and o.cw::bigint * o.ot < o.ow::bigint * o.ct then d.opponent_id
+         end,
+         case when o.is_over and o.cw::bigint * o.ot > o.ow::bigint * o.ct then d.opponent_id
+              when o.is_over and o.cw::bigint * o.ot < o.ow::bigint * o.ct then d.challenger_id
+         end
+  from duels d
+  cross join lateral (
+    select aor_now() >= greatest(aor_day_end(d.challenger_id, d.day),
+                                 aor_day_end(d.opponent_id, d.day)) as is_over,
+           aor_work_on(d.challenger_id, d.day) as cw,
+           aor_target_day(d.challenger_id, d.day) as ct,
+           aor_work_on(d.opponent_id, d.day) as ow,
+           aor_target_day(d.opponent_id, d.day) as ot
+  ) o
+  where d.id = p_duel and d.status = 'accepted'
+$$;
+
+-- A duel factor for display: work / target to two decimals, null without a target.
+create or replace function public.aor_factor(p_work integer, p_target integer)
+returns numeric
+language sql immutable
+as $$
+  select round(p_work::numeric / nullif(p_target, 0), 2)
+$$;
+
+-- The final wager of one athlete and its result. is_over: their December 31 is over. won:
+-- their December 31 work points reached the goal and their December 31 check-in has a
+-- photo. No row without a wager.
+create or replace function public.aor_wager_outcome(p_id uuid)
+returns table (goal integer, amount integer, is_over boolean, work integer, photo boolean,
+               won boolean)
+language sql stable security definer set search_path = public
+as $$
+  select w.goal, w.amount, o.is_over, o.work, o.photo, o.work >= w.goal and o.photo
+  from wagers w
+  cross join config f
+  cross join lateral (
+    select aor_now() >= aor_day_end(p_id, f.end_date) as is_over,
+           aor_work_on(p_id, f.end_date) as work,
+           exists (select 1 from checkins k
+                   where k.participant_id = p_id and k.day = f.end_date
+                     and k.photo_path is not null) as photo
+  ) o
+  where w.participant_id = p_id
+$$;
+
+-- Every transfer of points from a big move that concerns the athlete, on the day it
+-- happened (the same day for both athletes): a heist on the thief's day (+ for the thief,
+-- - for the victim), a duel on its day once it is over (+ or - the stake; nothing on a
+-- tie), the wager on the last day once it is over (+ or - the amount).
+create or replace function public.aor_move_points(p_id uuid)
+returns table (day date, kind text, points integer)
+language sql stable security definer set search_path = public
+as $$
+  select h.day, 'heist', h.amount from heists h where h.thief_id = p_id
+  union all
+  select h.day, 'heist', -h.amount from heists h where h.victim_id = p_id
+  union all
+  select d.day, 'duel', case when o.winner_id = p_id then d.stake else -d.stake end
+  from duels d cross join lateral aor_duel_outcome(d.id) o
+  where p_id in (d.challenger_id, d.opponent_id) and o.winner_id is not null
+  union all
+  select f.end_date, 'wager', case when o.won then o.amount else -o.amount end
+  from config f cross join lateral aor_wager_outcome(p_id) o
+  where o.is_over
+$$;
+
+-- Score of the athlete: work and bonuses of every challenge day added up, plus the points
+-- won and lost in big moves. Work on a day that was not completed counts too.
 create or replace function public.aor_score(p_id uuid)
 returns integer
 language sql stable security definer set search_path = public
 as $$
-  select coalesce(sum(a.work + a.bonus), 0)::integer from aor_daily(p_id) a
+  select (coalesce((select sum(a.work + a.bonus) from aor_daily(p_id) a), 0)
+        + coalesce((select sum(m.points) from aor_move_points(p_id) m), 0))::integer
 $$;
 
 -- Bonus points earned by the athlete on one day (streak, tough day, theme), or 0.
@@ -557,31 +758,6 @@ as $$
     'streak', coalesce(max(a.streak), 0), 'tough_day', coalesce(max(a.tough_day), 0),
     'theme', coalesce(max(a.theme), 0))
   from aor_daily_parts(p_id) a where a.day = p_day
-$$;
-
--- The next streak bonus the athlete can earn: {"days": n, "amount": a}, where n is the
--- number of days still to complete, today included when it is not logged yet. Null when
--- the next milestone falls after the last day.
-create or replace function public.aor_next_bonus(p_id uuid)
-returns jsonb
-language sql stable security definer set search_path = public
-as $$
-  select case when t.today + m.days - case when t.logged then 0 else 1 end <= f.end_date
-    then jsonb_build_object('days', m.days, 'amount', aor_milestone_bonus(m.run_day)) end
-  from config f
-  cross join lateral (
-    select aor_local_today(p_id) as today,
-           exists (select 1 from checkins k
-                   where k.participant_id = p_id and k.day = aor_local_today(p_id)) as logged,
-           aor_streak(p_id) as streak
-  ) t
-  cross join lateral (
-    select ms.run_day, ms.run_day - t.streak as days
-    from (values (5), (10), (15), (20), (25)) as ms (run_day)
-    where ms.run_day > t.streak
-    order by ms.run_day limit 1
-  ) m
-  where t.today >= f.start_date
 $$;
 
 -- Place of the athlete by score. 1 is the highest score; athletes level on score share a
@@ -639,8 +815,214 @@ as $$
   ) l
 $$;
 
+-- The next streak bonus the athlete can earn: {"days": n, "amount": a}, where n is the
+-- number of days still to complete, today included when it is not logged yet. Null when
+-- the next milestone falls after the last day.
+create or replace function public.aor_next_bonus(p_id uuid)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select case when t.today + m.days - case when t.logged then 0 else 1 end <= f.end_date
+    then jsonb_build_object('days', m.days, 'amount', aor_milestone_bonus(m.run_day)) end
+  from config f
+  cross join lateral (
+    select aor_local_today(p_id) as today,
+           exists (select 1 from checkins k
+                   where k.participant_id = p_id and k.day = aor_local_today(p_id)) as logged,
+           aor_streak(p_id) as streak
+  ) t
+  cross join lateral (
+    select ms.run_day, ms.run_day - t.streak as days
+    from (values (5), (10), (15), (20), (25)) as ms (run_day)
+    where ms.run_day > t.streak
+    order by ms.run_day limit 1
+  ) m
+  where t.today >= f.start_date
+$$;
+
+-- The big moves of one athlete, as the check-in page reads them (merged into
+-- aor_participant_state). On the athlete's own clock:
+--   public_id          the athlete's own public id
+--   target_day         today's target day (the commitment in effect today, plain table)
+--   work_points_today  today's work points (plain table, no theme, no bonus)
+--   moves_points       net points from big moves so far
+--   heist              {used, claimed: {name, public_id, day, day_number, amount} or null,
+--                       suffered: [{name, public_id, day, day_number, amount}],
+--                       threshold (3 x target_day), work, ready, missing: what is not done
+--                       yet among 'log', 'photo', 'work' (or ['closed'] outside the
+--                       challenge), targets: [{public_id, name, score, take, hit_today}]
+--                       (the athletes ranked above, only when ready)}
+--   duels              every duel of the athlete except the challenges still to answer:
+--                       {id, role, opponent: {name, public_id}, day, day_number, stake,
+--                       status (pending, accepted, declined, cancelled, expired), answer_by,
+--                       result: null, or once over {outcome: won|lost|tie, my_factor,
+--                       their_factor, my_work, my_target, their_work, their_target}}
+--   incoming_duels     pending challenges to answer: {id, challenger: {name, public_id},
+--                       day, day_number, stake, answer_by}
+--   duel_days          the days the athlete can challenge someone for: [{day, day_number}]
+--   wager              {goal, amount (null without a wager), min_goal, max_amount, deadline,
+--                       open (can still be set), locked, work (December 31 work points, once
+--                       locked), photo, result: null or {won, work, photo}}
+-- A pending wager is private: only the athlete sees its goal and amount.
+create or replace function public.aor_moves_state(p_id uuid)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_cfg      config;
+  v_p        participants;
+  v_today    date := aor_local_today(p_id);
+  v_phase    text := aor_local_phase(p_id);
+  v_target   integer;
+  v_work     integer;
+  v_score    integer := aor_score(p_id);
+  v_checkin  checkins;
+  v_heist    heists;
+  v_missing  text[] := '{}';
+  v_ready    boolean;
+  v_wager    record;
+  v_locked   boolean;
+begin
+  select * into v_cfg from config;
+  select * into v_p from participants where id = p_id;
+
+  v_target := aor_target_day(p_id, v_today);
+  v_work := aor_work_on(p_id, v_today);
+
+  select * into v_checkin from checkins where participant_id = p_id and day = v_today;
+  select * into v_heist from heists where thief_id = p_id;
+
+  -- ---- Heist: what is still missing today ----
+  if v_phase <> 'during' then
+    v_missing := array['closed'];
+  else
+    if v_checkin.participant_id is null then
+      v_missing := v_missing || 'log'::text;
+    end if;
+
+    if v_checkin.photo_path is null then
+      v_missing := v_missing || 'photo'::text;
+    end if;
+
+    if v_work < 3 * v_target then
+      v_missing := v_missing || 'work'::text;
+    end if;
+  end if;
+
+  v_ready := v_heist.thief_id is null and cardinality(v_missing) = 0;
+
+  -- ---- Final wager ----
+  select * into v_wager from aor_wager_outcome(p_id);
+  v_locked := v_today >= v_cfg.end_date;
+
+  return jsonb_build_object(
+    'public_id', v_p.public_id,
+    'target_day', v_target,
+    'work_points_today', v_work,
+    'moves_points', (select coalesce(sum(m.points), 0) from aor_move_points(p_id) m)::integer,
+    'heist', jsonb_build_object(
+      'used', v_heist.thief_id is not null,
+      'claimed', (
+        select jsonb_build_object(
+          'name', q.display_name, 'public_id', q.public_id, 'day', v_heist.day,
+          'day_number', v_heist.day - v_cfg.start_date + 1, 'amount', v_heist.amount)
+        from participants q where q.id = v_heist.victim_id),
+      'suffered', coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'name', q.display_name, 'public_id', q.public_id, 'day', h.day,
+          'day_number', h.day - v_cfg.start_date + 1, 'amount', h.amount)
+          order by h.created_at)
+        from heists h join participants q on q.id = h.thief_id
+        where h.victim_id = p_id), '[]'::jsonb),
+      'threshold', 3 * v_target,
+      'work', v_work,
+      'ready', v_ready,
+      'missing', to_jsonb(v_missing),
+      'targets', case when v_ready then coalesce((
+        select jsonb_agg(jsonb_build_object(
+          'public_id', t.public_id, 'name', t.display_name, 'score', t.score,
+          'take', aor_heist_take(t.score),
+          'hit_today', exists (select 1 from heists h
+                               where h.victim_id = t.id and h.day = v_today))
+          order by t.score desc, lower(t.display_name))
+        from (
+          select q.id, q.public_id, q.display_name, aor_score(q.id) as score
+          from participants q where q.id <> p_id
+        ) t
+        where t.score > v_score), '[]'::jsonb) end),
+    'duels', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', d.id,
+        'role', case when d.challenger_id = p_id then 'challenger' else 'opponent' end,
+        'opponent', jsonb_build_object('name', q.display_name, 'public_id', q.public_id),
+        'day', d.day, 'day_number', d.day - v_cfg.start_date + 1, 'stake', d.stake,
+        'status', aor_duel_status(d.status, d.opponent_id, d.day),
+        'answer_by', d.day - 1,
+        'result', case when o.is_over then jsonb_build_object(
+          'outcome', case when o.winner_id = p_id then 'won'
+                          when o.winner_id is null then 'tie' else 'lost' end,
+          'my_factor', case when d.challenger_id = p_id
+            then aor_factor(o.challenger_work, o.challenger_target)
+            else aor_factor(o.opponent_work, o.opponent_target) end,
+          'their_factor', case when d.challenger_id = p_id
+            then aor_factor(o.opponent_work, o.opponent_target)
+            else aor_factor(o.challenger_work, o.challenger_target) end,
+          'my_work', case when d.challenger_id = p_id
+            then o.challenger_work else o.opponent_work end,
+          'my_target', case when d.challenger_id = p_id
+            then o.challenger_target else o.opponent_target end,
+          'their_work', case when d.challenger_id = p_id
+            then o.opponent_work else o.challenger_work end,
+          'their_target', case when d.challenger_id = p_id
+            then o.opponent_target else o.challenger_target end) end)
+        order by d.day, d.created_at)
+      from duels d
+      join participants q
+        on q.id = case when d.challenger_id = p_id then d.opponent_id else d.challenger_id end
+      left join lateral aor_duel_outcome(d.id) o on true
+      where p_id in (d.challenger_id, d.opponent_id)
+        and not (d.opponent_id = p_id
+                 and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending')
+    ), '[]'::jsonb),
+    'incoming_duels', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', d.id,
+        'challenger', jsonb_build_object('name', q.display_name, 'public_id', q.public_id),
+        'day', d.day, 'day_number', d.day - v_cfg.start_date + 1, 'stake', d.stake,
+        'answer_by', d.day - 1)
+        order by d.day, d.created_at)
+      from duels d join participants q on q.id = d.challenger_id
+      where d.opponent_id = p_id
+        and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending'
+    ), '[]'::jsonb),
+    'duel_days', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'day', g.day::date, 'day_number', g.day::date - v_cfg.start_date + 1) order by g.day)
+      from generate_series(greatest(v_today + 2, v_cfg.start_date)::timestamp,
+                           v_cfg.end_date::timestamp, interval '1 day') as g (day)
+      where not aor_duel_busy(p_id, g.day::date)
+    ), '[]'::jsonb),
+    'wager', jsonb_build_object(
+      'goal', v_wager.goal,
+      'amount', v_wager.amount,
+      'min_goal', 2 * aor_target_day(p_id, v_cfg.end_date),
+      'max_amount', greatest(floor(0.15 * v_score), 0)::integer,
+      'deadline', v_cfg.end_date - 1,
+      'open', not v_locked,
+      'locked', v_locked,
+      'work', case when v_locked then aor_work_on(p_id, v_cfg.end_date) end,
+      'photo', case when v_locked then exists (
+        select 1 from checkins k where k.participant_id = p_id and k.day = v_cfg.end_date
+          and k.photo_path is not null) end,
+      'result', case when v_wager.is_over then jsonb_build_object(
+        'won', v_wager.won, 'work', v_wager.work, 'photo', v_wager.photo) end)
+  );
+end
+$$;
+
 -- Everything the check-in page needs to know about one athlete. The day, the phase, the
--- time left, the check-in and the progress are on the athlete's own clock.
+-- time left, the check-in and the progress are on the athlete's own clock. The big moves
+-- are in aor_moves_state.
 create or replace function public.aor_participant_state(p_id uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -738,7 +1120,7 @@ begin
     'first_day_number', v_first - v_cfg.start_date + 1,
     'possible_days', v_cfg.end_date - v_first + 1,
     'total', (select count(*) from participants)
-  );
+  ) || aor_moves_state(p_id);
 end
 $$;
 
@@ -1171,6 +1553,302 @@ begin
 end
 $$;
 
+-- -------------------------------------------------------------------------------------
+-- Big moves (see aor_moves_state for what the page reads back). Every call returns the
+-- athlete's state. Athletes are named by their public_id, never by name.
+-- -------------------------------------------------------------------------------------
+
+-- Locks the participant rows of the athletes given (ordered by id, so that two calls that
+-- lock the same two athletes never wait on each other in a circle). Used where two people
+-- could race: two heists on one victim, two challenges for one day.
+create or replace function public.aor_lock_athletes(p_ids uuid[])
+returns void
+language sql security definer set search_path = public
+as $$
+  select null from (
+    select q.id from participants q where q.id = any (p_ids) order by q.id for update
+  ) locked
+$$;
+
+-- Pull the heist: once per athlete, on their own current day. Allowed when today is logged,
+-- today's check-in has a photo and today's work points are at least 3 times today's target
+-- day. Takes 10% of the victim's current score (rounded) from an athlete ranked strictly
+-- above. Nobody is hit by more than one heist on one date (the thief's day).
+-- Errors: not_started, challenge_over, heist_used, heist_not_ready, unknown_athlete,
+-- not_above, victim_hit_today.
+create or replace function public.claim_heist(p_token text, p_victim uuid)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p       participants;
+  v_victim  participants;
+  v_today   date;
+  v_phase   text;
+  v_checkin checkins;
+  v_amount  integer;
+  v_detail  text;
+begin
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  select * into v_victim from participants where public_id = p_victim;
+
+  -- The thief and the victim, so that the scores and the heists stay put until the end.
+  perform aor_lock_athletes(array[v_p.id, v_victim.id]);
+
+  v_today := aor_local_today(v_p.id);
+  v_phase := aor_local_phase(v_p.id);
+
+  if v_phase = 'before' then
+    raise exception 'not_started';
+  end if;
+
+  if v_phase = 'after' then
+    raise exception 'challenge_over';
+  end if;
+
+  if exists (select 1 from heists where thief_id = v_p.id) then
+    raise exception 'heist_used';
+  end if;
+
+  select * into v_checkin from checkins where participant_id = v_p.id and day = v_today;
+
+  if v_checkin.participant_id is null or v_checkin.photo_path is null
+     or aor_work_on(v_p.id, v_today) < 3 * aor_target_day(v_p.id, v_today) then
+    raise exception 'heist_not_ready';
+  end if;
+
+  if v_victim.id is null then
+    raise exception 'unknown_athlete';
+  end if;
+
+  if v_victim.id = v_p.id or aor_score(v_victim.id) <= aor_score(v_p.id) then
+    raise exception 'not_above';
+  end if;
+
+  if exists (select 1 from heists where victim_id = v_victim.id and day = v_today) then
+    raise exception 'victim_hit_today';
+  end if;
+
+  v_amount := aor_heist_take(aor_score(v_victim.id));
+
+  begin
+    insert into heists (thief_id, victim_id, day, amount, created_at)
+    values (v_p.id, v_victim.id, v_today, v_amount, aor_now());
+  exception when unique_violation then
+    get stacked diagnostics v_detail = constraint_name;
+    raise exception '%', case when v_detail = 'heists_pkey' then 'heist_used'
+                              else 'victim_hit_today' end;
+  end;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Challenge an athlete to a duel on day p_day for a stake of 100, 200 or 300 points. The day
+-- is at least two days after the challenger's own current day and no later than the last
+-- day. Neither athlete may already have a pending or accepted duel on that day.
+-- Errors: challenge_over, unknown_athlete (no such athlete, or oneself), bad_stake, bad_day,
+-- busy_day.
+create or replace function public.challenge_duel(
+  p_token text, p_opponent uuid, p_day date, p_stake integer
+)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_cfg      config;
+  v_p        participants;
+  v_opponent participants;
+  v_today    date;
+begin
+  select * into v_cfg from config;
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  v_today := aor_local_today(v_p.id);
+
+  if v_today > v_cfg.end_date then
+    raise exception 'challenge_over';
+  end if;
+
+  select * into v_opponent from participants where public_id = p_opponent;
+
+  if v_opponent.id is null or v_opponent.id = v_p.id then
+    raise exception 'unknown_athlete';
+  end if;
+
+  if p_stake is null or p_stake not in (100, 200, 300) then
+    raise exception 'bad_stake';
+  end if;
+
+  if p_day is null or p_day < v_today + 2 or p_day < v_cfg.start_date
+     or p_day > v_cfg.end_date
+     or aor_now() >= aor_day_end(v_opponent.id, p_day - 1) then
+    raise exception 'bad_day';
+  end if;
+
+  -- Both athletes, so that two challenges for the same day cannot both get through.
+  perform aor_lock_athletes(array[v_p.id, v_opponent.id]);
+
+  if aor_duel_busy(v_p.id, p_day) or aor_duel_busy(v_opponent.id, p_day) then
+    raise exception 'busy_day';
+  end if;
+
+  insert into duels (challenger_id, opponent_id, day, stake, created_at)
+  values (v_p.id, v_opponent.id, p_day, p_stake, aor_now());
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Accept (p_accept true) or decline a challenge. Only the opponent can answer, until the end
+-- of the day before the duel day on their own clock.
+-- Errors: unknown_duel (no such duel, or not theirs to answer), not_pending, too_late.
+create or replace function public.respond_duel(p_token text, p_duel uuid, p_accept boolean)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p    participants;
+  v_duel duels;
+begin
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  select * into v_duel from duels where id = p_duel for update;
+
+  if v_duel.id is null or v_duel.opponent_id <> v_p.id then
+    raise exception 'unknown_duel';
+  end if;
+
+  if v_duel.status <> 'pending' then
+    raise exception 'not_pending';
+  end if;
+
+  if aor_now() >= aor_day_end(v_p.id, v_duel.day - 1) then
+    raise exception 'too_late';
+  end if;
+
+  update duels
+  set status = case when coalesce(p_accept, false) then 'accepted' else 'declined' end,
+      responded_at = aor_now()
+  where id = v_duel.id;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Take back a challenge that has not been answered yet. Only the challenger can.
+-- Errors: unknown_duel, not_pending (answered, cancelled or expired).
+create or replace function public.cancel_duel(p_token text, p_duel uuid)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p    participants;
+  v_duel duels;
+begin
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  select * into v_duel from duels where id = p_duel for update;
+
+  if v_duel.id is null or v_duel.challenger_id <> v_p.id then
+    raise exception 'unknown_duel';
+  end if;
+
+  if aor_duel_status(v_duel.status, v_duel.opponent_id, v_duel.day) <> 'pending' then
+    raise exception 'not_pending';
+  end if;
+
+  update duels set status = 'cancelled', responded_at = aor_now() where id = v_duel.id;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Set or change the final wager, until the end of December 30 on the athlete's own clock.
+-- p_goal: work points for December 31, at least 2 times the target day of December 31 (the
+-- commitment in effect that day, as it stands now). p_amount: whole points, from 1 to 15%
+-- of the athlete's current score (rounded down).
+-- Errors: wager_locked, bad_goal, bad_wager.
+create or replace function public.set_wager(p_token text, p_goal integer, p_amount integer)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_cfg config;
+  v_p   participants;
+begin
+  select * into v_cfg from config;
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  if aor_local_today(v_p.id) >= v_cfg.end_date then
+    raise exception 'wager_locked';
+  end if;
+
+  if p_goal is null or p_goal < greatest(2 * aor_target_day(v_p.id, v_cfg.end_date), 1) then
+    raise exception 'bad_goal';
+  end if;
+
+  if p_amount is null or p_amount < 1 or p_amount > floor(0.15 * aor_score(v_p.id)) then
+    raise exception 'bad_wager';
+  end if;
+
+  insert into wagers (participant_id, goal, amount, updated_at)
+  values (v_p.id, p_goal, p_amount, aor_now())
+  on conflict (participant_id) do update
+    set goal = excluded.goal, amount = excluded.amount, updated_at = excluded.updated_at;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
+-- Remove the final wager, until the end of December 30 on the athlete's own clock. Harmless
+-- without one. Errors: wager_locked.
+create or replace function public.clear_wager(p_token text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_cfg config;
+  v_p   participants;
+begin
+  select * into v_cfg from config;
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  if aor_local_today(v_p.id) >= v_cfg.end_date then
+    raise exception 'wager_locked';
+  end if;
+
+  delete from wagers where participant_id = v_p.id;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
 -- Log in with email + 6-digit code. Returns {"ok": true, "token": ..., <state>} or
 -- {"ok": false, "error": 'bad_login' | 'locked'}. Five wrong codes for one email lock it
 -- for 15 minutes. Failures are returned, not raised, so that the attempt stays recorded.
@@ -1219,6 +1897,15 @@ $$;
 -- streak bonuses so far, and totals the work so far.
 -- photos lists the logged days with a photo or a note (photo_path may then be null),
 -- newest first.
+-- Big moves: score includes them; each row has public_id (to name a heist target or a duel
+-- opponent) and moves (net points from big moves); each day of daily_scores has moves, and
+-- its score includes them, on the day they happened for both athletes. The top-level moves
+-- feed, newest day first, lists every heist {kind: 'heist', day, day_number, thief,
+-- thief_id, victim, victim_id, amount}, every accepted duel {kind: 'duel', day, day_number,
+-- challenger, challenger_id, opponent, opponent_id, stake, over, and once over: winner,
+-- winner_id (null on a tie), challenger_factor, opponent_factor} and every final wager
+-- once it is resolved {kind: 'wager', day, day_number, name, public_id, goal, amount, won}.
+-- Challenges that were not accepted and wagers still pending never appear.
 create or replace function public.leaderboard()
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -1228,6 +1915,7 @@ declare
   v_today    date;         -- Central
   v_athletes jsonb;
   v_photos   jsonb;
+  v_moves    jsonb;
 begin
   select * into v_cfg from config;
 
@@ -1256,6 +1944,8 @@ begin
            aor_rule_work(l.today, g.miles, g.pushups, g.situps) + aor_bonus_on(p.id, l.today)
              as score_today,
            w.bonus,
+           w.moves,
+           p.public_id,
            w.daily_scores,
            wt.totals,
            coalesce((
@@ -1266,13 +1956,25 @@ begin
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_points(p.id) as points) n
     cross join lateral (
-      select coalesce(sum(x.work + x.bonus), 0)::integer as score,
+      select coalesce(sum(x.work + x.bonus + x.moves), 0)::integer as score,
              coalesce(sum(x.bonus), 0)::integer as bonus,
+             coalesce(sum(x.moves), 0)::integer as moves,
              coalesce(jsonb_agg(jsonb_build_object(
                'day_number', x.day - v_cfg.start_date + 1,
-               'score', x.work + x.bonus, 'bonus', x.bonus) order by x.day)
-               filter (where x.work + x.bonus > 0), '[]'::jsonb) as daily_scores
-      from aor_daily(p.id) x
+               'score', x.work + x.bonus + x.moves, 'bonus', x.bonus, 'moves', x.moves)
+               order by x.day)
+               filter (where x.work + x.bonus > 0 or x.moves <> 0), '[]'::jsonb) as daily_scores
+      from (
+        -- Work and bonuses, and the big moves on the day they happened.
+        select y.day, sum(y.work)::integer as work, sum(y.bonus)::integer as bonus,
+               sum(y.moves)::integer as moves
+        from (
+          select a.day, a.work, a.bonus, 0 as moves from aor_daily(p.id) a
+          union all
+          select m.day, 0, 0, m.points from aor_move_points(p.id) m
+        ) y
+        group by y.day
+      ) x
     ) w
     cross join lateral (
       select jsonb_build_object(
@@ -1303,6 +2005,43 @@ begin
     limit 400
   ) f;
 
+  select coalesce(jsonb_agg(e.item order by e.day desc, e.at desc), '[]')
+  into v_moves
+  from (
+    select h.day, h.created_at as at, jsonb_build_object(
+             'kind', 'heist', 'day', h.day, 'day_number', h.day - v_cfg.start_date + 1,
+             'thief', t.display_name, 'thief_id', t.public_id,
+             'victim', v.display_name, 'victim_id', v.public_id, 'amount', h.amount) as item
+    from heists h
+    join participants t on t.id = h.thief_id
+    join participants v on v.id = h.victim_id
+    union all
+    select d.day, coalesce(d.responded_at, d.created_at), jsonb_build_object(
+             'kind', 'duel', 'day', d.day, 'day_number', d.day - v_cfg.start_date + 1,
+             'challenger', c.display_name, 'challenger_id', c.public_id,
+             'opponent', q.display_name, 'opponent_id', q.public_id, 'stake', d.stake,
+             'over', o.is_over,
+             'winner', w.display_name, 'winner_id', w.public_id,
+             'challenger_factor', case when o.is_over
+               then aor_factor(o.challenger_work, o.challenger_target) end,
+             'opponent_factor', case when o.is_over
+               then aor_factor(o.opponent_work, o.opponent_target) end)
+    from duels d
+    join participants c on c.id = d.challenger_id
+    join participants q on q.id = d.opponent_id
+    cross join lateral aor_duel_outcome(d.id) o
+    left join participants w on w.id = o.winner_id
+    union all
+    select v_cfg.end_date, aor_day_end(p.id, v_cfg.end_date), jsonb_build_object(
+             'kind', 'wager', 'day', v_cfg.end_date,
+             'day_number', v_cfg.end_date - v_cfg.start_date + 1,
+             'name', p.display_name, 'public_id', p.public_id,
+             'goal', o.goal, 'amount', o.amount, 'won', o.won)
+    from participants p
+    cross join lateral aor_wager_outcome(p.id) o
+    where o.is_over
+  ) e;
+
   return jsonb_build_object(
     'phase', aor_phase(),
     'today', v_today,
@@ -1320,7 +2059,8 @@ begin
       select count(*) from jsonb_array_elements(v_athletes) a
       where (a->>'logged_today')::boolean),
     'athletes', v_athletes,
-    'photos', v_photos
+    'photos', v_photos,
+    'moves', v_moves
   );
 end
 $$;
@@ -1338,6 +2078,16 @@ $$;
 --   first_day_number, possible_days (the most days they can complete),
 --   missed_yesterday: their previous day was one they could score and they did not log,
 --   emails_sent: kinds sent on that day, plus 'welcome' if it was ever sent.
+-- Big moves, for the emails:
+--   yesterday_moves: [{kind: 'heist_made' | 'heist_suffered', other, amount, day}] for the
+--     heists made during the athlete's previous day (their clock), and [{kind: 'duel',
+--     other, stake, outcome: won | lost | tie, day}] for the duel of their previous day once
+--     it is over; a duel of the day before that is added when it was only decided after
+--     7:00 AM of the previous day (an opponent far to the west), so that it is told once.
+--   today_duel: {other, stake, day} for an accepted duel on their current day, or null.
+--   incoming_duels: [{other, day, stake, answer_by}], the challenges still to answer.
+--   has_wager: whether a final wager is set.
+--   wager_result: {won, amount, goal} once their December 31 is over, otherwise null.
 -- contents maps each date in use (the athletes' local days and the Central day) to its
 -- daily_content row; a date with no row is absent.
 create or replace function public.job_roster()
@@ -1390,7 +2140,62 @@ begin
            coalesce((
              select jsonb_agg(distinct e.kind) from email_log e
              where e.participant_id = p.id and (e.day = l.today or e.kind = 'welcome')
-           ), '[]'::jsonb) as emails_sent
+           ), '[]'::jsonb) as emails_sent,
+           coalesce((
+             select jsonb_agg(m.item order by m.at) from (
+               select h.created_at as at, jsonb_build_object(
+                        'kind', case when h.thief_id = p.id then 'heist_made'
+                                     else 'heist_suffered' end,
+                        'other', q.display_name, 'amount', h.amount, 'day', h.day) as item
+               from heists h
+               join participants q
+                 on q.id = case when h.thief_id = p.id then h.victim_id else h.thief_id end
+               where p.id in (h.thief_id, h.victim_id)
+                 and h.created_at > aor_day_end(p.id, l.today - 2)
+                 and h.created_at <= aor_day_end(p.id, l.today - 1)
+               union all
+               select greatest(aor_day_end(d.challenger_id, d.day),
+                               aor_day_end(d.opponent_id, d.day)), jsonb_build_object(
+                        'kind', 'duel', 'other', q.display_name, 'stake', d.stake,
+                        'outcome', case when o.winner_id = p.id then 'won'
+                                        when o.winner_id is null then 'tie' else 'lost' end,
+                        'day', d.day)
+               from duels d
+               join participants q
+                 on q.id = case when d.challenger_id = p.id then d.opponent_id
+                                else d.challenger_id end
+               cross join lateral aor_duel_outcome(d.id) o
+               where p.id in (d.challenger_id, d.opponent_id) and o.is_over
+                 and (d.day = l.today - 1
+                      or (d.day = l.today - 2
+                          and greatest(aor_day_end(d.challenger_id, d.day),
+                                       aor_day_end(d.opponent_id, d.day))
+                              > aor_day_end(p.id, l.today - 2) + interval '7 hours'))
+             ) m
+           ), '[]'::jsonb) as yesterday_moves,
+           (
+             select jsonb_build_object('other', q.display_name, 'stake', d.stake, 'day', d.day)
+             from duels d
+             join participants q
+               on q.id = case when d.challenger_id = p.id then d.opponent_id
+                              else d.challenger_id end
+             where p.id in (d.challenger_id, d.opponent_id) and d.status = 'accepted'
+               and d.day = l.today
+             limit 1
+           ) as today_duel,
+           coalesce((
+             select jsonb_agg(jsonb_build_object(
+                      'other', q.display_name, 'day', d.day, 'stake', d.stake,
+                      'answer_by', d.day - 1) order by d.day, d.created_at)
+             from duels d join participants q on q.id = d.challenger_id
+             where d.opponent_id = p.id
+               and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending'
+           ), '[]'::jsonb) as incoming_duels,
+           exists (select 1 from wagers w where w.participant_id = p.id) as has_wager,
+           (
+             select jsonb_build_object('won', o.won, 'amount', o.amount, 'goal', o.goal)
+             from aor_wager_outcome(p.id) o where o.is_over
+           ) as wager_result
     from participants p
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_zone(p.id, l.today) as tz) z
@@ -1528,7 +2333,16 @@ revoke all on function
   public.set_timezone(text, text),
   public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text),
   public.aor_check_mailer_key(text), public.mailer_roster(text),
-  public.mailer_log_email(text, uuid, text, text)
+  public.mailer_log_email(text, uuid, text, text),
+  public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
+  public.aor_heist_take(integer), public.aor_duel_status(text, uuid, date),
+  public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
+  public.aor_factor(integer, integer), public.aor_wager_outcome(uuid),
+  public.aor_move_points(uuid), public.aor_moves_state(uuid),
+  public.aor_lock_athletes(uuid[]),
+  public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
+  public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
+  public.set_wager(text, integer, integer), public.clear_wager(text)
 from public, anon, authenticated;
 
 grant execute on function
@@ -1537,6 +2351,9 @@ grant execute on function
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),
+  public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
+  public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
+  public.set_wager(text, integer, integer), public.clear_wager(text),
   public.leaderboard(), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)
 to anon, authenticated;

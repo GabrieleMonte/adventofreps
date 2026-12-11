@@ -91,10 +91,26 @@ What `due` prepares for one athlete, in their own time zone:
   the label without saying "today" twice ("Today only: Sit-ups score double."). A label that
   opens with the day's name is used as it is ("Saturday: 50 bonus points for completing
   your day.").
+- Big moves. The roster carries, per athlete and all optional: `yesterday_moves` (heists
+  made or suffered during their previous day, and the result of their duel of that day, or
+  of the day before when an opponent far to the west decided it after their 7:00 AM),
+  `today_duel`, `incoming_duels` (challenges to answer), `has_wager` and `wager_result`
+  (once their December 31 is over). A wrong type, empty name, bad date or count is refused
+  like a bad score, naming the field (`incoming_duels[0].stake`). A score can be negative
+  (a lost duel), and that is accepted.
+- The morning email adds one short line per big move after the paragraph (and after the
+  rule line), only when it applies: "Yesterday Lane pulled a heist on you: 800 points.",
+  "Your heist on JC took 800 points.", "You won yesterday's duel with Gab: 200 points."
+  (lost, or a tie), "Today you duel Gab for 200 points: beat your own target day by more
+  than they beat theirs.", "Gab challenged you to a duel on December 15 for 200 points.
+  Accept or decline on the check-in page by the end of December 14.", and on December 29
+  and 30, to those without one, "Set your final wager by the end of December 30."
 - The final-score email gives the points and the place ("1,083 points, 3rd of 10", or "tied
   for 3rd of 10" when another athlete has the same rank), then the days ("21 of 25 days"),
   with a different closing when every day was done from day 1. An athlete with 0 points is
-  not told their place. It keeps the kind `finisher` in the database.
+  not told their place. An athlete who had a final wager reads its result on one line
+  after the paragraph ("You won your final wager: 1,200 points."). It keeps the kind
+  `finisher` in the database.
 - An athlete who joined after day 1 is told in the welcome how many days they can complete
   (`possible_days`), and their final days are counted out of those days.
 - `emails_sent` can still hold the kind `eliminated`, from before the points rule. It is
@@ -155,7 +171,8 @@ otherwise the address in `docs/assets/js/config.js` is used.
 ## The HTML
 
 Written for the Gmail connector and for an agent that types it into a tool call:
-one line, ASCII only, no double quotes, under 3 KB (welcome under 3.6 KB).
+one line, ASCII only, no double quotes, under 3 KB (welcome, and a morning with several
+big-move lines, under 3.6 KB).
 Colours use `background-color` and `bgcolor`, because the connector strips `background:`.
 
 ## Tests

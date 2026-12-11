@@ -1,5 +1,5 @@
-// Leaderboard: the ranked list, the day-by-day chart (points or days) and the photo wall,
-// where each day's note sits under its photo, or on a card of its own.
+// Leaderboard: the ranked list, the big moves feed, the day-by-day chart (points or days) and
+// the photo wall, where each day's note sits under its photo, or on a card of its own.
 
 import { api, photoUrl, readToken, storedName } from './api.js';
 import {
@@ -8,6 +8,7 @@ import {
 } from './ui.js';
 
 const REFRESH_MS = 60000;
+const FEED_SHORT = 8;        // recent big moves shown before "Show all"
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 // Chart styling, after the paper-figure style: thin spines, inward ticks on all four
@@ -44,6 +45,7 @@ let board = null;
 let picked;
 let pinnedDay = null;        // the day a finger left the chart's cursor on
 let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
+let feedAll = false;         // every recent big move is shown, not only the latest
 
 function pickedName() {
   const name = picked === undefined ? storedName() : picked;
@@ -200,6 +202,12 @@ function renderAthletes() {
         el('span', { class: 'days num' },
           `${person.points} of ${plural(possibleDays(person, b.total_days), 'day', 'days')}`),
         el('span', { class: 'streak num' }, `Streak ${person.streak}`));
+      // Net points from big moves, quietly, once there are any.
+      const moves = Number(person.moves) || 0;
+      if (moves !== 0) {
+        state.append(el('span', { class: 'moves num' },
+          `Big moves ${moves > 0 ? '+' : '\u2212'}${formatCount(Math.abs(moves))}`));
+      }
     }
     if (onADay) {
       state.append(el('span', { class: `today${person.logged_today ? ' yes' : ''}` },
@@ -244,6 +252,84 @@ function renderAthletes() {
     ? 'Nobody yet. Be the first.' : 'Nobody signed up.';
   $('athletes-section').hidden = false;
 }
+
+// ---------------------------------------------------------------------------------------
+// Big moves: heists, accepted duels (coming up and results), resolved final wagers
+// ---------------------------------------------------------------------------------------
+
+// "Day 9 · December 15", or "Today" for the header's day.
+function moveWhen(move) {
+  if (board.phase === 'during' && move.day === board.today) {
+    return 'Today';
+  }
+  return `Day ${move.day_number} · ${formatDate(move.day, false)}`;
+}
+
+function factor(value) {
+  return Number(value).toFixed(2);
+}
+
+// One move in one sentence.
+function moveText(move) {
+  if (move.kind === 'heist') {
+    return `${move.thief} pulled a heist on ${move.victim}: ${formatPoints(move.amount)}.`;
+  }
+
+  if (move.kind === 'wager') {
+    return move.won
+      ? `${move.name} won the final wager: ${formatPoints(move.amount)} on a goal of `
+        + `${formatCount(move.goal)}.`
+      : `${move.name} lost the final wager: ${formatPoints(move.amount)} on a goal of `
+        + `${formatCount(move.goal)}.`;
+  }
+
+  const pair = `${move.challenger} and ${move.opponent}`;
+  if (!move.over) {
+    return `${pair} duel for ${formatPoints(move.stake)}.`;
+  }
+  if (!move.winner_id) {
+    return `${pair} tied a duel at ${factor(move.challenger_factor)} each. No points moved.`;
+  }
+  const challengerWon = move.winner_id === move.challenger_id;
+  const loser = challengerWon ? move.opponent : move.challenger;
+  const [won, lost] = challengerWon
+    ? [move.challenger_factor, move.opponent_factor]
+    : [move.opponent_factor, move.challenger_factor];
+  return `${move.winner} beat ${loser} in a duel: ${formatPoints(move.stake)}, `
+    + `${factor(won)} to ${factor(lost)}.`;
+}
+
+function moveItem(move) {
+  return el('li', {}, el('span', { class: 'move-when' }, moveWhen(move)), moveText(move));
+}
+
+function renderFeed() {
+  // A page still cached from before the big moves has no feed.
+  if (!$('feed-section')) {
+    return;
+  }
+  const moves = Array.isArray(board.moves) ? board.moves : [];
+
+  // Duels still to be fought, soonest first; everything else, newest first.
+  const coming = moves
+    .filter((move) => move.kind === 'duel' && !move.over && move.day >= board.today)
+    .sort((a, b) => a.day.localeCompare(b.day));
+  const recent = moves.filter((move) => !coming.includes(move));
+  const shown = feedAll ? recent : recent.slice(0, FEED_SHORT);
+
+  $('feed-next').replaceChildren(...coming.map(moveItem));
+  $('feed-recent').replaceChildren(...shown.map(moveItem));
+  $('feed-next-block').hidden = coming.length === 0;
+  $('feed-recent-block').hidden = recent.length === 0;
+  $('feed-more').hidden = recent.length <= FEED_SHORT;
+  $('feed-more').textContent = feedAll ? 'Show fewer' : `Show all ${recent.length}`;
+  $('feed-section').hidden = moves.length === 0;
+}
+
+$('feed-more')?.addEventListener('click', () => {
+  feedAll = !feedAll;
+  renderFeed();
+});
 
 // ---------------------------------------------------------------------------------------
 // Photo wall and lightbox
@@ -327,8 +413,11 @@ function lineOf(person, totalDays, mode) {
   const path = [{ day: first - 1, value: 0 }];
 
   if (mode === 'points') {
-    const last = Math.min(totalDays, person.day_number);
+    // Up to today, or to a later day that already holds a big move (a heist dated on the
+    // thief's day, ahead of this athlete's own clock).
     const scores = person.daily_scores || [];
+    const last = Math.min(totalDays,
+      Math.max(person.day_number, ...scores.map((s) => s.day_number)));
     for (let day = first; day <= last; day += 1) {
       const total = scores.filter((s) => s.day_number <= day)
         .reduce((sum, s) => sum + Number(s.score), 0);
@@ -820,6 +909,7 @@ async function load() {
   $('loading').hidden = true;
   renderHead();
   renderAthletes();
+  renderFeed();
   renderChart();
   renderWall();
 }

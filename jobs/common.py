@@ -17,6 +17,11 @@ roster carries both for each athlete (see score_of).
 
 Some days have a special rule (a tough day or a theme day). The roster carries the rule of
 each athlete's own day as `today_rule`, null on an ordinary day (see today_rule_label).
+
+The big moves (heists, duels and the final wager) move points between athletes, so a score
+can go below zero. The roster carries what each athlete's emails say about them: the moves
+of their previous day, today's duel, the challenges to answer, whether a wager is set, and
+the wager's result (see moves_of).
 """
 
 from __future__ import annotations
@@ -54,17 +59,22 @@ BAD_KEY_MESSAGE = 'bad_key'       # what the database raises for a wrong mailer 
 EMAIL_KINDS = ('welcome', 'morning', 'last_call', 'finisher')
 PHASES = ('before', 'during', 'after')
 
-# Smallest valid value of each integer field of an athlete's score (see score_of).
-# There is no largest: a record is never refused because its score looks large.
+# Smallest valid value of each integer field of an athlete's score (see score_of); None
+# means any integer. There is no largest: a record is never refused because its score looks
+# large. The score has no smallest either: big moves can take an athlete below zero.
 SCORE_MINIMUMS = {
     'points': 0,
-    'score': 0,
+    'score': None,
     'score_today': 0,
     'streak': 0,
     'rank': 1,
     'first_day_number': 1,
     'possible_days': 1,
 }
+
+# Big moves in the roster (see moves_of).
+MOVE_KINDS = ('heist_made', 'heist_suffered', 'duel')
+DUEL_OUTCOMES = ('won', 'lost', 'tie')
 
 # The five zones an athlete can pick (IANA name: label), as in the database and on the site.
 # Emails say "midnight, <label> time".
@@ -314,6 +324,7 @@ def validate_roster(roster: Any) -> dict:
             score = score_of(person)
             _check_days_fit(score, roster['total_days'])
             today_rule_label(person)
+            moves_of(person)
         except ValueError as exc:
             raise RosterError(
                 f"Participant {person.get('id', '?')}: {exc}. Is the database on the "
@@ -412,10 +423,10 @@ def score_of(person: dict) -> Score:
     """The athlete's score from a participant record.
 
     Raises ValueError naming the field when a count is not an integer or is below its
-    minimum (0 for points, score, score_today and streak, 1 for rank, first_day_number and
+    minimum (0 for points, score_today and streak, 1 for rank, first_day_number and
     possible_days), or when missed_yesterday is not true or false. Days (points) above
-    possible_days and a score of any size are accepted: a record corrected by hand must not
-    stop everyone's emails.
+    possible_days and a score of any size, negative included, are accepted: a record
+    corrected by hand or a lost duel must not stop everyone's emails.
     """
     for name, minimum in SCORE_MINIMUMS.items():
         value = person.get(name)
@@ -423,7 +434,7 @@ def score_of(person: dict) -> Score:
         if not _is_integer(value):
             raise ValueError(f"participant field '{name}' must be an integer")
 
-        if value < minimum:
+        if minimum is not None and value < minimum:
             raise ValueError(f"participant field '{name}' must be at least {minimum}")
 
     missed_yesterday = person.get('missed_yesterday')
@@ -463,6 +474,178 @@ def today_rule_label(person: dict) -> str | None:
         raise ValueError("participant field 'today_rule.label' must be a non-empty string")
 
     return ' '.join(label.split())
+
+
+@dataclass(frozen=True)
+class MoveEvent:
+    """One big move of the athlete's previous day: a heist made or suffered, a duel result."""
+
+    kind: str               # 'heist_made', 'heist_suffered' or 'duel'
+    other: str              # the other athlete's name
+    points: int             # points taken (heist) or the stake (duel)
+    day: str                # 'YYYY-MM-DD': the heist's day, or the duel day
+    outcome: str | None     # duel only: 'won', 'lost' or 'tie'
+
+
+@dataclass(frozen=True)
+class Duel:
+    """A duel to fight today, or a challenge to answer."""
+
+    other: str              # the other athlete's name
+    day: str                # 'YYYY-MM-DD': the duel day
+    stake: int              # 100, 200 or 300 points
+    answer_by: str | None   # challenges only: the last day to answer, on the athlete's clock
+
+
+@dataclass(frozen=True)
+class WagerResult:
+    """The final wager, once the athlete's December 31 is over."""
+
+    won: bool
+    amount: int             # points won or lost
+
+
+@dataclass(frozen=True)
+class Moves:
+    """What the emails say about the big moves of one athlete."""
+
+    yesterday: tuple[MoveEvent, ...]
+    today_duel: Duel | None
+    incoming: tuple[Duel, ...]
+    has_wager: bool | None  # None when the roster does not say
+    wager_result: WagerResult | None
+
+
+def _field_text(value: Any, field: str) -> str:
+    """A non-empty string with its whitespace collapsed; ValueError naming the field."""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"participant field '{field}' must be a non-empty string")
+
+    return ' '.join(value.split())
+
+
+def _field_date(value: Any, field: str) -> str:
+    """A 'YYYY-MM-DD' date; ValueError naming the field."""
+    try:
+        datetime.date.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"participant field '{field}' must be a YYYY-MM-DD date") from None
+
+    return value
+
+
+def _field_count(value: Any, field: str, minimum: int = 1) -> int:
+    """An integer of at least `minimum`; ValueError naming the field."""
+    if not _is_integer(value) or value < minimum:
+        raise ValueError(f"participant field '{field}' must be an integer of at least {minimum}")
+
+    return value
+
+
+def _field_list(person: dict, field: str) -> list:
+    """An optional list of objects: absent or null is empty; ValueError naming the field."""
+    items = person.get(field)
+
+    if items is None:
+        return []
+
+    if not isinstance(items, list) or not all(isinstance(item, dict) for item in items):
+        raise ValueError(f"participant field '{field}' must be a list of objects")
+
+    return items
+
+
+def _duel(item: Any, field: str, challenge: bool) -> Duel:
+    if not isinstance(item, dict):
+        raise ValueError(f"participant field '{field}' must be an object or null")
+
+    return Duel(
+        other=_field_text(item.get('other'), f'{field}.other'),
+        day=_field_date(item.get('day'), f'{field}.day'),
+        stake=_field_count(item.get('stake'), f'{field}.stake'),
+        answer_by=_field_date(item.get('answer_by'), f'{field}.answer_by') if challenge else None,
+    )
+
+
+def moves_of(person: dict) -> Moves:
+    """The big moves of an athlete from a participant record.
+
+    Every field is optional (a roster from before the big moves has none of them):
+      yesterday_moves  [{kind: 'heist_made' | 'heist_suffered', other, amount, day}] or
+                       [{kind: 'duel', other, stake, outcome: 'won' | 'lost' | 'tie', day}]
+      today_duel       {other, stake, day} or null
+      incoming_duels   [{other, day, stake, answer_by}]
+      has_wager        true or false
+      wager_result     {won, amount} or null
+    Raises ValueError naming the field ('incoming_duels[0].stake') for a wrong type, an
+    empty name, a date that is not YYYY-MM-DD, or a count below 1 (0 for a heist's amount).
+    """
+    yesterday = []
+
+    for index, item in enumerate(_field_list(person, 'yesterday_moves')):
+        field = f'yesterday_moves[{index}]'
+        kind = item.get('kind')
+
+        if kind not in MOVE_KINDS:
+            raise ValueError(f"participant field '{field}.kind' must be one of {MOVE_KINDS}")
+
+        if kind == 'duel':
+            outcome = item.get('outcome')
+
+            if outcome not in DUEL_OUTCOMES:
+                raise ValueError(
+                    f"participant field '{field}.outcome' must be one of {DUEL_OUTCOMES}"
+                )
+
+            points = _field_count(item.get('stake'), f'{field}.stake')
+        else:
+            outcome = None
+            points = _field_count(item.get('amount'), f'{field}.amount', minimum=0)
+
+        yesterday.append(MoveEvent(
+            kind=kind,
+            other=_field_text(item.get('other'), f'{field}.other'),
+            points=points,
+            day=_field_date(item.get('day'), f'{field}.day'),
+            outcome=outcome,
+        ))
+
+    today_duel = person.get('today_duel')
+
+    if today_duel is not None:
+        today_duel = _duel(today_duel, 'today_duel', challenge=False)
+
+    incoming = tuple(
+        _duel(item, f'incoming_duels[{index}]', challenge=True)
+        for index, item in enumerate(_field_list(person, 'incoming_duels'))
+    )
+
+    has_wager = person.get('has_wager')
+
+    if has_wager is not None and not isinstance(has_wager, bool):
+        raise ValueError("participant field 'has_wager' must be true, false or null")
+
+    result = person.get('wager_result')
+
+    if result is not None:
+        if not isinstance(result, dict):
+            raise ValueError("participant field 'wager_result' must be an object or null")
+
+        if not isinstance(result.get('won'), bool):
+            raise ValueError("participant field 'wager_result.won' must be true or false")
+
+        result = WagerResult(
+            won=result['won'],
+            amount=_field_count(result.get('amount'), 'wager_result.amount'),
+        )
+
+    return Moves(
+        yesterday=tuple(yesterday),
+        today_duel=today_duel,
+        incoming=incoming,
+        has_wager=has_wager,
+        wager_result=result,
+    )
 
 
 def check_participant(person: dict) -> None:

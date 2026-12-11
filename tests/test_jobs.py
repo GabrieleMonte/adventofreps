@@ -32,6 +32,7 @@ CLOCK_FIELDS = ('tz', 'local_today', 'local_day_number', 'local_phase', 'local_h
                 'seconds_left')
 ENV_NAMES = ('AOR_MAILER_KEY', 'AOR_REST_URL', 'AOR_PUBLIC_KEY', 'SITE_URL')
 HTML_LIMITS = {'welcome': 3600, 'morning': 3000, 'last_call': 3000, 'finisher': 3000}
+MOVES_HTML_LIMIT = 3600         # a morning with several big-move lines, as long as a welcome
 WORD_LIMIT = 100                # the one paragraph of an email: about 50 words, 100 at most
 DAILY_CONTENT_SQL = Path(__file__).resolve().parent.parent / 'supabase' / 'daily_content.sql'
 
@@ -1444,10 +1445,17 @@ def test_a_large_score_is_accepted():
     assert common.score_of(roster['participants'][0]).score == 10 ** 7
 
 
+def test_a_negative_score_is_accepted():
+    # Big moves take points away: a lost duel can leave an athlete below zero.
+    roster = make_roster([person(1, points=1, score=-150, rank=2), person(2, score=40)])
+
+    assert common.validate_roster(roster) is roster
+    assert common.score_of(roster['participants'][0]).score == -150
+
+
 BAD_SCORES = [
     ('points', -1), ('points', '3'), ('points', 2.0), ('points', None), ('points', True),
-    ('score', -1), ('score', '1083'), ('score', 1083.0), ('score', 12.5), ('score', None),
-    ('score', True),
+    ('score', '1083'), ('score', 1083.0), ('score', 12.5), ('score', None), ('score', True),
     ('score_today', -1), ('score_today', '241'), ('score_today', 2.5), ('score_today', None),
     ('score_today', False),
     ('streak', -1), ('streak', None),
@@ -1996,3 +2004,256 @@ def test_the_december_12_morning_announces_the_new_scoring():
 def test_no_email_names_running_alone():
     for kind, email in render_all().items():
         assert 'running' not in email.text.replace('running or walking', ''), kind
+
+
+# =============================================================================
+# Big moves: heists, duels and the final wager in the emails
+# =============================================================================
+
+HEIST_SUFFERED = {'kind': 'heist_suffered', 'other': 'Lane', 'amount': 800, 'day': '2026-12-14'}
+HEIST_MADE = {'kind': 'heist_made', 'other': 'JC', 'amount': 800, 'day': '2026-12-14'}
+DUEL_WON = {'kind': 'duel', 'other': 'Gab', 'stake': 200, 'outcome': 'won', 'day': '2026-12-14'}
+TODAY_DUEL = {'other': 'Gab', 'stake': 200, 'day': TODAY}
+CHALLENGE = {'other': 'Gab', 'day': '2026-12-17', 'stake': 200, 'answer_by': '2026-12-16'}
+
+LINE_SUFFERED = 'Yesterday Lane pulled a heist on you: 800 points.'
+LINE_MADE = 'Your heist on JC took 800 points.'
+LINE_WON = "You won yesterday's duel with Gab: 200 points."
+LINE_TODAY = ('Today you duel Gab for 200 points: beat your own target day by more than they '
+              'beat theirs.')
+LINE_CHALLENGE = ('Gab challenged you to a duel on December 17 for 200 points. Accept or '
+                  'decline on the check-in page by the end of December 16.')
+LINE_WAGER = 'Set your final wager by the end of December 30.'
+
+
+def morning_of(somebody, **roster_fields):
+    """The morning email of one athlete, alone in a roster on the Central day 2026-12-15."""
+    roster = make_roster([somebody], **roster_fields)
+    content = emails.DailyContent.from_row(roster['content'])
+    return emails.render_morning(roster['participants'][0], roster, content, SITE,
+                                 gif_attached=True)
+
+
+def test_moves_of_reads_the_optional_fields():
+    assert common.moves_of(person(1)) == common.Moves(
+        yesterday=(), today_duel=None, incoming=(), has_wager=None, wager_result=None)
+
+    moves = common.moves_of(person(
+        1, yesterday_moves=[HEIST_SUFFERED, DUEL_WON], today_duel=TODAY_DUEL,
+        incoming_duels=[CHALLENGE], has_wager=False,
+        wager_result={'won': True, 'amount': 1200, 'goal': 600},
+    ))
+
+    assert moves.yesterday == (
+        common.MoveEvent('heist_suffered', 'Lane', 800, '2026-12-14', None),
+        common.MoveEvent('duel', 'Gab', 200, '2026-12-14', 'won'),
+    )
+    assert moves.today_duel == common.Duel('Gab', TODAY, 200, None)
+    assert moves.incoming == (common.Duel('Gab', '2026-12-17', 200, '2026-12-16'),)
+    assert moves.has_wager is False
+    assert moves.wager_result == common.WagerResult(won=True, amount=1200)
+
+
+BAD_MOVES = [
+    ('yesterday_moves', {'yesterday_moves': {}}),
+    ('yesterday_moves', {'yesterday_moves': ['heist']}),
+    ('yesterday_moves[0].kind', {'yesterday_moves': [dict(HEIST_MADE, kind='robbery')]}),
+    ('yesterday_moves[0].amount', {'yesterday_moves': [dict(HEIST_MADE, amount=-1)]}),
+    ('yesterday_moves[0].amount', {'yesterday_moves': [dict(HEIST_MADE, amount='800')]}),
+    ('yesterday_moves[0].other', {'yesterday_moves': [dict(HEIST_MADE, other=' ')]}),
+    ('yesterday_moves[0].day', {'yesterday_moves': [dict(HEIST_MADE, day='14 Dec')]}),
+    ('yesterday_moves[1].outcome', {'yesterday_moves': [HEIST_MADE, dict(DUEL_WON, outcome=None)]}),
+    ('yesterday_moves[0].stake', {'yesterday_moves': [dict(DUEL_WON, stake=0)]}),
+    ('today_duel', {'today_duel': 'Gab'}),
+    ('today_duel.stake', {'today_duel': dict(TODAY_DUEL, stake=True)}),
+    ('today_duel.other', {'today_duel': dict(TODAY_DUEL, other=None)}),
+    ('incoming_duels', {'incoming_duels': 'Gab'}),
+    ('incoming_duels[0].answer_by', {'incoming_duels': [dict(CHALLENGE, answer_by=None)]}),
+    ('incoming_duels[0].day', {'incoming_duels': [dict(CHALLENGE, day=20261217)]}),
+    ('has_wager', {'has_wager': 'yes'}),
+    ('wager_result', {'wager_result': 1200}),
+    ('wager_result.won', {'wager_result': {'won': 1, 'amount': 1200}}),
+    ('wager_result.amount', {'wager_result': {'won': True, 'amount': 0}}),
+]
+
+
+@pytest.mark.parametrize('field, fields', BAD_MOVES)
+def test_a_bad_move_is_named(field, fields):
+    with pytest.raises(ValueError, match=re.escape(f"'{field}'")):
+        common.moves_of(person(1, **fields))
+
+
+@pytest.mark.parametrize('field, fields', BAD_MOVES)
+def test_a_roster_with_a_bad_move_is_refused(field, fields):
+    people = [person(1), person(2, **fields)]
+
+    with pytest.raises(common.RosterError, match=re.escape(f"'{field}'")) as raised:
+        common.validate_roster(make_roster(people))
+
+    assert people[1]['id'] in str(raised.value)
+
+
+def test_a_roster_without_the_moves_or_with_none_is_accepted():
+    roster = make_roster([
+        person(1),
+        person(2, yesterday_moves=[], today_duel=None, incoming_duels=[], has_wager=False,
+               wager_result=None),
+    ])
+
+    assert common.validate_roster(roster) is roster
+
+
+def test_morning_lines_for_every_move_follow_the_paragraph_in_order():
+    somebody = person(1, missed_yesterday=True, today_rule=SITUPS_DOUBLE,
+                      yesterday_moves=[HEIST_SUFFERED, HEIST_MADE, DUEL_WON],
+                      today_duel=TODAY_DUEL, incoming_duels=[CHALLENGE])
+    email = morning_of(somebody, content=content_row(body='One. Two.'))
+
+    assert prose(email) == f'One. Two. {MISSED}'                    # the paragraph is untouched
+    assert paragraphs(email)[3:9] == [
+        'Today only: Sit-ups score double.', LINE_SUFFERED, LINE_MADE, LINE_WON, LINE_TODAY,
+        LINE_CHALLENGE,
+    ]
+    assert paragraphs(email)[9].startswith('Ada, your target today: ')
+
+    for line in (LINE_SUFFERED, LINE_MADE, LINE_WON, LINE_TODAY, LINE_CHALLENGE):
+        assert f"<div style='padding:6px 0 8px'>{html_text(line)}</div>" in email.html
+        assert '!' not in line and '—' not in line
+
+    assert len(email.html) < HTML_LIMITS['morning']
+
+
+def test_morning_without_moves_has_no_move_line():
+    email = morning_of(person(1, yesterday_moves=[], today_duel=None, incoming_duels=[],
+                              has_wager=True))
+
+    assert paragraphs(email)[3].startswith('Ada, your target today: ')
+    assert 'duel' not in email.text and 'heist' not in email.text and 'wager' not in email.text
+
+
+@pytest.mark.parametrize('event, line', [
+    (dict(DUEL_WON, outcome='lost'), "You lost yesterday's duel with Gab: 200 points."),
+    (dict(DUEL_WON, outcome='tie'), "Yesterday's duel with Gab was a tie: no points moved."),
+    (dict(DUEL_WON, day='2026-12-13'), 'You won your duel with Gab on December 13: 200 points.'),
+    (dict(DUEL_WON, day='2026-12-13', outcome='tie'),
+     'Your duel with Gab on December 13 was a tie: no points moved.'),
+    (dict(HEIST_SUFFERED, amount=1083), 'Yesterday Lane pulled a heist on you: 1,083 points.'),
+    (dict(HEIST_MADE, amount=1), 'Your heist on JC took 1 point.'),
+])
+def test_morning_line_for_each_result(event, line):
+    email = morning_of(person(1, yesterday_moves=[event]))
+
+    assert paragraphs(email)[3] == line
+
+
+def test_a_duel_line_follows_the_athlete_own_day():
+    # In Italy it is already December 16: a duel of December 15 was yesterday.
+    italy = in_zone('Europe/Rome', hour=7, today=TOMORROW, day_number=10)
+    duel = dict(DUEL_WON, day=TODAY)
+    email = morning_of(person(1, yesterday_moves=[duel], today_duel=dict(TODAY_DUEL, day=TODAY),
+                              **italy))
+
+    assert paragraphs(email)[3] == LINE_WON
+    assert 'Today you duel' not in email.text                       # that duel was yesterday
+
+
+def test_names_in_move_lines_are_html_escaped():
+    email = morning_of(person(1, yesterday_moves=[dict(HEIST_SUFFERED, other='<b>Lane</b> & co')]))
+
+    assert '<b>Lane</b>' not in email.html
+    assert 'Yesterday &lt;b&gt;Lane&lt;/b&gt; &amp; co pulled a heist on you' in email.html
+
+
+@pytest.mark.parametrize('today, day_number, has_wager, reminded', [
+    ('2026-12-28', 22, False, False),
+    ('2026-12-29', 23, False, True),
+    ('2026-12-30', 24, False, True),
+    ('2026-12-31', 25, False, False),               # locked: too late to set one
+    ('2026-12-29', 23, True, False),
+    ('2026-12-30', 24, None, False),                # the roster does not say
+])
+def test_wager_reminder_on_december_29_and_30_for_those_without_one(today, day_number,
+                                                                    has_wager, reminded):
+    clock = in_zone('America/Denver', hour=7, today=today, day_number=day_number)
+    email = morning_of(person(1, has_wager=has_wager, **clock))
+
+    assert (LINE_WAGER in paragraphs(email)) is reminded
+    assert email.text.count('final wager') == int(reminded)
+
+
+def test_the_longest_morning_with_every_move_line_stays_within_the_limits():
+    longest = max(prewritten_rows(), key=lambda row: len(row['body']))
+    somebody = person(1, name='A' * 30, missed_yesterday=True, today_rule=ALL_THREE,
+                      yesterday_moves=[dict(HEIST_SUFFERED, other='B' * 30),
+                                       dict(HEIST_MADE, other='C' * 30),
+                                       dict(DUEL_WON, other='D' * 30)],
+                      today_duel=dict(TODAY_DUEL, other='E' * 30),
+                      incoming_duels=[dict(CHALLENGE, other='F' * 30),
+                                      dict(CHALLENGE, other='G' * 30, day='2026-12-18')],
+                      has_wager=False,
+                      **in_zone('Europe/Rome', hour=7, today='2026-12-29', day_number=23))
+    email = morning_of(somebody, content=dict(longest, gif_url=GIF_URL))
+
+    assert word_count(prose(email)) < WORD_LIMIT
+    assert len(email.html) < MOVES_HTML_LIMIT
+    assert LINE_WAGER in paragraphs(email)
+
+
+@pytest.mark.parametrize('result, line', [
+    ({'won': True, 'amount': 1200, 'goal': 600}, 'You won your final wager: 1,200 points.'),
+    ({'won': False, 'amount': 75, 'goal': 600}, 'You lost your final wager: 75 points.'),
+])
+def test_final_score_tells_the_wager_result(result, line):
+    email = final_score(person(1, points=21, score=1083, rank=3, wager_result=result),
+                        [person(2, points=25, score=4000, rank=1)])
+
+    assert prose(email).startswith('The 25 days are over, and you finish with 1,083 points')
+    assert paragraphs(email)[3] == line
+    assert paragraphs(email)[4] == 'Your final score: 1,083 points · 3rd of 10 · 21 of 25 days'
+    assert len(email.html) < HTML_LIMITS['finisher']
+
+
+def test_final_score_without_a_wager_has_no_wager_line():
+    email = final_score(person(1, points=21, score=1083, rank=3, has_wager=False),
+                        [person(2, points=25, score=4000, rank=1)])
+
+    assert 'wager' not in email.text
+    assert paragraphs(email)[3].startswith('Your final score: ')
+
+
+def test_final_score_with_a_negative_score():
+    email = final_score(person(1, points=2, score=-150, rank=10),
+                        [person(2, points=25, score=4000, rank=1)])
+
+    assert 'you finish with -150 points and 2 of 25 days done.' in prose(email)
+    assert '10th' not in email.text
+
+
+def test_prepare_due_puts_the_move_lines_in_the_morning_email_only(monkeypatch, tmp_path):
+    install(monkeypatch)
+    people = [
+        person(1, yesterday_moves=[HEIST_SUFFERED], today_duel=TODAY_DUEL),
+        person(2, name='Gab', emails_sent=[], incoming_duels=[CHALLENGE]),
+        person(3, name='Lane'),
+    ]
+    summary, records = prepare('due', make_roster(people), tmp_path / 'out')
+
+    by_kind = {(r['kind'], r['to']): r for r in records}
+    ada = by_kind[('morning', 'user1@example.com')]['text']
+    assert f'\n\n{LINE_SUFFERED}\n\n{LINE_TODAY}\n\n' in ada
+    assert LINE_CHALLENGE in by_kind[('morning', 'user2@example.com')]['text']
+    assert 'heist' not in by_kind[('welcome', 'user2@example.com')]['text']
+    assert 'duel' not in by_kind[('morning', 'user3@example.com')]['text']
+
+
+def test_the_december_13_morning_announces_the_big_moves():
+    row = {r['day']: r for r in prewritten_rows()}['2026-12-13']
+
+    assert row['subject'].startswith('Day 7: ')
+    assert 40 <= word_count(row['body']) <= 65
+    assert '\n' not in row['body']
+
+    for words in ('heist', 'duel', 'final wager', 'PDF', 'scoring page'):
+        assert words in row['body'], words
+
+    assert '!' not in row['body'] and '—' not in row['body']

@@ -152,6 +152,92 @@
         <a class="btn block" href="leaderboard.html">See the final standings</a>
       </section>
 
+      <!-- Big moves: heist, duels, final wager. Points only, measured against your own target -->
+      <section id="moves-section" class="stack" aria-labelledby="moves-title" hidden>
+        <div class="moves-head">
+          <h2 id="moves-title">Big moves</h2>
+          <a class="small" href="scoring.html#big-moves">How they work</a>
+        </div>
+        <p class="small muted" id="moves-target"></p>
+
+        <article class="move" aria-labelledby="heist-title">
+          <h3 id="heist-title">Heist <span class="muted">&middot; once each</span></h3>
+          <p id="heist-text"></p>
+          <div id="heist-meter" class="stack-s" hidden>
+            <p class="num" id="heist-count"></p>
+            <div class="bar" aria-hidden="true"><span id="heist-bar"></span></div>
+            <p class="muted" id="heist-missing" hidden></p>
+          </div>
+          <button class="btn block" id="heist-open" type="button" aria-expanded="false"
+                  aria-controls="heist-targets" hidden>Pull a heist</button>
+          <ul class="move-picks" id="heist-targets" aria-label="Athletes ranked above you" hidden></ul>
+          <ul class="move-list" id="heist-suffered" aria-label="Heists on you" hidden></ul>
+          <p class="notice" id="heist-error" role="alert" hidden></p>
+        </article>
+
+        <article class="move" aria-labelledby="duel-title">
+          <h3 id="duel-title">Duels <span class="muted">&middot; both must accept</span></h3>
+          <p class="muted" id="duel-text"></p>
+          <ul class="move-list" id="duel-incoming" aria-label="Challenges to answer" hidden></ul>
+          <ul class="move-list" id="duel-upcoming" aria-label="Your next duels" hidden></ul>
+          <p class="notice" id="duel-list-error" role="alert" hidden></p>
+          <p id="duel-open-row"><button class="linklike" id="duel-open" type="button"
+                     aria-expanded="false" aria-controls="duel-panel">Challenge someone</button></p>
+          <form id="duel-panel" class="stack" novalidate hidden>
+            <div class="field">
+              <label class="label" for="duel-opponent">Opponent</label>
+              <select id="duel-opponent"></select>
+            </div>
+            <div class="field">
+              <label class="label" for="duel-day">Day</label>
+              <select id="duel-day"></select>
+            </div>
+            <div class="field">
+              <p class="label" id="duel-stake-label">Stake</p>
+              <div class="switcher stakes" id="duel-stake" role="group"
+                   aria-labelledby="duel-stake-label">
+                <button type="button" data-stake="100" aria-pressed="true">100</button>
+                <button type="button" data-stake="200" aria-pressed="false">200</button>
+                <button type="button" data-stake="300" aria-pressed="false">300</button>
+              </div>
+            </div>
+            <p class="notice" id="duel-error" role="alert" hidden></p>
+            <button class="btn block" id="duel-send" type="submit">Challenge</button>
+            <p><button class="linklike small" id="duel-close" type="button">Cancel</button></p>
+          </form>
+          <ul class="move-list" id="duel-past" aria-label="Past duels" hidden></ul>
+        </article>
+
+        <article class="move" aria-labelledby="wager-title">
+          <h3 id="wager-title">Final wager <span class="muted">&middot; December 31</span></h3>
+          <p id="wager-text"></p>
+          <div id="wager-meter" class="stack-s" hidden>
+            <p class="num" id="wager-count"></p>
+            <div class="bar" aria-hidden="true"><span id="wager-bar"></span></div>
+          </div>
+          <p id="wager-actions" hidden><button class="linklike" id="wager-change"
+                     type="button">Change</button> &middot; <button class="linklike"
+                     id="wager-clear" type="button">Clear</button></p>
+          <form id="wager-form" class="stack" novalidate hidden>
+            <div class="field">
+              <label class="label" for="wager-goal">Goal for December 31, in work points</label>
+              <input id="wager-goal" type="number" inputmode="numeric" step="1" autocomplete="off">
+              <p class="hint" id="wager-goal-hint"></p>
+            </div>
+            <div class="field">
+              <label class="label" for="wager-amount">Wager, in points</label>
+              <input id="wager-amount" type="number" inputmode="numeric" step="1" min="1"
+                     autocomplete="off">
+              <p class="hint" id="wager-amount-hint"></p>
+            </div>
+            <p class="notice" id="wager-error" role="alert" hidden></p>
+            <button class="btn block" id="wager-save" type="submit">Set the wager</button>
+            <p><button class="linklike small" id="wager-close" type="button" hidden>Cancel</button></p>
+          </form>
+          <p class="notice" id="wager-list-error" role="alert" hidden></p>
+        </article>
+      </section>
+
       <!-- The 25 days -->
       <section id="calendar-section" class="stack-s" hidden>
         <p class="label">Your 25 days</p>
@@ -236,6 +322,20 @@
       <div class="note-actions">
         <button class="btn" id="note-post" type="submit">Post</button>
         <button class="btn ghost" id="note-skip" type="button">Skip</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Confirm step for a big move -->
+  <dialog class="note-dialog" id="move-dialog" aria-labelledby="move-title"
+          aria-describedby="move-text">
+    <form id="move-form" class="stack" novalidate>
+      <h2 id="move-title"></h2>
+      <p class="small" id="move-text"></p>
+      <p class="notice" id="move-error" role="alert" hidden></p>
+      <div class="note-actions">
+        <button class="btn" id="move-confirm" type="submit"></button>
+        <button class="btn ghost" id="move-back" type="button">Cancel</button>
       </div>
     </form>
   </dialog>

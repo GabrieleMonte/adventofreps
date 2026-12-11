@@ -15,6 +15,10 @@ in the git-ignored `supabase/private/` folder, never in this public repository: 
 `supabase/private/day_rules.sql` after the schema. Most points wins. After
 logging a day, an athlete can add a public note of up to 140 characters, shown under their
 photo on the leaderboard.
+Big moves (from December 13) move points between athletes, each measured against the
+athlete's own target day (what their daily target is worth in points): one heist each (10%
+of the score of someone above), duels for 100, 200 or 300 points, and a final wager on
+December 31. They never change days, streaks or bonuses; see `docs/scoring.html`.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
@@ -30,7 +34,9 @@ Live site: https://gabrielemontefalcone.com/adventofreps/
 
 The pages have no build step. They call the public database functions (`sign_up`, `get_me`,
 `check_in`, `log_progress`, `set_note`, `change_commitment`, `set_timezone`, `set_pin`,
-`log_in`, `leaderboard`) with Supabase's publishable key. Row level
+`log_in`, `leaderboard`, and for the big moves `claim_heist`, `challenge_duel`,
+`respond_duel`, `cancel_duel`, `set_wager`, `clear_wager`) with Supabase's publishable key.
+Athletes are named by a public, non-secret `public_id`. Row level
 security blocks every direct table read, so emails and personal links never leave the
 database. A day belongs to an athlete only if the database receives the check-in, or the
 last piece of progress that completes the target, before midnight in the athlete's own

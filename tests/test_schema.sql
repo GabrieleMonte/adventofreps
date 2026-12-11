@@ -303,7 +303,7 @@ begin
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
     = array[1, 2, 3, 4], 'places follow the score';
   assert l->'athletes'->0->'daily_scores'
-      = '[{"day_number": 1, "score": 407, "bonus": 0}]'::jsonb
+      = '[{"day_number": 1, "score": 407, "bonus": 0, "moves": 0}]'::jsonb
     and l->'athletes'->3->'daily_scores' = '[]'::jsonb
     and (l->'athletes'->0->>'score_today')::int = 407
     and (l->'athletes'->0->>'bonus')::int = 0
@@ -481,8 +481,8 @@ begin
           from jsonb_array_elements(l->'athletes') with ordinality as t (a, o))
     = array[2, 1, 2, 1, 0], 'points are the days completed, whatever the score';
   assert pg_temp.board_row(l, 'Ada L')->'daily_scores'
-    = '[{"day_number": 1, "score": 407, "bonus": 0},
-        {"day_number": 2, "score": 290, "bonus": 0}]'::jsonb
+    = '[{"day_number": 1, "score": 407, "bonus": 0, "moves": 0},
+        {"day_number": 2, "score": 290, "bonus": 0, "moves": 0}]'::jsonb
     and (pg_temp.board_row(l, 'Ada L')->>'score_today')::int = 0,
     'the graph gets one score per day worked';
   assert pg_temp.board_row(l, 'Cy')->'days_done' = '[2]'::jsonb
@@ -582,7 +582,7 @@ begin
         'the roster counts the bonus in today''s score';
       l := leaderboard();
       assert (pg_temp.board_row(l, 'Eve')->'daily_scores'->4)
-          = '{"day_number": 5, "score": 218, "bonus": 50}'::jsonb
+          = '{"day_number": 5, "score": 218, "bonus": 50, "moves": 0}'::jsonb
         and (pg_temp.board_row(l, 'Eve')->>'bonus')::int = 50
         and (pg_temp.board_row(l, 'Eve')->>'score_today')::int = 218,
         'the graph gets the bonus on the day it was earned';
@@ -726,8 +726,8 @@ begin
     'the all-three bonus is a theme bonus';
   assert (s->>'score')::int = 235 + 254, 'Tia: day 6 and day 10, each with its bonus';
   assert (pg_temp.board_row(leaderboard(), 'Tia')->'daily_scores')
-    = '[{"day_number": 6, "score": 235, "bonus": 50},
-        {"day_number": 10, "score": 254, "bonus": 75}]'::jsonb,
+    = '[{"day_number": 6, "score": 235, "bonus": 50, "moves": 0},
+        {"day_number": 10, "score": 254, "bonus": 75, "moves": 0}]'::jsonb,
     'the graph gets each day with its bonus';
 end
 $$;
@@ -1475,6 +1475,883 @@ begin
   assert s->>'local_phase' = 'after' and (s->>'local_day_number')::int = 26
     and (s->>'points')::int = 25 and (s->>'streak')::int = 25
     and (s->>'missed_yesterday')::boolean = false, 'roster: Lena has finished on her clock';
+end
+$$;
+
+-- =====================================================================================
+-- Big moves: heists, duels and the final wager. Clock times are Central, as everywhere
+-- in this file. Work points are plain (no theme doubling, no bonus); a target day is what
+-- the day's commitment is worth on the plain table.
+--   Hal  Central  1 mile, 30 push-ups, 60 sit-ups   target day 191 (the flyer's example)
+--   Ivy  Italy    100 push-ups                      target day 124
+--   Jon  Pacific  2 miles                           target day 168
+--   Kit  Central  100 sit-ups                       target day  59
+--   Max  Central  1 mile                            target day 100
+--   Lou  Central  1 mile                            target day 100
+-- =====================================================================================
+
+truncate public.participants cascade;
+delete from public.day_rules;
+
+-- The public id of the athlete with this email.
+create or replace function pg_temp.pid_of(p_email text) returns uuid
+language sql as $$
+  select public_id from public.participants where email = p_email
+$$;
+
+-- A photo for one athlete's check-in of one day, set directly (uploads are not tested here).
+create or replace function pg_temp.add_photo(p_email text, p_day date) returns void
+language sql as $$
+  update public.checkins set photo_path = p_day::text || '/' || gen_random_uuid() || '.jpg'
+  where participant_id = (select id from public.participants where email = p_email)
+    and day = p_day
+$$;
+
+-- One duel of an athlete's state, by the other athlete's name and the day.
+create or replace function pg_temp.duel_in(p_state jsonb, p_other text, p_day date)
+returns jsonb
+language sql as $$
+  select d from jsonb_array_elements(p_state->'duels') d
+  where d->'opponent'->>'name' = p_other and (d->>'day')::date = p_day
+  order by d->>'status' in ('pending', 'accepted') desc limit 1
+$$;
+
+-- The id of the live duel (pending or accepted) between two athletes on one day, or else
+-- of their latest one.
+create or replace function pg_temp.duel_id(p_challenger text, p_opponent text, p_day date)
+returns uuid
+language sql as $$
+  select d.id from public.duels d
+  join public.participants c on c.id = d.challenger_id
+  join public.participants o on o.id = d.opponent_id
+  where c.email = p_challenger and o.email = p_opponent and d.day = p_day
+  order by d.status in ('pending', 'accepted') desc, d.created_at desc limit 1
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- The public key cannot touch the new tables or the internal functions
+-- -------------------------------------------------------------------------------------
+set role anon;
+select pg_temp.expect_error('select * from public.heists', 'permission denied for table heists');
+select pg_temp.expect_error('select * from public.duels', 'permission denied for table duels');
+select pg_temp.expect_error('select * from public.wagers', 'permission denied for table wagers');
+select pg_temp.expect_error('select public.aor_moves_state(gen_random_uuid())',
+                            'permission denied for function aor_moves_state');
+select pg_temp.expect_error('select * from public.aor_move_points(gen_random_uuid())',
+                            'permission denied for function aor_move_points');
+select pg_temp.expect_error('select public.aor_target_day(gen_random_uuid(), current_date)',
+                            'permission denied for function aor_target_day');
+select pg_temp.expect_error('select * from public.aor_duel_outcome(gen_random_uuid())',
+                            'permission denied for function aor_duel_outcome');
+select pg_temp.expect_error('select public.aor_lock_athletes(array[gen_random_uuid()])',
+                            'permission denied for function aor_lock_athletes');
+select pg_temp.expect_error($q$select public.claim_heist('nope', gen_random_uuid())$q$,
+                            'unknown_token');
+select pg_temp.expect_error(
+  $q$select public.challenge_duel('nope', gen_random_uuid(), date '2026-12-20', 100)$q$,
+  'unknown_token');
+select pg_temp.expect_error($q$select public.respond_duel('nope', gen_random_uuid(), true)$q$,
+                            'unknown_token');
+select pg_temp.expect_error($q$select public.cancel_duel('nope', gen_random_uuid())$q$,
+                            'unknown_token');
+select pg_temp.expect_error($q$select public.set_wager('nope', 500, 10)$q$, 'unknown_token');
+select pg_temp.expect_error($q$select public.clear_wager('nope')$q$, 'unknown_token');
+reset role;
+
+-- -------------------------------------------------------------------------------------
+-- December 6: sign-up; no heist before the start
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-06 12:00');
+
+do $$
+declare
+  s jsonb;
+begin
+  perform sign_up(p_email => 'hal@example.com', p_name => 'Hal', p_miles => 1,
+                  p_pushups => 30, p_situps => 60);
+  perform sign_up(p_email => 'ivy@example.com', p_name => 'Ivy', p_pushups => 100,
+                  p_tz => 'Europe/Rome');
+  perform sign_up(p_email => 'jon@example.com', p_name => 'Jon', p_miles => 2,
+                  p_tz => 'America/Los_Angeles');
+  perform sign_up(p_email => 'kit@example.com', p_name => 'Kit', p_situps => 100);
+  perform sign_up(p_email => 'max@example.com', p_name => 'Max', p_miles => 1);
+  perform sign_up(p_email => 'lou@example.com', p_name => 'Lou', p_miles => 1);
+
+  assert (select count(distinct public_id) from participants) = 6, 'every athlete has a public id';
+  assert (select bool_and(public_id::text <> token) from participants), 'it is not the token';
+
+  s := get_me(pg_temp.token_of('hal@example.com'));
+  assert (s->>'public_id')::uuid = pg_temp.pid_of('hal@example.com'), 'the state has the id';
+  assert (s->>'target_day')::int = 191 and (s->'heist'->>'threshold')::int = 573,
+    'the flyer: a target day of 191 needs 573';
+  assert s->'heist'->'missing' = '["closed"]'::jsonb and not (s->'heist'->>'ready')::boolean,
+    'no heist before the start';
+  assert (s->'wager'->>'min_goal')::int = 382 and (s->'wager'->>'open')::boolean
+    and s->'wager'->'goal' = 'null'::jsonb, 'wager: no goal yet, at least 2 x 191';
+
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', pg_temp.token_of('hal@example.com'),
+           pg_temp.pid_of('ivy@example.com')), 'not_started');
+end
+$$;
+
+-- December 7: everyone but Hal scores something.
+select pg_temp.set_clock('2026-12-07 10:00');
+
+do $$
+begin
+  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 1000);   -- 698
+  perform log_progress(pg_temp.token_of('kit@example.com'), 'situps', 2000);    -- 562
+  perform log_progress(pg_temp.token_of('kit@example.com'), 'miles', 10);       -- + 562
+  perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 10);       -- 562
+  perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 1);        -- 100
+  perform log_progress(pg_temp.token_of('lou@example.com'), 'miles', 1);        -- 100
+
+  assert aor_score((select id from participants where email = 'kit@example.com')) = 1124,
+    'Kit: 1,124';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 9, 10:00: heists
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-09 10:00');
+
+do $$
+declare
+  th  text := pg_temp.token_of('hal@example.com');
+  tk  text := pg_temp.token_of('kit@example.com');
+  tm  text := pg_temp.token_of('max@example.com');
+  hal uuid := (select id from participants where email = 'hal@example.com');
+  ivy uuid := (select id from participants where email = 'ivy@example.com');
+  s   jsonb;
+  l   jsonb;
+begin
+  -- Not logged, no photo, no work.
+  s := get_me(th);
+  assert (s->>'work_points_today')::int = 0
+    and s->'heist'->'missing' = '["log", "photo", "work"]'::jsonb
+    and not (s->'heist'->>'ready')::boolean and not (s->'heist'->>'used')::boolean
+    and s->'heist'->'targets' = 'null'::jsonb, 'Hal is far from a heist';
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, pg_temp.pid_of('ivy@example.com')),
+    'heist_not_ready');
+
+  -- The day's target logs the day; 571 work points are 2 short of 573.
+  perform log_progress(th, 'miles', 1);
+  perform log_progress(th, 'pushups', 30);
+  s := log_progress(th, 'situps', 60);
+  assert (s->>'checked_in_today')::boolean and (s->>'work_points_today')::int = 191
+    and s->'heist'->'missing' = '["photo", "work"]'::jsonb, 'logged: a photo and work to go';
+  s := log_progress(th, 'miles', 7.1);
+  assert (s->>'work_points_today')::int = 571 and s->'heist'->'missing' = '["photo", "work"]',
+    '571 is not 573';
+
+  -- 576 work points, still no photo.
+  s := log_progress(th, 'miles', 0.1);
+  assert (s->>'work_points_today')::int = 576 and s->'heist'->'missing' = '["photo"]'::jsonb,
+    'the work is there, the photo is not';
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, pg_temp.pid_of('ivy@example.com')),
+    'heist_not_ready');
+
+  -- Kit has the work (283 for a threshold of 177) but has not logged the day.
+  s := log_progress(tk, 'pushups', 300);
+  assert (s->'heist'->>'threshold')::int = 177 and (s->>'work_points_today')::int = 283
+    and not (s->>'checked_in_today')::boolean
+    and s->'heist'->'missing' = '["log", "photo"]'::jsonb, 'Kit has not logged today';
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', tk, pg_temp.pid_of('ivy@example.com')),
+    'heist_not_ready');
+
+  -- With the photo, Hal is ready. Above him (576): Kit (1,407) and Ivy (698).
+  perform pg_temp.add_photo('hal@example.com', '2026-12-09');
+  s := get_me(th);
+  assert (s->'heist'->>'ready')::boolean and s->'heist'->'missing' = '[]'::jsonb, 'ready';
+  assert (s->>'score')::int = 576, 'Hal has 576 points';
+  assert (select jsonb_agg(t->>'name') from jsonb_array_elements(s->'heist'->'targets') t)
+           = '["Kit", "Ivy"]'::jsonb, 'only the athletes ranked above, highest first';
+  assert (s->'heist'->'targets'->0->>'take')::int = 141
+    and (s->'heist'->'targets'->1->>'take')::int = 70
+    and not (s->'heist'->'targets'->1->>'hit_today')::boolean, '10% of 1,407 and of 698';
+  assert aor_heist_take(805) = 81 and aor_heist_take(804) = 80 and aor_heist_take(5) = 1
+    and aor_heist_take(4) = 0 and aor_heist_take(-10) = 0, '10%, rounded to the nearest point';
+
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, pg_temp.pid_of('jon@example.com')), 'not_above');
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, pg_temp.pid_of('hal@example.com')), 'not_above');
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, gen_random_uuid()), 'unknown_athlete');
+  perform pg_temp.expect_error(format('select claim_heist(%L, null)', th), 'unknown_athlete');
+
+  -- The heist: 70 points from Ivy.
+  s := claim_heist(th, pg_temp.pid_of('ivy@example.com'));
+  assert (s->'heist'->>'used')::boolean and not (s->'heist'->>'ready')::boolean
+    and s->'heist'->'claimed'->>'name' = 'Ivy' and (s->'heist'->'claimed'->>'amount')::int = 70
+    and s->'heist'->'claimed'->>'day' = '2026-12-09'
+    and (s->'heist'->'claimed'->>'day_number')::int = 3, 'the heist is recorded';
+  assert (s->>'score')::int = 646 and (s->>'moves_points')::int = 70, 'Hal: 576 + 70';
+  assert (s->>'points')::int = 1 and (s->>'streak')::int = 1 and (s->>'bonus')::int = 0,
+    'a heist changes points only, not days, streaks or bonuses';
+  s := get_me(pg_temp.token_of('ivy@example.com'));
+  assert (s->>'score')::int = 628 and (s->>'moves_points')::int = -70
+    and s->'heist'->'suffered'->0->>'name' = 'Hal'
+    and (s->'heist'->'suffered'->0->>'amount')::int = 70, 'Ivy: 698 - 70';
+  assert aor_rank(hal) = 2 and aor_rank(ivy) = 3, 'the ranking follows the heist';
+
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', th, pg_temp.pid_of('kit@example.com')), 'heist_used');
+end
+$$;
+
+select pg_temp.set_clock('2026-12-09 10:05');
+
+do $$
+declare
+  tm  text := pg_temp.token_of('max@example.com');
+  ivy uuid := (select id from participants where email = 'ivy@example.com');
+  s   jsonb;
+  l   jsonb;
+begin
+  -- Max gets ready too (334 for 300). Ivy was hit today: Kit is not.
+  perform log_progress(tm, 'miles', 5);
+  perform pg_temp.add_photo('max@example.com', '2026-12-09');
+  s := get_me(tm);
+  assert (select bool_or((t->>'hit_today')::boolean and t->>'name' = 'Ivy')
+          from jsonb_array_elements(s->'heist'->'targets') t), 'Ivy is marked as hit today';
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', tm, pg_temp.pid_of('ivy@example.com')),
+    'victim_hit_today');
+  s := claim_heist(tm, pg_temp.pid_of('kit@example.com'));
+  assert (s->'heist'->'claimed'->>'amount')::int = 141 and (s->>'score')::int = 434 + 141,
+    'Max takes 141 from Kit';
+
+  -- The table itself refuses a second heist on one victim on one date.
+  perform pg_temp.expect_error(
+    format($q$insert into heists (thief_id, victim_id, day, amount)
+              values (%L, %L, '2026-12-09', 1)$q$,
+           (select id from participants where email = 'lou@example.com'), ivy),
+    'duplicate key value violates unique constraint "heists_victim_id_day_key"');
+
+  -- The leaderboard: scores, places, net moves and the day the points moved.
+  l := leaderboard();
+  assert (select jsonb_agg(a->>'name') from jsonb_array_elements(l->'athletes') a)
+           = '["Kit", "Hal", "Ivy", "Max", "Jon", "Lou"]'::jsonb, 'ordered by score';
+  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = 70
+    and (pg_temp.board_row(l, 'Ivy')->>'moves')::int = -70
+    and (pg_temp.board_row(l, 'Kit')->>'moves')::int = -141
+    and (pg_temp.board_row(l, 'Jon')->>'moves')::int = 0, 'net points from big moves';
+  assert (pg_temp.board_row(l, 'Kit')->>'score')::int = 1124 + 283 - 141, 'Kit: 1,266';
+  assert (pg_temp.board_row(l, 'Hal')->>'public_id')::uuid = pg_temp.pid_of('hal@example.com'),
+    'rows carry the public id';
+  assert pg_temp.board_row(l, 'Hal')->'daily_scores'
+      = '[{"day_number": 3, "score": 646, "bonus": 0, "moves": 70}]'::jsonb
+    and pg_temp.board_row(l, 'Ivy')->'daily_scores'
+      = '[{"day_number": 1, "score": 698, "bonus": 0, "moves": 0},
+          {"day_number": 3, "score": -70, "bonus": 0, "moves": -70}]'::jsonb,
+    'the transfer sits on the thief''s day for both';
+  assert jsonb_array_length(l->'moves') = 2
+    and l->'moves'->0->>'thief' = 'Max' and l->'moves'->0->>'victim' = 'Kit'
+    and l->'moves'->1->>'kind' = 'heist' and l->'moves'->1->>'thief' = 'Hal'
+    and (l->'moves'->1->>'victim_id')::uuid = pg_temp.pid_of('ivy@example.com')
+    and (l->'moves'->1->>'amount')::int = 70 and (l->'moves'->1->>'day_number')::int = 3,
+    'the feed lists the heists, newest first';
+end
+$$;
+
+-- December 10, 00:30: the heists of the athletes' previous day, for the morning emails.
+-- In Italy it is already 7:30 AM on December 10; Ivy's December 9 held the heist.
+select pg_temp.set_clock('2026-12-10 00:30');
+
+do $$
+declare
+  r jsonb := job_roster();
+begin
+  assert pg_temp.in_roster(r, 'hal@example.com')->'yesterday_moves'
+    = '[{"kind": "heist_made", "other": "Ivy", "amount": 70, "day": "2026-12-09"}]'::jsonb,
+    'Hal made a heist yesterday';
+  assert pg_temp.in_roster(r, 'ivy@example.com')->'yesterday_moves'
+    = '[{"kind": "heist_suffered", "other": "Hal", "amount": 70, "day": "2026-12-09"}]'::jsonb,
+    'Ivy suffered one';
+  assert pg_temp.in_roster(r, 'jon@example.com')->'yesterday_moves' = '[]'::jsonb
+    and pg_temp.in_roster(r, 'jon@example.com')->'today_duel' = 'null'::jsonb
+    and pg_temp.in_roster(r, 'jon@example.com')->'incoming_duels' = '[]'::jsonb
+    and not (pg_temp.in_roster(r, 'jon@example.com')->>'has_wager')::boolean
+    and pg_temp.in_roster(r, 'jon@example.com')->'wager_result' = 'null'::jsonb,
+    'nothing for Jon';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 10, 10:00: a victim can be hit again on another day; duel challenges
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-10 10:00');
+
+do $$
+declare
+  th text := pg_temp.token_of('hal@example.com');
+  tk text := pg_temp.token_of('kit@example.com');
+  tm text := pg_temp.token_of('max@example.com');
+  tj text := pg_temp.token_of('jon@example.com');
+  s  jsonb;
+  dc uuid;
+begin
+  perform log_progress(tk, 'situps', 2000);
+  perform log_progress(tk, 'miles', 10);
+  perform log_progress(tj, 'miles', 9);                 -- 520 for 504
+  perform pg_temp.add_photo('jon@example.com', '2026-12-10');
+  s := claim_heist(tj, pg_temp.pid_of('kit@example.com'));
+  assert (s->'heist'->'claimed'->>'amount')::int = 239, 'Kit hit again, a day later: 10% of 2,390';
+
+  -- The duel day, the stake and the opponent.
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-11', 200)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_day');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2027-01-01', 200)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_day');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, null, 200)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_day');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 150)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_stake');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', null)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_stake');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 100)$q$, th,
+           pg_temp.pid_of('hal@example.com')), 'unknown_athlete');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 100)$q$, th, gen_random_uuid()),
+    'unknown_athlete');
+
+  s := get_me(th);
+  assert s->'duel_days'->0 = '{"day": "2026-12-12", "day_number": 6}'::jsonb
+    and jsonb_array_length(s->'duel_days') = 20, 'from today + 2 to December 31';
+
+  -- Duel A: Hal challenges Kit for December 12, then takes it back.
+  s := challenge_duel(th, pg_temp.pid_of('kit@example.com'), '2026-12-12', 200);
+  assert pg_temp.duel_in(s, 'Kit', '2026-12-12')->>'status' = 'pending'
+    and pg_temp.duel_in(s, 'Kit', '2026-12-12')->>'role' = 'challenger'
+    and pg_temp.duel_in(s, 'Kit', '2026-12-12')->>'answer_by' = '2026-12-11'
+    and (pg_temp.duel_in(s, 'Kit', '2026-12-12')->>'stake')::int = 200, 'pending';
+  assert s->'duel_days'->0->>'day' = '2026-12-13', 'December 12 is taken';
+  s := get_me(tk);
+  assert s->'incoming_duels'->0->'challenger'->>'name' = 'Hal'
+    and (s->'incoming_duels'->0->>'stake')::int = 200 and s->'duels' = '[]'::jsonb,
+    'Kit has a challenge to answer';
+
+  -- One duel per person per day, pending ones included.
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 100)$q$, tm,
+           pg_temp.pid_of('hal@example.com')), 'busy_day');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 100)$q$, tm,
+           pg_temp.pid_of('kit@example.com')), 'busy_day');
+
+  dc := pg_temp.duel_id('hal@example.com', 'kit@example.com', '2026-12-12');
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', tk, dc), 'unknown_duel');
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', th, gen_random_uuid()),
+                               'unknown_duel');
+  s := cancel_duel(th, dc);
+  assert pg_temp.duel_in(s, 'Kit', '2026-12-12')->>'status' = 'cancelled', 'cancelled';
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', th, dc), 'not_pending');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tk, dc),
+                               'not_pending');
+  assert get_me(tk)->'incoming_duels' = '[]'::jsonb, 'nothing left to answer';
+
+  -- Duel B: Max challenges Hal for December 12 (free again); Hal declines.
+  perform challenge_duel(tm, pg_temp.pid_of('hal@example.com'), '2026-12-12', 100);
+  dc := pg_temp.duel_id('max@example.com', 'hal@example.com', '2026-12-12');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tm, dc),
+                               'unknown_duel');
+  s := respond_duel(th, dc, false);
+  assert pg_temp.duel_in(s, 'Max', '2026-12-12')->>'status' = 'declined'
+    and pg_temp.duel_in(s, 'Max', '2026-12-12')->>'role' = 'opponent', 'declined';
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', th, dc),
+                               'not_pending');
+
+  -- Duel C: Hal challenges Kit for December 12, for 300. Duel D: Hal challenges Ivy (Italy)
+  -- for December 13.
+  perform challenge_duel(th, pg_temp.pid_of('kit@example.com'), '2026-12-12', 300);
+  perform challenge_duel(th, pg_temp.pid_of('ivy@example.com'), '2026-12-13', 100);
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-12', 100)$q$, tj,
+           pg_temp.pid_of('kit@example.com')), 'busy_day');
+end
+$$;
+
+-- December 11, 07:00: the challenges to answer, for the morning emails.
+select pg_temp.set_clock('2026-12-11 07:00');
+
+do $$
+declare
+  r jsonb := job_roster();
+begin
+  assert pg_temp.in_roster(r, 'kit@example.com')->'incoming_duels'
+    = '[{"other": "Hal", "day": "2026-12-12", "stake": 300, "answer_by": "2026-12-11"}]'::jsonb,
+    'Kit has one challenge to answer';
+  assert pg_temp.in_roster(r, 'ivy@example.com')->'incoming_duels'
+    = '[{"other": "Hal", "day": "2026-12-13", "stake": 100, "answer_by": "2026-12-12"}]'::jsonb,
+    'so has Ivy';
+  assert pg_temp.in_roster(r, 'hal@example.com')->'incoming_duels' = '[]'::jsonb,
+    'a challenge sent is not one to answer';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-11 10:00');
+
+do $$
+declare
+  th text := pg_temp.token_of('hal@example.com');
+  tk text := pg_temp.token_of('kit@example.com');
+  dc uuid := pg_temp.duel_id('hal@example.com', 'kit@example.com', '2026-12-12');
+  s  jsonb;
+  l  jsonb;
+begin
+  s := respond_duel(tk, dc, true);
+  assert pg_temp.duel_in(s, 'Hal', '2026-12-12')->>'status' = 'accepted'
+    and pg_temp.duel_in(s, 'Hal', '2026-12-12')->'result' = 'null'::jsonb, 'accepted';
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, false)', tk, dc),
+                               'not_pending');
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', th, dc), 'not_pending');
+
+  -- Accepted duels are public, with no result yet; declined and pending ones are not.
+  l := leaderboard();
+  assert (select count(*) from jsonb_array_elements(l->'moves') m where m->>'kind' = 'duel') = 1
+    and (select m->>'opponent' = 'Kit' and m->>'challenger' = 'Hal'
+                and not (m->>'over')::boolean and m->'winner' = 'null'::jsonb
+                and m->'challenger_factor' = 'null'::jsonb
+         from jsonb_array_elements(l->'moves') m where m->>'kind' = 'duel'),
+    'the feed lists the accepted duel only';
+end
+$$;
+
+-- December 12: the duel day of Hal and Kit; Ivy's answer window closes at 17:00 Central.
+select pg_temp.set_clock('2026-12-12 07:00');
+
+do $$
+begin
+  assert pg_temp.in_roster(job_roster(), 'hal@example.com')->'today_duel'
+    = '{"other": "Kit", "stake": 300, "day": "2026-12-12"}'::jsonb, 'Hal duels Kit today';
+  assert pg_temp.in_roster(job_roster(), 'kit@example.com')->'today_duel'->>'other' = 'Hal',
+    'and Kit duels Hal';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-12 16:59');
+
+do $$
+declare
+  th text := pg_temp.token_of('hal@example.com');
+  tk text := pg_temp.token_of('kit@example.com');
+begin
+  perform log_progress(th, 'miles', 1);
+  perform log_progress(th, 'pushups', 30);
+  perform log_progress(th, 'situps', 60);                -- 191 of 191: factor 1.00
+  perform log_progress(tk, 'situps', 200);               -- 100 of 59: factor 1.69
+  assert pg_temp.duel_in(get_me(th), 'Ivy', '2026-12-13')->>'status' = 'pending'
+    and jsonb_array_length(get_me(pg_temp.token_of('ivy@example.com'))->'incoming_duels') = 1,
+    'one minute left for Ivy to answer, on her clock';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-12 17:01');
+
+do $$
+declare
+  th text := pg_temp.token_of('hal@example.com');
+  ti text := pg_temp.token_of('ivy@example.com');
+  dd uuid := pg_temp.duel_id('hal@example.com', 'ivy@example.com', '2026-12-13');
+begin
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', ti, dd), 'too_late');
+  assert pg_temp.duel_in(get_me(th), 'Ivy', '2026-12-13')->>'status' = 'expired'
+    and get_me(ti)->'incoming_duels' = '[]'::jsonb, 'the challenge expired at Ivy''s midnight';
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', th, dd), 'not_pending');
+  assert pg_temp.in_roster(job_roster(), 'ivy@example.com')->'incoming_duels' = '[]'::jsonb,
+    'and it is gone from the roster';
+end
+$$;
+
+-- Not over yet at 23:59: no result, no points.
+select pg_temp.set_clock('2026-12-12 23:59');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('hal@example.com'));
+begin
+  assert pg_temp.duel_in(s, 'Kit', '2026-12-12')->'result' = 'null'::jsonb
+    and (s->>'moves_points')::int = 70, 'no result before the day is over for both';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-13 00:01');
+
+do $$
+declare
+  hal_id uuid := (select id from participants where email = 'hal@example.com');
+  s      jsonb := get_me(pg_temp.token_of('hal@example.com'));
+  d      jsonb;
+  l      jsonb := leaderboard();
+  m      jsonb;
+begin
+  d := pg_temp.duel_in(s, 'Kit', '2026-12-12');
+  assert d->'result' = '{"outcome": "lost", "my_factor": 1.00, "their_factor": 1.69,
+                         "my_work": 191, "my_target": 191, "their_work": 100,
+                         "their_target": 59}'::jsonb, 'Kit beat her target day by more';
+  assert (s->>'moves_points')::int = 70 - 300
+    and (s->>'score')::int = (select sum(work + bonus) from aor_daily(hal_id)) + 70 - 300,
+    'score = work and bonuses + heist - duel';
+  assert pg_temp.duel_in(get_me(pg_temp.token_of('kit@example.com')), 'Hal',
+                         '2026-12-12')->'result'->>'outcome' = 'won', 'Kit won';
+  assert (select x from jsonb_array_elements(pg_temp.board_row(l, 'Hal')->'daily_scores') x
+          where (x->>'day_number')::int = 6)
+    = '{"day_number": 6, "score": -109, "bonus": 0, "moves": -300}'::jsonb,
+    'the duel moves the line on its day: 191 - 300';
+  select x into m from jsonb_array_elements(l->'moves') x where x->>'kind' = 'duel';
+  assert (m->>'over')::boolean and m->>'winner' = 'Kit'
+    and (m->>'winner_id')::uuid = pg_temp.pid_of('kit@example.com')
+    and (m->>'challenger_factor')::numeric = 1.00 and (m->>'opponent_factor')::numeric = 1.69,
+    'the feed has the result';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-13 07:00');
+
+do $$
+begin
+  assert pg_temp.in_roster(job_roster(), 'hal@example.com')->'yesterday_moves'
+    = '[{"kind": "duel", "other": "Kit", "stake": 300, "outcome": "lost",
+         "day": "2026-12-12"}]'::jsonb, 'Hal lost yesterday''s duel';
+  assert pg_temp.in_roster(job_roster(), 'kit@example.com')->'yesterday_moves'->0->>'outcome'
+    = 'won', 'Kit won it';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 13 to 18: duels across time zones, a tie, and no theme doubling
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-13 10:00');
+
+do $$
+begin
+  perform challenge_duel(pg_temp.token_of('hal@example.com'), pg_temp.pid_of('jon@example.com'),
+                         '2026-12-15', 100);
+  perform challenge_duel(pg_temp.token_of('ivy@example.com'), pg_temp.pid_of('jon@example.com'),
+                         '2026-12-16', 100);
+  perform challenge_duel(pg_temp.token_of('max@example.com'), pg_temp.pid_of('lou@example.com'),
+                         '2026-12-15', 200);
+  perform respond_duel(pg_temp.token_of('lou@example.com'),
+                       pg_temp.duel_id('max@example.com', 'lou@example.com', '2026-12-15'), true);
+  perform respond_duel(pg_temp.token_of('jon@example.com'),
+                       pg_temp.duel_id('ivy@example.com', 'jon@example.com', '2026-12-16'), true);
+end
+$$;
+
+-- December 15, 01:30 Central: Central's December 14 is over, Jon's (Pacific) is not, so he
+-- can still accept Hal's challenge for December 15.
+select pg_temp.set_clock('2026-12-15 01:30');
+
+do $$
+declare
+  s jsonb;
+begin
+  assert get_me(pg_temp.token_of('hal@example.com'))->>'today' = '2026-12-15', 'Hal is on the 15th';
+  s := respond_duel(pg_temp.token_of('jon@example.com'),
+                    pg_temp.duel_id('hal@example.com', 'jon@example.com', '2026-12-15'), true);
+  assert pg_temp.duel_in(s, 'Hal', '2026-12-15')->>'status' = 'accepted',
+    'the answer window follows the opponent''s own clock';
+end
+$$;
+
+-- December 15: push-ups score double today, but not in the big moves.
+insert into day_rules (day, label, completion_bonus, double_activity, all_three_bonus)
+values ('2026-12-15', 'Push-ups score double.', 0, 'pushups', 0);
+
+select pg_temp.set_clock('2026-12-15 10:00');
+
+do $$
+declare
+  s jsonb;
+begin
+  s := log_progress(pg_temp.token_of('hal@example.com'), 'miles', 1);
+  perform log_progress(pg_temp.token_of('hal@example.com'), 'pushups', 30);
+  s := log_progress(pg_temp.token_of('hal@example.com'), 'situps', 60);
+  assert (s->>'work_points_today')::int = 191 and (s->>'score_today')::int = 100 + 100 + 41,
+    'work points are plain: the doubled push-ups count once';
+  perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 4);    -- 283 of 168
+  perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 2);    -- 168 of 100
+  perform log_progress(pg_temp.token_of('lou@example.com'), 'miles', 2);    -- 168 of 100
+
+  -- Ivy, in Italy, logs 300 push-ups: 566 with the theme, 283 plain, short of 3 x 124.
+  s := log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 300);
+  assert (s->>'score_today')::int = 566 and (s->>'work_points_today')::int = 283
+    and (s->'heist'->>'threshold')::int = 372 and s->'heist'->'missing' ? 'work',
+    'the heist counts plain work points';
+end
+$$;
+
+delete from day_rules;
+
+-- December 16, 00:30: the tie is over (both Central); Jon's December 15 is not.
+select pg_temp.set_clock('2026-12-16 00:30');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('max@example.com'));
+begin
+  assert pg_temp.duel_in(s, 'Lou', '2026-12-15')->'result'->>'outcome' = 'tie'
+    and (pg_temp.duel_in(s, 'Lou', '2026-12-15')->'result'->>'my_factor')::numeric = 1.68
+    and (pg_temp.duel_in(s, 'Lou', '2026-12-15')->'result'->>'their_factor')::numeric = 1.68,
+    'an exact tie';
+  assert (s->>'moves_points')::int = 141, 'a tie moves nothing';
+  assert pg_temp.duel_in(get_me(pg_temp.token_of('hal@example.com')), 'Jon',
+                         '2026-12-15')->'result' = 'null'::jsonb, 'Jon''s day is not over';
+  assert (select m->'winner' = 'null'::jsonb and (m->>'over')::boolean
+          from jsonb_array_elements(leaderboard()->'moves') m
+          where m->>'kind' = 'duel' and m->>'challenger' = 'Max'), 'the feed shows the tie';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-16 02:01');
+
+do $$
+declare
+  s jsonb := get_me(pg_temp.token_of('hal@example.com'));
+begin
+  assert pg_temp.duel_in(s, 'Jon', '2026-12-15')->'result'->>'outcome' = 'lost'
+    and (pg_temp.duel_in(s, 'Jon', '2026-12-15')->'result'->>'my_work')::int = 191
+    and (s->>'moves_points')::int = 70 - 300 - 100, 'Jon (1.68) beat Hal (1.00) for 100';
+end
+$$;
+
+-- December 16: Ivy (Italy) and Jon (Pacific) duel. Ivy's December 16 ends at 17:00
+-- Central, Jon's at 02:00 Central on the 17th, after Ivy's 7:00 AM.
+select pg_temp.set_clock('2026-12-16 10:00');
+
+do $$
+begin
+  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 200);    -- 209 of 124
+  perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 2);        -- 168 of 168
+end
+$$;
+
+select pg_temp.set_clock('2026-12-17 00:00');                  -- 7:00 AM in Italy
+
+do $$
+begin
+  assert pg_temp.in_roster(job_roster(), 'ivy@example.com')->'yesterday_moves' = '[]'::jsonb,
+    'the duel is not decided at Ivy''s 7:00 AM';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-17 09:00');                  -- 7:00 AM on the Pacific
+
+do $$
+begin
+  assert pg_temp.in_roster(job_roster(), 'jon@example.com')->'yesterday_moves'
+    = '[{"kind": "duel", "other": "Ivy", "stake": 100, "outcome": "lost",
+         "day": "2026-12-16"}]'::jsonb, 'Jon hears about it the next morning';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-18 00:00');                  -- 7:00 AM in Italy
+
+do $$
+declare
+  r jsonb := job_roster();
+begin
+  assert pg_temp.in_roster(r, 'ivy@example.com')->'yesterday_moves'
+    = '[{"kind": "duel", "other": "Jon", "stake": 100, "outcome": "won",
+         "day": "2026-12-16"}]'::jsonb, 'Ivy hears about it one morning later, once';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-18 09:00');
+
+do $$
+begin
+  assert pg_temp.in_roster(job_roster(), 'jon@example.com')->'yesterday_moves' = '[]'::jsonb,
+    'Jon is not told twice';
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- December 29 to January 1: the final wager
+-- -------------------------------------------------------------------------------------
+select pg_temp.set_clock('2026-12-29 10:00');
+
+do $$
+declare
+  th    text := pg_temp.token_of('hal@example.com');
+  hal   uuid := (select id from participants where email = 'hal@example.com');
+  v_max integer := floor(0.15 * aor_score((select id from participants
+                                           where email = 'hal@example.com')));
+  s     jsonb;
+  l     text;
+begin
+  assert v_max >= 1, 'Hal can wager';
+  perform pg_temp.expect_error(format('select set_wager(%L, 381, 10)', th), 'bad_goal');
+  perform pg_temp.expect_error(format('select set_wager(%L, null, 10)', th), 'bad_goal');
+  perform pg_temp.expect_error(format('select set_wager(%L, 382, 0)', th), 'bad_wager');
+  perform pg_temp.expect_error(format('select set_wager(%L, 382, null)', th), 'bad_wager');
+  perform pg_temp.expect_error(format('select set_wager(%L, 382, %s)', th, v_max + 1),
+                               'bad_wager');
+  s := set_wager(th, 382, v_max);
+  assert (s->'wager'->>'goal')::int = 382 and (s->'wager'->>'amount')::int = v_max
+    and (s->'wager'->>'max_amount')::int = v_max and (s->'wager'->>'min_goal')::int = 382
+    and (s->'wager'->>'open')::boolean and not (s->'wager'->>'locked')::boolean
+    and s->'wager'->>'deadline' = '2026-12-30' and s->'wager'->'result' = 'null'::jsonb,
+    'the wager at its limits: goal 2 x 191, 15% of the points';
+
+  s := clear_wager(th);
+  assert s->'wager'->'goal' = 'null'::jsonb and s->'wager'->'amount' = 'null'::jsonb, 'cleared';
+  assert clear_wager(th)->'wager'->'goal' = 'null'::jsonb, 'clearing twice is harmless';
+
+  -- The minimum follows the commitment in effect on December 31.
+  s := change_commitment(th, 2, 30, 60);
+  assert (s->'wager'->>'min_goal')::int = 2 * 259, 'a new target from December 30 on';
+  perform pg_temp.expect_error(format('select set_wager(%L, 382, 10)', th), 'bad_goal');
+  perform set_wager(th, 600, 50);
+
+  perform set_wager(pg_temp.token_of('kit@example.com'), 200, 20);
+  perform set_wager(pg_temp.token_of('max@example.com'), 300, 30);
+  perform set_wager(pg_temp.token_of('ivy@example.com'), 300, 10);
+
+  assert (pg_temp.in_roster(job_roster(), 'hal@example.com')->>'has_wager')::boolean
+    and not (pg_temp.in_roster(job_roster(), 'lou@example.com')->>'has_wager')::boolean,
+    'the roster knows who has a wager';
+
+  -- A pending wager stays private.
+  l := leaderboard()::text;
+  assert position('goal' in l) = 0 and position('wager' in l) = 0,
+    'no goal and no wager on the leaderboard before the result';
+end
+$$;
+
+-- December 30, 17:01: Ivy's December 31 has started in Italy; Hal is still on the 30th.
+select pg_temp.set_clock('2026-12-30 17:01');
+
+do $$
+declare
+  ti text := pg_temp.token_of('ivy@example.com');
+  s  jsonb;
+begin
+  perform pg_temp.expect_error(format('select set_wager(%L, 400, 10)', ti), 'wager_locked');
+  perform pg_temp.expect_error(format('select clear_wager(%L)', ti), 'wager_locked');
+  s := get_me(ti);
+  assert (s->'wager'->>'locked')::boolean and not (s->'wager'->>'open')::boolean
+    and (s->'wager'->>'goal')::int = 300, 'locked at the start of her December 31';
+  perform set_wager(pg_temp.token_of('hal@example.com'), 600, 50);
+end
+$$;
+
+select pg_temp.set_clock('2026-12-31 00:01');
+
+do $$
+begin
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 600, 50)', pg_temp.token_of('hal@example.com')),
+    'wager_locked');
+end
+$$;
+
+select pg_temp.set_clock('2026-12-31 10:00');
+
+do $$
+declare
+  th text := pg_temp.token_of('hal@example.com');
+  s  jsonb;
+begin
+  -- Hal: 611 for a goal of 600, with a photo.
+  perform log_progress(th, 'miles', 9);
+  perform log_progress(th, 'pushups', 30);
+  s := log_progress(th, 'situps', 60);
+  perform pg_temp.add_photo('hal@example.com', '2026-12-31');
+  s := get_me(th);
+  assert (s->'wager'->>'work')::int = 611 and (s->'wager'->>'photo')::boolean
+    and s->'wager'->'result' = 'null'::jsonb, 'the goal is met; the result comes at midnight';
+
+  -- Kit: 562 for a goal of 200, but no photo. Max: 168 for a goal of 300, with a photo.
+  perform log_progress(pg_temp.token_of('kit@example.com'), 'situps', 2000);
+  perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 2);
+  perform pg_temp.add_photo('max@example.com', '2026-12-31');
+
+  -- Ivy, in Italy: 351 for a goal of 300, with a photo, before her midnight (17:00 Central).
+  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 400);
+  perform pg_temp.add_photo('ivy@example.com', '2026-12-31');
+end
+$$;
+
+select pg_temp.set_clock('2026-12-31 17:01');
+
+do $$
+declare
+  l jsonb := leaderboard();
+begin
+  assert (select count(*) from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager') = 1
+    and (select m->>'name' = 'Ivy' and (m->>'won')::boolean and (m->>'amount')::int = 10
+                and (m->>'goal')::int = 300 and (m->>'day_number')::int = 25
+         from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager'),
+    'Ivy''s wager is resolved at her midnight; the others are still private';
+  assert pg_temp.in_roster(job_roster(), 'ivy@example.com')->'wager_result'
+    = '{"won": true, "amount": 10, "goal": 300}'::jsonb
+    and pg_temp.in_roster(job_roster(), 'hal@example.com')->'wager_result' = 'null'::jsonb,
+    'the roster has Ivy''s result only';
+end
+$$;
+
+select pg_temp.set_clock('2027-01-01 08:00');
+
+do $$
+declare
+  hal uuid := (select id from participants where email = 'hal@example.com');
+  s   jsonb;
+  l   jsonb := leaderboard();
+  p   record;
+begin
+  s := get_me(pg_temp.token_of('hal@example.com'));
+  assert s->'wager'->'result' = '{"won": true, "work": 611, "photo": true}'::jsonb, 'Hal won';
+  assert (s->>'moves_points')::int = 70 - 300 - 100 + 50
+    and (s->>'score')::int = (select sum(work + bonus) from aor_daily(hal)) + 70 - 300 - 100 + 50,
+    'score = work and bonuses + heist - two duels + wager';
+  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = -280
+    and (pg_temp.board_row(l, 'Hal')->>'score')::int = (s->>'score')::int
+    and aor_rank(hal) = (pg_temp.board_row(l, 'Hal')->>'rank')::int, 'the same everywhere';
+  assert (select (x->>'moves')::int from jsonb_array_elements(
+            pg_temp.board_row(l, 'Hal')->'daily_scores') x where (x->>'day_number')::int = 25)
+    = 50, 'the wager sits on December 31';
+
+  s := get_me(pg_temp.token_of('kit@example.com'));
+  assert s->'wager'->'result' = '{"won": false, "work": 562, "photo": false}'::jsonb,
+    'no photo, no win';
+  s := get_me(pg_temp.token_of('max@example.com'));
+  assert s->'wager'->'result' = '{"won": false, "work": 168, "photo": true}'::jsonb,
+    'short of the goal';
+  assert (s->>'moves_points')::int = 141 - 30, 'Max loses his wager';
+  assert pg_temp.in_roster(job_roster(), 'max@example.com')->'wager_result'
+    = '{"won": false, "amount": 30, "goal": 300}'::jsonb, 'the final email can tell';
+  assert (select count(*) from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager') = 4,
+    'four wagers resolved';
+
+  -- After the challenge.
+  perform pg_temp.expect_error(
+    format('select claim_heist(%L, %L)', pg_temp.token_of('lou@example.com'),
+           pg_temp.pid_of('hal@example.com')), 'challenge_over');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-31', 100)$q$,
+           pg_temp.token_of('lou@example.com'), pg_temp.pid_of('hal@example.com')),
+    'challenge_over');
+  perform pg_temp.expect_error(
+    format('select clear_wager(%L)', pg_temp.token_of('lou@example.com')), 'wager_locked');
+
+  -- The leaderboard never carries a token or an email.
+  for p in select token, email from participants loop
+    assert position(p.token in l::text) = 0 and position(p.email in l::text) = 0,
+      'no token, no email on the leaderboard';
+  end loop;
 end
 $$;
 
