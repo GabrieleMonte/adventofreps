@@ -149,7 +149,8 @@ a:hover {
 }
 .topbar nav {
   display: flex;
-  gap: 16px;
+  flex-wrap: wrap;
+  gap: 4px 16px;              /* wraps only on the narrowest phones */
 }
 .topbar nav a {
   color: var(--muted);
@@ -1393,6 +1394,199 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
 @media (min-width: 520px) {
   .wide-only {
     display: inline;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------
+   How scoring works (scoring.html): the flyer as a page. Quiet panels for paired ideas,
+   a muted "Why" line under each rule, the points curve as an inline SVG.
+   --------------------------------------------------------------------------------------- */
+.scoring h3 {
+  font-size: 22px;
+  line-height: 1.2;
+  font-weight: 700;
+}
+.scoring h3 .accent,
+.scoring h3 .muted {
+  font-size: var(--fs-small);
+  font-weight: 400;
+}
+.scoring .why {
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+.scoring .why b {
+  color: var(--text);
+  font-style: italic;
+}
+
+/* Two panels side by side on wider screens, stacked on a phone. */
+.s-pair {
+  display: grid;
+  gap: 14px;
+}
+.s-card {
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: var(--fs-small);
+}
+.s-card > * + * {
+  margin-top: 10px;
+}
+.s-soon .s-card {
+  border-style: dashed;
+  border-color: var(--line-strong);
+}
+
+/* The three 100-point amounts: rows between hairlines on a phone, three columns wider. */
+.bench {
+  list-style: none;
+  margin: var(--gap) 0 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.bench li {
+  display: grid;
+  grid-template-columns: 2.6em 1fr;
+  gap: 2px 16px;
+  align-items: baseline;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--line);
+}
+.bench .big {
+  grid-row: span 2;
+  font-size: 40px;
+  font-weight: 700;
+  line-height: 1;
+  text-align: right;
+}
+.bench .unit {
+  font-style: italic;
+}
+.bench .eq {
+  grid-column: 2;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
+}
+.equals {
+  padding-top: 4px;
+}
+.equals b {
+  color: var(--accent);
+}
+
+/* The points curve. Text sizes are in viewBox units: about 11 and 12 px at phone width. */
+.s-chart {
+  margin: 0;
+}
+.s-chart svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin-top: 10px;
+}
+.s-chart svg text {
+  font-family: var(--serif);
+}
+.s-chart .tick {
+  fill: var(--muted);
+  font-size: 11px;
+}
+.s-chart .num-tick {
+  font-size: 12px;
+}
+.s-chart .point {
+  fill: var(--text);
+  font-size: 12.5px;
+}
+.formula {
+  margin-top: 8px;
+  text-align: center;
+  font-size: var(--fs-small);
+}
+.formula sup {
+  font-size: 0.7em;
+}
+.s-curve {
+  display: grid;
+  gap: var(--gap-l);
+}
+.s-curve .stack-s {
+  font-size: var(--fs-small);
+}
+
+.s-table {
+  font-size: var(--fs-small);
+}
+
+/* Streak milestones: five columns between hairlines, like the key facts on the home page. */
+.milestones {
+  list-style: none;
+  margin: var(--gap) 0 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+.milestones li {
+  padding: 10px 0 9px;
+  text-align: center;
+}
+.milestones li + li {
+  border-left: 1px solid var(--line);
+}
+.milestones .d {
+  display: block;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+.milestones .b {
+  display: block;
+  color: var(--accent);
+  font-size: clamp(18px, 5.2vw, 28px);
+  font-weight: 700;
+  line-height: 1.2;
+}
+
+@media (min-width: 620px) {
+  .s-pair {
+    grid-template-columns: 1fr 1fr;
+  }
+  .bench li {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 16px 10px 14px;
+    border-bottom: 0;
+  }
+  .bench {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    border-bottom: 1px solid var(--line);
+  }
+  .bench li + li {
+    border-left: 1px solid var(--line);
+  }
+  .bench .big {
+    text-align: center;
+  }
+  .bench .eq {
+    margin-top: 6px;
+  }
+  .equals {
+    text-align: center;
+  }
+}
+@media (min-width: 760px) {
+  .s-curve {
+    grid-template-columns: 1fr 1fr;
+    align-items: start;
   }
 }
 
