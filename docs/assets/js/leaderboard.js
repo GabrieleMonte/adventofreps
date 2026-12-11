@@ -1,4 +1,5 @@
-// Leaderboard: the ranked list, the day-by-day chart (points or days) and the photo wall.
+// Leaderboard: the ranked list, the day-by-day chart (points or days) and the photo wall,
+// where each day's note sits under its photo, or on a card of its own.
 
 import { api, photoUrl, readToken, storedName } from './api.js';
 import {
@@ -238,10 +239,11 @@ function renderAthletes() {
 // Photo wall and lightbox
 // ---------------------------------------------------------------------------------------
 
-function openPhoto(path, caption) {
+function openPhoto(path, caption, note = null) {
   $('lightbox-img').src = photoUrl(path);
   $('lightbox-img').alt = caption;
-  $('lightbox-caption').textContent = caption;
+  $('lightbox-caption').replaceChildren(caption,
+    note ? el('span', { class: 'wall-note' }, note) : '');
   $('lightbox').showModal();
 }
 
@@ -249,7 +251,8 @@ $('lightbox').addEventListener('click', () => $('lightbox').close());
 
 function renderWall() {
   const byDay = new Map();
-  for (const photo of board.photos) {
+  const photos = board.photos.filter((photo) => photo.photo_path || photo.note);
+  for (const photo of photos) {
     if (!byDay.has(photo.day)) {
       byDay.set(photo.day, []);
     }
@@ -261,14 +264,22 @@ function renderWall() {
     el('p', { class: 'label' }, `Day ${photos[0].day_number} · ${formatDate(day, false)}`),
     el('div', { class: 'wall' }, photos.map((photo) => {
       const caption = `${photo.name} · day ${photo.day_number}`;
+      const note = photo.note ? `“${photo.note}”` : null;
+
+      // A note without a photo: the note alone, in the photo's place.
+      if (!photo.photo_path) {
+        return el('figure', {},
+          el('p', { class: 'wall-text' }, note),
+          el('figcaption', {}, caption));
+      }
       return el('figure', {},
         el('button', { type: 'button', 'aria-label': `Open photo: ${caption}`,
-          onclick: () => openPhoto(photo.photo_path, caption) },
+          onclick: () => openPhoto(photo.photo_path, caption, note) },
         el('img', { src: photoUrl(photo.photo_path), loading: 'lazy', alt: caption })),
-        el('figcaption', {}, caption));
+        el('figcaption', {}, caption, note && el('span', { class: 'wall-note' }, note)));
     })))));
 
-  $('wall-section').hidden = board.photos.length === 0;
+  $('wall-section').hidden = photos.length === 0;
 }
 
 // ---------------------------------------------------------------------------------------

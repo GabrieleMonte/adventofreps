@@ -82,6 +82,13 @@ create table if not exists public.checkins (
   primary key (participant_id, day)
 );
 
+-- An optional public note about the day, written after logging it: one line of up to 140
+-- characters, shown under the photo on the leaderboard (set_note).
+alter table public.checkins add column if not exists note text;
+alter table public.checkins drop constraint if exists checkins_note_check;
+alter table public.checkins add constraint checkins_note_check
+  check (note is null or char_length(note) between 1 and 140);
+
 create table if not exists public.daily_content (
   day        date primary key,
   subject    text not null,
@@ -550,6 +557,7 @@ begin
       'situps', aor_activity_score('situps', v_done.situps)),
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
+    'note', v_checkin.note,
     'points', jsonb_array_length(v_days),
     'streak', aor_streak(p_id),
     'rank', aor_rank(p_id),
@@ -946,6 +954,52 @@ begin
 end
 $$;
 
+-- Write, change or clear the note of the athlete's own current day, once that day is
+-- logged. The note is trimmed and its whitespace collapsed to single spaces; an empty note
+-- clears it. Errors: not_started, challenge_over, not_logged (today is not logged yet),
+-- bad_note (more than 140 characters, or a control character).
+create or replace function public.set_note(p_token text, p_note text)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p     participants;
+  v_phase text;
+  v_note  text;
+begin
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  v_phase := aor_local_phase(v_p.id);
+
+  if v_phase = 'before' then
+    raise exception 'not_started';
+  end if;
+
+  if v_phase = 'after' then
+    raise exception 'challenge_over';
+  end if;
+
+  v_note := nullif(btrim(regexp_replace(coalesce(p_note, ''), '\s+', ' ', 'g')), '');
+
+  if v_note is not null and (char_length(v_note) > 140 or v_note ~ '[[:cntrl:]]') then
+    raise exception 'bad_note';
+  end if;
+
+  update checkins set note = v_note
+  where participant_id = v_p.id and day = aor_local_today(v_p.id);
+
+  if not found then
+    raise exception 'not_logged';
+  end if;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
 -- Log in with email + 6-digit code. Returns {"ok": true, "token": ..., <state>} or
 -- {"ok": false, "error": 'bad_login' | 'locked'}. Five wrong codes for one email lock it
 -- for 15 minutes. Failures are returned, not raised, so that the attempt stays recorded.
@@ -990,6 +1044,8 @@ $$;
 -- name. Athletes level on score share a rank. points is the number of completed days and
 -- days_done lists their day numbers. work_today is everything logged today, score_today
 -- its score, daily_scores the score of every day with work, and totals the work so far.
+-- photos lists the logged days with a photo or a note (photo_path may then be null),
+-- newest first.
 create or replace function public.leaderboard()
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -1062,10 +1118,10 @@ begin
   into v_photos
   from (
     select p.display_name as name, k.day, k.day - v_cfg.start_date + 1 as day_number,
-           k.photo_path, k.logged_at
+           k.photo_path, k.note, k.logged_at
     from checkins k
     join participants p on p.id = k.participant_id
-    where k.photo_path is not null
+    where k.photo_path is not null or k.note is not null
     order by k.day desc, k.logged_at desc
     limit 400
   ) f;
@@ -1280,6 +1336,7 @@ revoke all on function
   public.aor_score(uuid),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
+  public.set_note(text, text),
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
@@ -1291,7 +1348,7 @@ from public, anon, authenticated;
 
 grant execute on function
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
-  public.set_pin(text, text), public.log_in(text, text),
+  public.set_pin(text, text), public.log_in(text, text), public.set_note(text, text),
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),

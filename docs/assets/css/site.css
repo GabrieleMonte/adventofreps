@@ -963,6 +963,32 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   color: var(--muted);
 }
 
+/* A day's note: under the photo in the caption, or alone on a quiet card the size of a
+   photo, which grows only when the note needs the room. */
+.wall-note {
+  display: block;
+  margin-top: 2px;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.wall-text {
+  display: flex;
+  align-items: center;
+  aspect-ratio: 1;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+@media (min-width: 620px) {
+  .wall-text {
+    font-size: var(--fs-small);
+  }
+}
+
 .chart {
   width: 100%;
   aspect-ratio: 1.618;
@@ -1038,6 +1064,69 @@ dialog.lightbox img {
 dialog.lightbox p {
   padding: 10px 14px;
   font-size: var(--fs-small);
+}
+
+/* Check-in: today's note under the photo, and the dialog that writes it. The dialog sits
+   near the top, so a phone's keyboard never covers it. */
+.day-note {
+  font-size: var(--fs-small);
+  overflow-wrap: anywhere;
+}
+dialog.note-dialog {
+  width: min(calc(100% - 24px), 520px);
+  max-width: none;
+  margin: max(12px, env(safe-area-inset-top)) auto auto;
+  padding: var(--gap);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+}
+dialog.note-dialog::backdrop {
+  background: rgba(5, 6, 8, 0.7);
+}
+@media (min-width: 620px) and (min-height: 620px) {
+  dialog.note-dialog {
+    margin-top: 16vh;
+  }
+}
+.note-dialog h2 {
+  font-size: 24px;
+}
+.note-dialog .hint {
+  margin: 0 0 4px;
+}
+.note-dialog textarea {
+  display: block;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  resize: none;
+  overflow: hidden;
+}
+.note-dialog textarea:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+  box-shadow: 0 1px 0 0 var(--accent);
+}
+.note-count {
+  margin-top: 6px;
+  text-align: right;
+}
+.note-count.low {
+  color: var(--text);
+}
+.note-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
 }
 
 /* ---------------------------------------------------------------------------------------

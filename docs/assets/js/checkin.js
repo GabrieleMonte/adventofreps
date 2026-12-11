@@ -1,5 +1,5 @@
-// Check-in page: today's target and progress, the "I did it" button, optional photo, change
-// commitment, change time zone.
+// Check-in page: today's target and progress, the "I did it" button, optional photo and note,
+// change commitment, change time zone.
 
 import {
   api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
@@ -14,6 +14,7 @@ import {
 const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
 const PHOTO_QUALITY = 0.82;      // JPEG quality
 const CLOCK_TICK_MS = 20000;
+const NOTE_MAX = 140;            // characters (code points), as the database counts them
 
 const $ = (id) => document.getElementById(id);
 const VIEWS = ['nolink', 'before', 'todo', 'done', 'finished'];
@@ -27,6 +28,8 @@ let busy = false;            // a check-in or progress call is in flight
 let lastChange = null;       // { key, amount, day }: what "Undo" would take back
 let addingMore = false;      // done view: the "Add more" buttons are open
 const progressLists = {};    // list id -> { signature, has, update, fail, clearErrors }
+let noteAskedDay = null;     // the day the note dialog last opened by itself
+let noteAuto = false;        // the note dialog is open because the day was just completed
 
 // ---------------------------------------------------------------------------------------
 // Small render helpers
@@ -174,6 +177,13 @@ function renderDone() {
   if (hasPhoto) {
     $('done-photo').src = photoUrl(s.photo_path);
   }
+
+  // Today's public note, quietly under the photo. An older database sends no note.
+  const canNote = 'note' in s;
+  $('done-note-row').hidden = !canNote;
+  $('done-note').hidden = !s.note;
+  $('done-note').textContent = s.note ? `“${s.note}”` : '';
+  $('note-open').textContent = s.note ? 'Edit note' : 'Add a note';
 }
 
 // The closing view, after the athlete's last day: final points and place, then days.
@@ -434,6 +444,7 @@ $('did-it').addEventListener('click', async () => {
       showError('done-error',
         'The photo did not upload. Your check-in counts. You can add the photo again.');
     }
+    askForNote();
   } catch (error) {
     showError('todo-error', error.message);
     if (['challenge_over', 'not_started'].includes(error.code)) {
@@ -499,6 +510,7 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 
   if (completed) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    askForNote();
     await attachPendingPhoto();
   }
   return true;
@@ -523,6 +535,154 @@ async function attachPendingPhoto() {
 $('more-open').addEventListener('click', () => {
   addingMore = !addingMore;
   renderProgress();
+});
+
+// ---------------------------------------------------------------------------------------
+// Today's note: one public line of up to 140 characters, once the day is logged
+// ---------------------------------------------------------------------------------------
+
+// Characters as the database counts them: code points, so an emoji counts once.
+function noteLength(text) {
+  return [...text].length;
+}
+
+// The start of `text`, at most `count` code points long, never ending inside an emoji.
+function cutNote(text, count) {
+  const pieces = typeof Intl.Segmenter === 'function'
+    ? [...new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)]
+      .map((piece) => piece.segment)
+    : [...text];
+
+  let kept = '';
+  let used = 0;
+  for (const piece of pieces) {
+    used += noteLength(piece);
+    if (used > count) {
+      break;
+    }
+    kept += piece;
+  }
+  return kept;
+}
+
+// Keeps the field to one line of NOTE_MAX characters. Text that does not fit is dropped
+// where it was typed or pasted, so the rest of the note stays as it was.
+function limitNote() {
+  const field = $('note-text');
+  // Line breaks and other control characters become spaces, one for one, so the caret
+  // keeps its place. The database collapses the spaces.
+  const flat = field.value.replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ');
+  let value = flat;
+  let caret = field.selectionEnd;
+
+  if (noteLength(flat) > NOTE_MAX) {
+    const after = flat.slice(caret);
+    const room = NOTE_MAX - noteLength(after);
+    const before = room >= 0 ? cutNote(flat.slice(0, caret), room) : '';
+    value = room >= 0 ? before + after : cutNote(flat, NOTE_MAX);
+    caret = room >= 0 ? before.length : value.length;
+  }
+
+  if (value !== field.value) {
+    field.value = value;
+    field.setSelectionRange(caret, caret);
+  }
+
+  const left = NOTE_MAX - noteLength(value);
+  $('note-count').textContent = `${left}`;
+  $('note-count').classList.toggle('low', left <= 10);
+
+  // The field grows with the note, so all of it stays in view.
+  field.style.height = 'auto';
+  field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+}
+
+function openNote({ auto = false } = {}) {
+  const hasPhoto = Boolean(state.photo_path || pendingPhoto);
+  noteAuto = auto;
+
+  $('note-help').textContent = hasPhoto
+    ? 'One line, shown under your photo on the leaderboard.'
+    : 'One line, shown on the leaderboard, with your photo if you add one.';
+  $('note-text').value = state.note || '';
+  $('note-skip').textContent = auto ? 'Skip' : 'Cancel';
+  showError('note-error', '');
+
+  $('note-dialog').showModal();
+  limitNote();
+  const end = $('note-text').value.length;
+  $('note-text').setSelectionRange(end, end);
+}
+
+// Right after the day is completed, once a day, unless there is a note already.
+function askForNote() {
+  const s = state;
+  if (!('note' in s) || s.note || !s.checked_in_today || noteAskedDay === s.today
+    || $('note-dialog').open) {
+    return;
+  }
+  noteAskedDay = s.today;
+  openNote({ auto: true });
+}
+
+$('note-open').addEventListener('click', () => openNote());
+$('note-skip').addEventListener('click', () => $('note-dialog').close());
+
+$('note-text').addEventListener('input', (event) => {
+  if (!event.isComposing) {
+    limitNote();
+  }
+});
+$('note-text').addEventListener('compositionend', limitNote);
+
+// One line: Enter posts.
+$('note-text').addEventListener('keydown', (event) => {
+  if (event.key === 'Enter' && !event.isComposing) {
+    event.preventDefault();
+    $('note-form').requestSubmit();
+  }
+});
+
+// Opened by itself, the dialog leaves the keyboard focus next to the photo button, so a
+// photo is one step away.
+$('note-dialog').addEventListener('close', () => {
+  if (!noteAuto) {
+    return;
+  }
+  noteAuto = false;
+  const next = $('done-photo-add').hidden ? $('note-open') : $('photo-late');
+  if (!next.closest('[hidden]')) {
+    next.focus({ preventScroll: true });
+  }
+});
+
+$('note-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('note-post');
+  const note = $('note-text').value.replace(/\s+/g, ' ').trim();
+
+  // Nothing changed: nothing to save.
+  if (note === (state.note || '')) {
+    $('note-dialog').close();
+    return;
+  }
+
+  button.disabled = true;
+  button.textContent = 'Posting…';
+  showError('note-error', '');
+
+  try {
+    accept(await api.setNote(token, note));
+    $('note-dialog').close();
+  } catch (error) {
+    showError('note-error', error.message);
+    if (['challenge_over', 'not_started'].includes(error.code)) {
+      load();
+    }
+  }
+
+  button.textContent = 'Post';
+  button.disabled = false;
 });
 
 // ---------------------------------------------------------------------------------------

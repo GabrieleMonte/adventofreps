@@ -244,6 +244,23 @@ begin
   perform check_in(tb);
   perform check_in(td);
 
+  -- A note about the day: only once the day is logged, one line of up to 140 characters.
+  perform pg_temp.expect_error(format('select set_note(%L, %L)',
+    (select token from participants where email = 'cy@example.com'), 'Too early'), 'not_logged');
+  s := set_note(ta, E'  Cold   run,\n warm   heart.  ');
+  assert s->>'note' = 'Cold run, warm heart.', 'the note is trimmed and collapsed to one line';
+  perform pg_temp.expect_error(
+    format('select set_note(%L, %L)', ta, repeat('x', 141)), 'bad_note');
+  perform pg_temp.expect_error(
+    format('select set_note(%L, %L)', ta, E'bell\u0007'), 'bad_note');
+  perform pg_temp.expect_error($q$select set_note('nope', 'x')$q$, 'unknown_token');
+  s := set_note(ta, repeat('é', 140));
+  assert char_length(s->>'note') = 140, '140 characters fit, accents included';
+  assert set_note(ta, '   ')->'note' = 'null'::jsonb, 'an empty note clears it';
+  assert (get_me(ta)->>'points')::int = 1, 'a note changes nothing else';
+  perform set_note(ta, 'Cold run, warm heart.');
+  perform set_note(td, 'No photo today.');
+
   -- A change during the challenge starts tomorrow; today keeps its commitment.
   s := change_commitment(ta, null, 200, 150);
   assert (s->'commitment'->>'miles')::numeric = 4, 'today still on the old commitment';
@@ -260,7 +277,13 @@ begin
   assert not l ? 'remaining' and not l ? 'standing' and not l ? 'out' and not l ? 'curve',
     'the leaderboard no longer speaks of elimination';
   assert (l->>'signup_open')::boolean, 'sign-up open all of day 1';
-  assert jsonb_array_length(l->'photos') = 1, 'one photo';
+  assert jsonb_array_length(l->'photos') = 2, 'one photo, and one note without a photo';
+  assert (select count(*) from jsonb_array_elements(l->'photos') f
+          where f->>'name' = 'Ada L' and f->>'note' = 'Cold run, warm heart.'
+            and f->>'photo_path' is not null) = 1, 'the note goes with the photo';
+  assert (select count(*) from jsonb_array_elements(l->'photos') f
+          where f->>'name' = 'Dee' and f->>'note' = 'No photo today.'
+            and f->'photo_path' = 'null'::jsonb) = 1, 'a note alone is listed too';
   assert (select array_agg(a->>'name' order by o) from jsonb_array_elements(l->'athletes')
           with ordinality as t (a, o)) = array['Ada L', 'Dee', 'Bob', 'Cy'],
     'highest score first, then by name';

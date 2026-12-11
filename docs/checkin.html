@@ -126,6 +126,11 @@
           <p class="caption muted" style="margin-top:8px">Optional. Photos are visible to everyone
             on the leaderboard.</p>
         </div>
+        <div id="done-note-row" class="stack-s" hidden>
+          <p class="day-note" id="done-note" hidden></p>
+          <p class="small"><button class="linklike" id="note-open" type="button"
+                     aria-haspopup="dialog">Add a note</button></p>
+        </div>
         <p class="notice" id="done-error" role="alert" hidden></p>
 
         <p data-fill="next"></p>
@@ -208,6 +213,26 @@
       <span><a href="leaderboard.html">Leaderboard</a> &middot; <a href="rules.html">Rules</a></span>
     </footer>
   </div>
+
+  <!-- A one-line public note about today, offered once the day is logged -->
+  <dialog class="note-dialog" id="note-dialog" aria-labelledby="note-title"
+          aria-describedby="note-help">
+    <form id="note-form" class="stack" novalidate>
+      <h2 id="note-title">Anything to say about today?</h2>
+      <div class="field">
+        <p class="hint" id="note-help">One line, shown under your photo on the leaderboard.</p>
+        <textarea id="note-text" rows="3" autocomplete="off" enterkeyhint="send"
+                  aria-labelledby="note-title" aria-describedby="note-help note-count"
+                  autofocus></textarea>
+        <p class="note-count caption muted num" id="note-count">140</p>
+      </div>
+      <p class="notice" id="note-error" role="alert" hidden></p>
+      <div class="note-actions">
+        <button class="btn" id="note-post" type="submit">Post</button>
+        <button class="btn ghost" id="note-skip" type="button">Skip</button>
+      </div>
+    </form>
+  </dialog>
 
   <input id="photo-input" type="file" accept="image/*" hidden>
   <script type="module" src="assets/js/checkin.js"></script>

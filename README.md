@@ -6,7 +6,9 @@ Pick running, push-ups or sit-ups and log every day. Two things are counted. Day
 counts when the full target is reached before the athlete's midnight; a missed day cannot be
 made up. Points: everything logged scores, `round(100 * sqrt(amount / benchmark))` per
 activity per day with benchmarks of 1 mile, 50 push-ups and 100 sit-ups, so each benchmark
-is worth 100 and four times the work is worth twice the points. Most points wins.
+is worth 100 and four times the work is worth twice the points. Most points wins. After
+logging a day, an athlete can add a public note of up to 140 characters, shown under their
+photo on the leaderboard.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
@@ -21,8 +23,8 @@ Live site: https://gabrielemontefalcone.com/adventofreps/
 | Tests | `tests/` | Rule checks for the database and the jobs. |
 
 The pages have no build step. They call the public database functions (`sign_up`, `get_me`,
-`check_in`, `log_progress`, `change_commitment`, `set_timezone`, `set_pin`, `log_in`,
-`leaderboard`) with Supabase's publishable key. Row level
+`check_in`, `log_progress`, `set_note`, `change_commitment`, `set_timezone`, `set_pin`,
+`log_in`, `leaderboard`) with Supabase's publishable key. Row level
 security blocks every direct table read, so emails and personal links never leave the
 database. A day belongs to an athlete only if the database receives the check-in, or the
 last piece of progress that completes the target, before midnight in the athlete's own

@@ -31,6 +31,8 @@ const MESSAGES = {
     + 'up to 30 miles and 2,000 reps a day.',
   bad_tz: 'Pick one of the five time zones.',
   bad_photo: 'That photo could not be attached.',
+  not_logged: 'Log today first, then add a note.',
+  bad_note: 'Keep it to one line of 140 characters or fewer.',
   photo_failed: 'The photo did not upload.',
   not_configured: 'The site is not connected to its database yet.',
   network: 'No connection. Check your signal and try again.',
@@ -107,6 +109,8 @@ export const api = {
   }),
   // Switches zone from the athlete's next day. Their current zone cancels a pending switch.
   setTimezone: (token, tz) => rpc('set_timezone', { p_token: token, p_tz: tz }),
+  // Today's public note, once today is logged. An empty note clears it.
+  setNote: (token, note) => rpc('set_note', { p_token: token, p_note: note }),
   leaderboard: () => rpc('leaderboard'),
 };
 
