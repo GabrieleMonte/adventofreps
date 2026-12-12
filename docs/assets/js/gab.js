@@ -1310,12 +1310,12 @@ function fade(node, from, to, length) {
 }
 
 // ---------------------------------------------------------------------------------------
-// Local preview only (localhost / 127.0.0.1): ?gab=1 adds a button that plays him,
-// ?gab=still the reduced-motion version, ?gab=sheet shows every frame enlarged.
+// Preview (also on the live site; it only plays the animation and changes no data):
+// ?gab=1 adds a button that plays him, ?gab=still the reduced-motion version, ?gab=sheet
+// shows every frame enlarged.
 // ---------------------------------------------------------------------------------------
 
-const LOCAL = ['localhost', '127.0.0.1'].includes(location.hostname);
-const PREVIEW = LOCAL ? new URLSearchParams(location.search).get('gab') : null;
+const PREVIEW = new URLSearchParams(location.search).get('gab');
 const FORCE_STILL = PREVIEW === 'still';
 
 if (PREVIEW === 'sheet') {

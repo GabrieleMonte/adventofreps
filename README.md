@@ -82,9 +82,9 @@ follow. A tap anywhere or Esc sends him away early, the speaker button mutes him
 device (`aor_gab_muted` in localStorage), and with reduced motion he only appears and fades.
 Everything lives in `docs/assets/js/gab.js`; the page works the same without it.
 
-To see him locally without completing a day, open `checkin.html?gab=1` on `localhost` or
-`127.0.0.1` and press "Preview Gab" (`?gab=still` for the reduced-motion version,
-`?gab=sheet` for every frame enlarged). These switches do nothing on the live site.
+To see him without completing a day, open `checkin.html?gab=1` and press "Preview Gab"
+(`?gab=still` for the reduced-motion version, `?gab=sheet` for every frame enlarged). These
+switches also work on the live site; they only play the animation and change no data.
 
 **Recordings.** The lines are listed in `LINES` at the top of `gab.js`, each with its text and
 its file in `docs/assets/audio/`. One is picked at random each time, never the last one heard.
