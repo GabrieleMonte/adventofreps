@@ -1,10 +1,10 @@
-// Stories: the photo wall full screen, one athlete's day at a time. A photo (or the note,
-// or the song's cover, on a plain card), the athlete, the day and its numbers on top, the
-// song and the note at the bottom. A story with a song plays its 15 seconds and then moves
-// on; one without lasts STILL_MS. Tap the right of the card for the next story, the left
-// for the one before; press and hold to pause; swipe down, the X or Esc to close; arrow
-// keys on a keyboard. Built entirely here, so a page cached from before stories needs no
-// markup for it.
+// Stories: the leaderboard's stories full screen, one athlete's day at a time. A photo (or
+// the note, or the song's cover, on a plain card), the athlete, the day and its numbers on
+// top, the song and the note at the bottom. A story with a song plays its 15 seconds and
+// then moves on; one without lasts STILL_MS. Tap the right of the card for the next story,
+// the left for the one before; press and hold to pause; swipe down, the X or Esc to close;
+// arrow keys on a keyboard. Built entirely here, so a page cached from before stories needs
+// no markup for it.
 
 import {
   artworkAt, holdSong, playSong, preloadSong, setSongMuted, songProgress, songStrip, stopSong,
@@ -43,6 +43,7 @@ let at = { group: 0, item: 0 };
 let opener = null;               // the element to focus again on close
 let savedOverflow = '';
 let muted = false;
+let hooks = {};                  // { onShow(story), onClose() } of the current opening
 
 // The clock of the story in view.
 let mode = 'still';              // 'still' (timed) or 'sound' (follows the song)
@@ -131,7 +132,10 @@ function build() {
 // Opens the stories. `days`: [{ title, items }], newest day first; each item is
 // { key, name, image (URL or null), note, song (a clean song or null), stats (one line) }.
 // Starts at item `item` of day `day`. `from` is the element to focus again on close.
-export function openStories(days, { day = 0, item = 0, from = null } = {}) {
+// `onShow(story)` is called for every story put in view, `onClose()` once the stories close.
+export function openStories(days, {
+  day = 0, item = 0, from = null, onShow = null, onClose = null,
+} = {}) {
   groups = days.filter((group) => group.items.length > 0);
   if (groups.length === 0) {
     return;
@@ -146,8 +150,9 @@ export function openStories(days, { day = 0, item = 0, from = null } = {}) {
   };
   at.item = Math.min(Math.max(0, item), groups[at.group].items.length - 1);
   opener = from || document.activeElement;
+  hooks = { onShow, onClose };
 
-  // The mute button keeps its setting from one opening to the next; the wall is never muted.
+  // The mute button keeps its setting from one opening to the next; the page is never muted.
   setSongMuted(muted);
   if (!ui.dialog.open) {
     savedOverflow = document.documentElement.style.overflow;
@@ -178,6 +183,10 @@ export function closeStories() {
     opener.focus({ preventScroll: true });
   }
   opener = null;
+
+  const closed = hooks.onClose;
+  hooks = {};
+  closed?.();
 }
 
 // The next (+1) or previous (-1) story. Past the last story of a day come the stories of the
@@ -320,6 +329,7 @@ function show() {
   }
 
   preload(upcoming());
+  hooks.onShow?.(story);
 }
 
 // The song cannot play: the story stays as a still.

@@ -71,10 +71,8 @@
         <p class="caption muted">One line per athlete. Tap a name in the list to follow its line.</p>
       </section>
 
-      <section id="wall-section" class="stack-s" hidden>
-        <h2>Photo wall</h2>
-        <div id="wall"></div>
-      </section>
+      <!-- Stories: filled in by leaderboard.js. -->
+      <section id="stories-section" class="stack-s" hidden></section>
     </main>
 
     <footer class="foot">
@@ -83,6 +81,8 @@
     </footer>
   </div>
 
+  <!-- Only for a leaderboard.js cached from before the stories, which stops without this
+       element. Safe to delete a day after release. -->
   <dialog class="lightbox" id="lightbox">
     <img id="lightbox-img" alt="">
     <p id="lightbox-caption"></p>

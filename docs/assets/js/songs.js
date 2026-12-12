@@ -1,7 +1,7 @@
 // Songs: a track from Apple's public iTunes catalogue with each day. This module searches the
 // catalogue, checks a song the way the database does (aor_clean_song in supabase/schema.sql),
-// plays a day's 15 seconds and builds the song strip used on the check-in page, the photo
-// wall and the stories.
+// plays a day's 15 seconds and builds the song strip used on the check-in page and in the
+// stories.
 //
 // One <audio> element plays for the whole page, so only one song is ever heard at a time,
 // and iOS keeps it unlocked once a tap has started it. Nothing plays without a tap.

@@ -15,8 +15,8 @@ in the git-ignored `supabase/private/` folder, never in this public repository: 
 `supabase/private/day_rules.sql` after the schema. Most points wins. After
 logging a day, an athlete can add a public note of up to 140 characters and a song (15
 seconds of a track's Apple Music preview, found with Apple's public iTunes Search API), shown
-under their photo on the leaderboard. A tap on the photo wall opens the day's stories, full
-screen, each song playing its 15 seconds.
+with their photo in the leaderboard's stories: a ring for each athlete who posted today and a
+tile for each earlier day, full screen on a tap, each song playing its 15 seconds.
 Big moves (from December 13) move points between athletes, each measured against the
 athlete's own target day (what their daily target is worth in points): one heist each (10%
 of the score of someone above), duels for 100, 200 or 300 points, and a final wager on

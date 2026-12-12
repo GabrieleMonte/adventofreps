@@ -1,9 +1,10 @@
 // Leaderboard: the ranked list, the big moves feed, the day-by-day chart (points or days) and
-// the photo wall, where each day's note and song sit under its photo, or on a card of its
-// own. A tap on the wall opens the stories (stories.js).
+// the stories: a round picture for each athlete who posted on the header's day, then a tile
+// for each other day. A tap plays them full screen (stories.js). Which stories this device
+// has already shown is kept in its localStorage only.
 
 import { api, photoUrl, readToken, storedName } from './api.js';
-import { artworkAt, cleanSong, songStrip } from './songs.js';
+import { artworkAt, cleanSong } from './songs.js';
 import { openStories } from './stories.js';
 import {
   ACTIVITIES, barWidth, chosen, describeProgress, describeShort, el, formatAmount, formatCount,
@@ -13,6 +14,10 @@ import {
 const REFRESH_MS = 60000;
 const FEED_SHORT = 8;        // recent big moves shown before "Show all"
 const SVG_NS = 'http://www.w3.org/2000/svg';
+
+const SEEN_KEY = 'aor_seen_stories';   // localStorage: ["<public_id>:<YYYY-MM-DD>", ...]
+const SEEN_DAYS = 10;        // days before the header's day that a seen story is remembered
+const SEEN_MAX = 400;        // most entries kept, whatever their days
 
 // Chart styling, after the paper-figure style: thin spines, inward ticks on all four
 // sides, minor ticks, serif labels. Every athlete's line is drawn in the muted colour at
@@ -49,6 +54,12 @@ let picked;
 let pinnedDay = null;        // the day a finger left the chart's cursor on
 let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
 let feedAll = false;         // every recent big move is shown, not only the latest
+
+// The stories by day, newest day first: [{ day, day_number, title, items: [story] }], and
+// the index of the header's day among them (-1 when it has none). See buildStories().
+let stories = { days: [], today: -1 };
+let seen = new Set();        // keys of the stories this device has shown
+let openedFrom = null;       // data-opener of the control that opened the stories
 
 function pickedName() {
   const name = picked === undefined ? storedName() : picked;
@@ -122,18 +133,28 @@ function renderHead() {
   $('head').hidden = false;
 }
 
+// The athlete's photo of their own day, or their initial. With a story on the header's day
+// (else on their own day, which can differ by a few hours), it wears a ring and plays it.
 function avatar(person) {
-  if (person.photo_path) {
-    const image = el('img', {
-      class: 'avatar', src: photoUrl(person.photo_path), loading: 'lazy',
-      alt: `${person.name} today`,
-    });
-    return el('button', {
-      class: 'avatar-btn', type: 'button', 'aria-label': `Open ${person.name}'s photo`,
-      onclick: () => openPhoto(person.photo_path, `${person.name} · today`),
-    }, image);
+  const at = athleteStory(person);
+  const face = person.photo_path
+    ? el('img', {
+      class: 'avatar', src: photoUrl(person.photo_path), loading: 'lazy', decoding: 'async',
+      alt: at ? '' : `${person.name} today`,
+    })
+    : el('span', { class: 'avatar', 'aria-hidden': 'true' }, initial(person.name));
+  if (!at) {
+    return face;
   }
-  return el('span', { class: 'avatar', 'aria-hidden': 'true' }, [...person.name][0] || '?');
+
+  const story = stories.days[at.day].items[at.item];
+  const watched = seen.has(story.key);
+  const key = `athlete:${person.public_id}`;
+  return el('button', {
+    class: `avatar-btn${watched ? ' seen' : ''}`, type: 'button', 'data-opener': key,
+    'aria-label': `Watch ${person.name}'s story${watched ? ', seen' : ''}`,
+    onclick: (event) => playStories(at.day, at.item, event.currentTarget, key),
+  }, face);
 }
 
 // "IT" for an athlete who is not on the header's clock, with their own day number when it
@@ -335,28 +356,69 @@ $('feed-more')?.addEventListener('click', () => {
 });
 
 // ---------------------------------------------------------------------------------------
-// Photo wall and lightbox
+// Stories: today's circles, a tile for each other day, and what this device has seen
 // ---------------------------------------------------------------------------------------
 
-function openPhoto(path, caption, note = null) {
-  $('lightbox-img').src = photoUrl(path);
-  $('lightbox-img').alt = caption;
-  $('lightbox-caption').replaceChildren(caption,
-    note ? el('span', { class: 'wall-note' }, note) : '');
-  $('lightbox').showModal();
+function initial(name) {
+  return [...(name || '')][0] || '?';
 }
 
-$('lightbox').addEventListener('click', () => $('lightbox').close());
+// "Dec 10"
+function shortDate(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d))
+    .toLocaleDateString('en-US', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+}
 
-// One athlete's day as a story: what the wall shows of it, plus the day's numbers.
+// The ISO day `count` days before `iso`.
+function daysBefore(iso, count) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d - count)).toISOString().slice(0, 10);
+}
+
+// The oldest day whose seen stories are remembered, or null without a header's day.
+function seenCutoff() {
+  return typeof board?.today === 'string' ? daysBefore(board.today, SEEN_DAYS) : null;
+}
+
+// The stories this device has shown. A browser that refuses storage sees every story as new.
+function readSeen() {
+  try {
+    const list = JSON.parse(localStorage.getItem(SEEN_KEY) || '[]');
+    return new Set(Array.isArray(list)
+      ? list.filter((key) => typeof key === 'string' && /:\d{4}-\d\d-\d\d$/.test(key)) : []);
+  } catch (error) {
+    return new Set();
+  }
+}
+
+// Remembers a story as shown, and forgets those older than SEEN_DAYS (the key ends with its
+// day), keeping at most SEEN_MAX.
+function markSeen(key) {
+  if (seen.has(key)) {
+    return;
+  }
+  seen = readSeen();
+  seen.add(key);
+  const cutoff = seenCutoff();
+  const kept = [...seen].filter((one) => !cutoff || one.slice(-10) >= cutoff).slice(-SEEN_MAX);
+  seen = new Set(kept);
+  try {
+    localStorage.setItem(SEEN_KEY, JSON.stringify(kept));
+  } catch (error) {
+    // Storage full or refused: the rings forget on the next visit, nothing else changes.
+  }
+}
+
+// One athlete's day as a story. `key` names it for the seen marks and the song player.
 function storyOf(photo) {
-  const song = cleanSong(photo.song);
   return {
-    key: `${photo.public_id || photo.name}|${photo.day}`,
+    key: `${photo.public_id || photo.name}:${photo.day}`,
+    who: photo.public_id || null,
     name: photo.name,
     image: photo.photo_path ? photoUrl(photo.photo_path) : null,
     note: photo.note || null,
-    song,
+    song: cleanSong(photo.song),
     stats: dayStats(photo),
   };
 }
@@ -383,91 +445,214 @@ function dayStats(photo) {
   return parts.join(' · ');
 }
 
-// The wall's days, newest first, each with its posts newest first: [{ day, title, photos }].
-function wallDays() {
+// Groups the days with a photo, a note or a song, newest day first, each newest post first.
+// On the header's day the stories not yet seen here come first, as on Instagram, so its
+// circles and the stories they play run in the same order.
+function buildStories() {
+  seen = readSeen();
   const byDay = new Map();
-  const photos = board.photos.filter((photo) => photo.photo_path || photo.note
-    || cleanSong(photo.song));
-  for (const photo of photos) {
-    if (!byDay.has(photo.day)) {
-      byDay.set(photo.day, []);
+  for (const photo of Array.isArray(board.photos) ? board.photos : []) {
+    if (!photo.photo_path && !photo.note && !cleanSong(photo.song)) {
+      continue;
     }
-    byDay.get(photo.day).push(photo);
+    if (!byDay.has(photo.day)) {
+      byDay.set(photo.day, {
+        day: photo.day,
+        day_number: photo.day_number,
+        title: `Day ${photo.day_number} · ${formatDate(photo.day, false)}`,
+        items: [],
+      });
+    }
+    byDay.get(photo.day).items.push(storyOf(photo));
   }
-  return [...byDay.entries()].map(([day, list]) => ({
-    day,
-    title: `Day ${list[0].day_number} · ${formatDate(day, false)}`,
-    photos: list,
-  }));
+
+  const days = [...byDay.values()];
+  const today = board.phase === 'during' ? days.findIndex((g) => g.day === board.today) : -1;
+  if (today >= 0) {
+    const items = days[today].items;
+    days[today].items = [
+      ...items.filter((story) => !seen.has(story.key)),
+      ...items.filter((story) => seen.has(story.key)),
+    ];
+  }
+  stories = { days, today };
 }
 
-// "Watch today's stories", over the wall, while the header's day has any. Built here, so a
-// page cached from before the stories does without it.
-function storiesButton() {
-  let button = $('stories-open');
-  if (!button && $('wall')) {
-    button = el('button', { class: 'btn ghost stories-open', id: 'stories-open', type: 'button' },
-      el('span', { class: 'stories-ring', 'aria-hidden': 'true' }), 'Watch today’s stories');
-    $('wall').before(button);
+// Where an athlete's current story is, { day, item }, or null: on the header's day, else on
+// their own day.
+function athleteStory(person) {
+  if (!person.public_id || board.phase !== 'during') {
+    return null;
   }
-  return button;
+  const find = (day) => {
+    const item = day >= 0
+      ? stories.days[day].items.findIndex((story) => story.who === person.public_id) : -1;
+    return item >= 0 ? { day, item } : null;
+  };
+  return find(stories.today)
+    || find(stories.days.findIndex((group) => group.day_number === person.day_number));
 }
 
-function renderWall() {
-  if (!$('wall') || !$('wall-section')) {
+// Plays the stories from item `item` of day `day`, on through the days before it. `key` is
+// the data-opener of the control, to give it the focus back once it has been redrawn.
+function playStories(day, item, from, key) {
+  openedFrom = key;
+  openStories(stories.days, {
+    day, item, from,
+    onShow: (story) => markSeen(story.key),
+    onClose: storiesClosed,
+  });
+}
+
+// The rings follow what was just watched, without asking the database again.
+function storiesClosed() {
+  if (!board) {
     return;
   }
-  const days = wallDays();
-  const stories = days.map((group) => ({
-    title: group.title, items: group.photos.map(storyOf),
-  }));
-  const open = (day, item, from) => openStories(stories, { day, item, from });
+  buildStories();
+  renderAthletes();
+  renderStories();
 
-  $('wall').replaceChildren(...days.map((group, dayIndex) => el('div',
-    { class: 'wall-day' },
-    el('p', { class: 'label' }, group.title),
-    el('div', { class: 'wall' }, group.photos.map((photo, itemIndex) => {
-      const story = stories[dayIndex].items[itemIndex];
-      const caption = `${photo.name} · day ${photo.day_number}`;
-      const note = photo.note ? `“${photo.note}”` : null;
-      const opener = (child, label) => el('button', {
-        class: 'wall-open', type: 'button', 'aria-label': label,
-        onclick: (event) => open(dayIndex, itemIndex, event.currentTarget),
-      }, child);
+  const back = openedFrom
+    && document.querySelector(`[data-opener="${CSS.escape(openedFrom)}"]`);
+  if (back && (!document.activeElement || document.activeElement === document.body)) {
+    back.focus();
+  }
+  openedFrom = null;
+}
 
-      // The photo; else the note alone in the photo's place; else the song's cover.
-      let media;
-      if (photo.photo_path) {
-        media = opener(
-          el('img', { src: photoUrl(photo.photo_path), loading: 'lazy', alt: caption }),
-          `Open the stories at ${caption}`);
-      } else if (note) {
-        media = opener(el('span', { class: 'wall-text' }, note),
-          `Open the stories at ${caption}: ${note}`);
-      } else {
-        media = opener(el('img', {
-          class: 'wall-art', src: artworkAt(story.song, 600), loading: 'lazy',
-          alt: `${story.song.title} by ${story.song.artist}`,
-        }), `Open the stories at ${caption}`);
-      }
+// Left and right arrows (Home, End) move along a row of buttons; focus scrolls it.
+function arrowKeys(row) {
+  row.addEventListener('keydown', (event) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1, Home: -Infinity, End: Infinity }[event.key];
+    const buttons = [...row.querySelectorAll('button')];
+    const index = buttons.indexOf(document.activeElement);
+    if (!step || index < 0) {
+      return;
+    }
+    event.preventDefault();
+    buttons[Math.max(0, Math.min(buttons.length - 1, index + step))].focus();
+  });
+}
 
-      return el('figure', {},
-        media,
-        story.song && songStrip(story.song, { key: story.key }),
-        el('figcaption', {}, caption,
-          note && photo.photo_path && el('span', { class: 'wall-note' }, note)));
-    })))));
+// The section's parts, built here so that a page cached from before the stories (with its
+// photo wall, or no section at all) gets them too. Null when the page has no <main>.
+let storyUi = null;
 
-  // Today's stories: the header's day, when it has any.
-  const today = board.phase === 'during'
-    ? days.findIndex((group) => group.day === board.today) : -1;
-  const button = storiesButton();
-  if (button) {
-    button.hidden = today < 0;
-    button.onclick = () => open(today, 0, button);
+function storyParts() {
+  if (storyUi?.section.isConnected) {
+    return storyUi;
+  }
+  let section = $('stories-section');
+  if (!section) {
+    section = el('section', { id: 'stories-section', class: 'stack-s', hidden: true });
+    const wall = $('wall-section');
+    const main = document.querySelector('main');
+    if (wall) {
+      wall.replaceWith(section);
+    } else if (main) {
+      main.append(section);
+    } else {
+      return null;
+    }
   }
 
-  $('wall-section').hidden = days.length === 0;
+  const parts = {
+    section,
+    tray: el('ul', { class: 'story-tray', 'aria-label': 'Today’s stories' }),
+    none: el('p', { class: 'small muted' }, 'No stories yet today.'),
+    daysLabel: el('p', { class: 'label', id: 'story-days-label' }),
+    days: el('ul', { class: 'story-days', 'aria-labelledby': 'story-days-label' }),
+  };
+  parts.daysBlock = el('div', { class: 'stack-s' }, parts.daysLabel, parts.days);
+  section.setAttribute('aria-labelledby', 'stories-title');
+  section.replaceChildren(el('h2', { id: 'stories-title' }, 'Stories'),
+    parts.tray, parts.none, parts.daysBlock);
+  arrowKeys(parts.tray);
+  arrowKeys(parts.days);
+  storyUi = parts;
+  return parts;
+}
+
+// A circle on today's row: the photo, else the song's cover, else the initial on a card.
+function storyCircle(story, index) {
+  const letter = () => el('span', { class: 'story-thumb', 'aria-hidden': 'true' },
+    initial(story.name));
+  const source = story.image || (story.song ? artworkAt(story.song, 160) : null);
+  const thumb = source
+    ? el('img', {
+      class: 'story-thumb', src: source, alt: '', loading: 'lazy', decoding: 'async',
+      onerror: (event) => event.currentTarget.replaceWith(letter()),
+    })
+    : letter();
+
+  const watched = seen.has(story.key);
+  const key = `circle:${story.key}`;
+  return el('li', {}, el('button', {
+    class: `story-circle${watched ? ' seen' : ''}`, type: 'button', 'data-opener': key,
+    'aria-label': `Watch ${story.name}'s story${watched ? ', seen' : ''}`,
+    onclick: (event) => playStories(stories.today, index, event.currentTarget, key),
+  },
+  el('span', { class: 'story-ring', 'aria-hidden': 'true' }, thumb),
+  el('span', { class: 'story-label', 'aria-hidden': 'true' }, story.name)));
+}
+
+// A tile for another day: its latest photo, else its latest note on a card, with the date
+// and the number of stories. A dot while some of it is new here.
+function dayTile(group, index) {
+  const cover = group.items.find((story) => story.image);
+  const note = group.items.find((story) => story.note)?.note;
+  const plainFace = () => el('span', { class: 'story-day-note', 'aria-hidden': 'true' },
+    note ? `“${note}”` : `Day ${group.day_number}`);
+  const face = cover
+    ? el('img', {
+      class: 'story-day-cover', src: cover.image, alt: '', loading: 'lazy', decoding: 'async',
+      onerror: (event) => event.currentTarget.replaceWith(plainFace()),
+    })
+    : plainFace();
+
+  const count = group.items.length;
+  const cutoff = seenCutoff();
+  const fresh = (!cutoff || group.day >= cutoff)
+    && group.items.some((story) => !seen.has(story.key));
+  const date = formatDate(group.day, false);
+  const label = count === 1 ? `Watch the story from ${date}`
+    : `Watch the ${count} stories from ${date}`;
+  const key = `day:${group.day}`;
+
+  return el('li', {}, el('button', {
+    class: 'story-day', type: 'button', 'data-opener': key,
+    'aria-label': `${label}${fresh ? ', some new' : ''}`,
+    onclick: (event) => playStories(index, 0, event.currentTarget, key),
+  },
+  face,
+  fresh && el('span', { class: 'story-day-new', 'aria-hidden': 'true' }),
+  el('span', { class: 'story-day-text', 'aria-hidden': 'true' },
+    el('b', {}, shortDate(group.day)), plural(count, 'story', 'stories'))));
+}
+
+function renderStories() {
+  const ui = storyParts();
+  if (!ui) {
+    return;
+  }
+  const { days, today } = stories;
+
+  ui.tray.replaceChildren(...(today >= 0 ? days[today].items.map(storyCircle) : []));
+  ui.tray.hidden = today < 0;
+  ui.none.hidden = today >= 0 || board.phase !== 'during';
+
+  // Every other day, newest first. During the challenge a zone ahead of Central can already
+  // have stories on the next day.
+  const others = days.map((group, index) => ({ group, index }))
+    .filter(({ index }) => index !== today);
+  const ahead = others.some(({ group }) => group.day > board.today);
+  ui.daysLabel.textContent = board.phase !== 'during' ? 'Every day'
+    : ahead ? 'Other days' : 'Earlier days';
+  ui.days.replaceChildren(...others.map(({ group, index }) => dayTile(group, index)));
+  ui.daysBlock.hidden = others.length === 0;
+
+  ui.section.hidden = days.length === 0;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -999,11 +1184,12 @@ async function load() {
   }
 
   $('loading').hidden = true;
+  buildStories();
   renderHead();
   renderAthletes();
   renderFeed();
   renderChart();
-  renderWall();
+  renderStories();
 }
 
 setInterval(() => {
