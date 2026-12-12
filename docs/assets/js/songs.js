@@ -130,9 +130,11 @@ function fromResult(result) {
 
 // Songs matching `term` from Apple's public search (no key, CORS open). Throws on a network
 // or server failure, and with an AbortError when `signal` aborts.
+// No `media=music`: with it, Apple answers iPhones with a redirect to the Music app
+// (musics://...), which a page cannot follow. `entity=song` alone returns the same songs.
 export async function searchSongs(term, signal) {
   const query = new URLSearchParams({
-    term, media: 'music', entity: 'song', limit: String(SEARCH_LIMIT),
+    term, entity: 'song', limit: String(SEARCH_LIMIT),
   });
   const response = await fetch(`${SEARCH_URL}?${query}`, {
     signal, credentials: 'omit', referrerPolicy: 'no-referrer',
