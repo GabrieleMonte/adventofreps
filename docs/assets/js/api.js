@@ -31,8 +31,9 @@ const MESSAGES = {
     + 'up to 30 miles and 2,000 reps a day.',
   bad_tz: 'Pick one of the five time zones.',
   bad_photo: 'That photo could not be attached.',
-  not_logged: 'Log today first, then add a note.',
+  not_logged: 'Log today first, then add a note or a song.',
   bad_note: 'Keep it to one line of 140 characters or fewer.',
+  bad_song: 'That song could not be saved. Pick another one.',
   heist_used: 'You have already pulled your heist.',
   heist_not_ready: 'Not yet: log today, add a photo and reach 3 times your target day.',
   not_above: 'You can only take points from someone ranked above you.',
@@ -125,6 +126,8 @@ export const api = {
   setTimezone: (token, tz) => rpc('set_timezone', { p_token: token, p_tz: tz }),
   // Today's public note, once today is logged. An empty note clears it.
   setNote: (token, note) => rpc('set_note', { p_token: token, p_note: note }),
+  // Today's song (see songs.js for its fields), once today is logged. Null clears it.
+  setSong: (token, song) => rpc('set_song', { p_token: token, p_song: song }),
   // Big moves. Athletes are named by their public_id (never by name).
   claimHeist: (token, victim) => rpc('claim_heist', { p_token: token, p_victim: victim }),
   // `day` is 'YYYY-MM-DD'; `stake` is 100, 200 or 300.

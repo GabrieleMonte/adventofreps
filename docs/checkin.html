@@ -137,6 +137,11 @@
           <p class="small"><button class="linklike" id="note-open" type="button"
                      aria-haspopup="dialog">Add a note</button></p>
         </div>
+        <div id="done-song-row" class="stack-s" hidden>
+          <div id="done-song"></div>
+          <p class="small"><button class="linklike" id="song-open" type="button"
+                     aria-haspopup="dialog">Add a song</button></p>
+        </div>
         <p class="notice" id="done-error" role="alert" hidden></p>
 
         <p data-fill="next"></p>
@@ -323,6 +328,40 @@
         <button class="btn" id="note-post" type="submit">Post</button>
         <button class="btn ghost" id="note-skip" type="button">Skip</button>
       </div>
+    </form>
+  </dialog>
+
+  <!-- A song with today, offered after the note: 15 seconds of a track's 30-second preview -->
+  <dialog class="note-dialog song-dialog" id="song-dialog" aria-labelledby="song-title"
+          aria-describedby="song-help">
+    <form id="song-form" class="stack-s" novalidate>
+      <h2 id="song-title">A song for today?</h2>
+      <div class="field">
+        <p class="hint" id="song-help">Pick a song and the 15 seconds that go with your day.
+          It plays on the leaderboard when someone taps it.</p>
+        <input id="song-search" type="search" autocomplete="off" autocorrect="off"
+               spellcheck="false" enterkeyhint="search" maxlength="100"
+               placeholder="Search for a song or an artist" aria-label="Search for a song">
+      </div>
+      <p class="caption muted" id="song-status" aria-live="polite" hidden></p>
+      <ul class="song-results" id="song-results" aria-label="Songs found" hidden></ul>
+      <div id="song-pick" class="song-pick stack-s" hidden>
+        <div id="song-chosen"></div>
+        <div class="field">
+          <label class="label" for="song-start">Your 15 seconds</label>
+          <input id="song-start" type="range" min="0" max="15" step="1" value="0"
+                 aria-describedby="song-window">
+          <p class="caption muted num" id="song-window">0:00 to 0:15</p>
+        </div>
+      </div>
+      <p class="notice" id="song-error" role="alert" hidden></p>
+      <div class="note-actions">
+        <button class="btn" id="song-save" type="submit">Save</button>
+        <button class="btn ghost" id="song-skip" type="button">Skip</button>
+      </div>
+      <p id="song-remove-row" hidden><button class="linklike small" id="song-remove"
+                 type="button">Remove the song</button></p>
+      <p class="caption muted">Song previews courtesy of Apple Music.</p>
     </form>
   </dialog>
 

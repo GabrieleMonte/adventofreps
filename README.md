@@ -13,8 +13,10 @@ on Christmas Eve or Christmas Day 100); and theme days (one activity scores doub
 bonus for logging all three), revealed only on the day. The schedule of special days lives
 in the git-ignored `supabase/private/` folder, never in this public repository: run
 `supabase/private/day_rules.sql` after the schema. Most points wins. After
-logging a day, an athlete can add a public note of up to 140 characters, shown under their
-photo on the leaderboard.
+logging a day, an athlete can add a public note of up to 140 characters and a song (15
+seconds of a track's Apple Music preview, found with Apple's public iTunes Search API), shown
+under their photo on the leaderboard. A tap on the photo wall opens the day's stories, full
+screen, each song playing its 15 seconds.
 Big moves (from December 13) move points between athletes, each measured against the
 athlete's own target day (what their daily target is worth in points): one heist each (10%
 of the score of someone above), duels for 100, 200 or 300 points, and a final wager on
@@ -34,7 +36,7 @@ Live site: https://gabrielemontefalcone.com/adventofreps/
 
 The pages have no build step. They call the public database functions (`sign_up`, `get_me`,
 `check_in`, `log_progress`, `set_note`, `change_commitment`, `set_timezone`, `set_pin`,
-`log_in`, `leaderboard`, and for the big moves `claim_heist`, `challenge_duel`,
+`log_in`, `leaderboard`, `set_song`, and for the big moves `claim_heist`, `challenge_duel`,
 `respond_duel`, `cancel_duel`, `set_wager`, `clear_wager`) with Supabase's publishable key.
 Athletes are named by a public, non-secret `public_id`. Row level
 security blocks every direct table read, so emails and personal links never leave the

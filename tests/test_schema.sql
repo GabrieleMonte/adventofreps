@@ -2355,6 +2355,247 @@ begin
 end
 $$;
 
+-- -------------------------------------------------------------------------------------
+-- A song with the day: a track from Apple's iTunes catalogue and the start of its 15
+-- seconds, set like the note (own current day, once logged). Fixed fixture data, no network.
+-- -------------------------------------------------------------------------------------
+truncate public.participants cascade;
+delete from public.login_attempts;
+
+-- A well-formed song, as the page sends it, with `changes` merged in.
+create or replace function pg_temp.song(p_changes jsonb default '{}') returns jsonb
+language sql as $$
+  select jsonb_build_object(
+    'provider', 'itunes',
+    'track_id', 1440818839,
+    'title', 'Eye of the Tiger',
+    'artist', 'Survivor',
+    'artwork_url', 'https://is1-ssl.mzstatic.com/image/thumb/Music/v4/aa/bb/cc/source/'
+                   || '600x600bb.jpg',
+    'preview_url', 'https://audio-ssl.itunes.apple.com/itunes-assets/AudioPreview/v4/aa/bb/'
+                   || 'mzaf_123.plus.aac.p.m4a',
+    'apple_music_url', 'https://music.apple.com/us/album/eye-of-the-tiger/1440818588'
+                       || '?i=1440818839&uo=4',
+    'start_sec', 7.5) || p_changes
+$$;
+
+-- The same, without one key.
+create or replace function pg_temp.song_without(p_key text) returns jsonb
+language sql as $$
+  select pg_temp.song() - p_key
+$$;
+
+select pg_temp.set_clock('2026-12-06 12:00');
+
+do $$
+declare
+  ts text;
+begin
+  perform sign_up('sia@example.com', 'Sia', 2, null, null);
+  perform sign_up('tom@example.com', 'Tom', null, 50, null);
+  perform sign_up('una@example.com', 'Una', null, null, 100);
+  perform sign_up('vic@example.com', 'Vic', 1, null, null, null, 'America/Los_Angeles');
+
+  ts := pg_temp.token_of('sia@example.com');
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts, pg_temp.song()),
+                               'not_started');
+end
+$$;
+
+-- The public key can choose a song, but cannot call the checker on its own.
+set role anon;
+select pg_temp.expect_error($q$select public.aor_clean_song('{}')$q$,
+                            'permission denied for function aor_clean_song');
+select pg_temp.expect_error($q$select public.set_song('nope', null)$q$, 'unknown_token');
+reset role;
+
+select pg_temp.set_clock('2026-12-07 18:00');
+
+do $$
+declare
+  ts text := pg_temp.token_of('sia@example.com');
+  tt text := pg_temp.token_of('tom@example.com');
+  tu text := pg_temp.token_of('una@example.com');
+  tv text := pg_temp.token_of('vic@example.com');
+  s  jsonb;
+  l  jsonb;
+  f  jsonb;
+  v_bad jsonb;
+begin
+  -- Not logged yet: no song.
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts, pg_temp.song()),
+                               'not_logged');
+
+  perform check_in(ts, '2026-12-07/123e4567-e89b-12d3-a456-426614174001.jpg');
+  perform check_in(tt);
+  perform check_in(tu);
+
+  s := get_me(ts);
+  assert s ? 'song' and s->'song' = 'null'::jsonb, 'no song until one is chosen';
+
+  -- A valid song, stored in its clean form.
+  s := set_song(ts, pg_temp.song('{"title": "  Eye   of the\n Tiger "}'));
+  assert s->'song'->>'title' = 'Eye of the Tiger', 'the title is trimmed to one line';
+  assert s->'song'->'track_id' = '1440818839'::jsonb
+    and (s->'song'->>'start_sec')::numeric = 7.5
+    and s->'song'->>'provider' = 'itunes'
+    and s->'song'->>'artist' = 'Survivor'
+    and s->'song'->>'preview_url' like 'https://audio-ssl.itunes.apple.com/%'
+    and s->'song'->>'apple_music_url' like 'https://music.apple.com/%'
+    and s->'song'->>'artwork_url' like 'https://is1-ssl.mzstatic.com/%',
+    'the song is stored with every field';
+  assert (select count(*) from jsonb_object_keys(s->'song')) = 8, 'exactly eight keys';
+  assert get_me(ts)->'song' = s->'song', 'the state carries the song';
+  assert (s->>'points')::int = 1 and s->>'photo_path' like '2026-12-07/%',
+    'a song changes nothing else';
+
+  -- The snippet's start: 0 to 15 seconds, to a tenth.
+  assert (set_song(ts, pg_temp.song('{"start_sec": 0}'))->'song'->>'start_sec')::numeric = 0,
+    'start at 0';
+  assert (set_song(ts, pg_temp.song('{"start_sec": 15}'))->'song'->>'start_sec')::numeric = 15,
+    'start at 15';
+  assert (set_song(ts, pg_temp.song('{"start_sec": 3.14159}'))->'song'->>'start_sec')::numeric
+    = 3.1, 'start kept to a tenth of a second';
+  foreach v_bad in array array['{"start_sec": -1}', '{"start_sec": 15.5}', '{"start_sec": 30}',
+                               '{"start_sec": "7"}', '{"start_sec": null}']::jsonb[] loop
+    perform pg_temp.expect_error(
+      format('select set_song(%L, %L)', ts, pg_temp.song() || v_bad), 'bad_song');
+  end loop;
+  perform pg_temp.expect_error(
+    format('select set_song(%L, %L)', ts, pg_temp.song_without('start_sec')), 'bad_song');
+
+  -- Hosts: artwork on mzstatic.com, preview on apple.com, the link on Apple Music or iTunes,
+  -- https only.
+  assert set_song(ts, pg_temp.song(
+           '{"apple_music_url": "https://itunes.apple.com/us/album/x/1?i=2&uo=4"}'))
+         ->'song'->>'apple_music_url' like 'https://itunes.apple.com/%', 'an iTunes link';
+  assert set_song(ts, pg_temp.song(
+           '{"preview_url": "https://audio.itunes.apple.com/a/b.m4a"}'))
+         ->'song'->>'preview_url' = 'https://audio.itunes.apple.com/a/b.m4a',
+    'a preview on another itunes.apple.com host';
+  foreach v_bad in array array[
+      '{"artwork_url": "https://evil.example.com/600x600bb.jpg"}',
+      '{"artwork_url": "http://is1-ssl.mzstatic.com/a.jpg"}',
+      '{"artwork_url": "https://mzstatic.com.evil.com/a.jpg"}',
+      '{"artwork_url": "https://is1-ssl.mzstatic.com@evil.com/a.jpg"}',
+      '{"artwork_url": "javascript:alert(1)"}',
+      '{"preview_url": "http://audio-ssl.itunes.apple.com/a.m4a"}',
+      '{"preview_url": "https://audio-ssl.itunes.apple.com.evil.com/a.m4a"}',
+      '{"preview_url": "https://evilapple.com/a.m4a"}',
+      '{"preview_url": "https://audio-ssl.itunes.apple.com:8443/a.m4a"}',
+      '{"preview_url": "https://audio-ssl.itunes.apple.com/a b.m4a"}',
+      '{"preview_url": "https://audio-ssl.itunes.apple.com/a\".m4a"}',
+      '{"apple_music_url": "https://example.com/x"}',
+      '{"apple_music_url": "https://music.apple.com.evil.com/x"}',
+      '{"apple_music_url": "https://books.apple.com/x"}',
+      '{"apple_music_url": "https://music.apple.com@evil.com/x"}'
+    ]::jsonb[] loop
+    perform pg_temp.expect_error(
+      format('select set_song(%L, %L)', ts, pg_temp.song() || v_bad), 'bad_song');
+  end loop;
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts,
+    pg_temp.song(jsonb_build_object('preview_url',
+      'https://audio-ssl.itunes.apple.com/' || repeat('a', 480)))), 'bad_song');
+
+  -- Every other field.
+  foreach v_bad in array array[
+      '{"provider": "spotify"}', '{"track_id": 0}', '{"track_id": -5}', '{"track_id": 1.5}',
+      '{"track_id": "1440818839"}', '{"title": ""}', '{"title": "   "}', '{"title": 7}',
+      '{"artist": null}', '{"title": "bell\u0007"}', '{"extra": "x"}'
+    ]::jsonb[] loop
+    perform pg_temp.expect_error(
+      format('select set_song(%L, %L)', ts, pg_temp.song() || v_bad), 'bad_song');
+  end loop;
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts,
+    pg_temp.song(jsonb_build_object('title', repeat('x', 201)))), 'bad_song');
+  assert char_length(set_song(ts, pg_temp.song(jsonb_build_object('artist', repeat('é', 200))))
+           ->'song'->>'artist') = 200, '200 characters fit, accents included';
+  perform pg_temp.expect_error(
+    format('select set_song(%L, %L)', ts, pg_temp.song_without('preview_url')), 'bad_song');
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts, '[1, 2]'), 'bad_song');
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', ts, '"song"'), 'bad_song');
+
+  -- Clearing: SQL null or JSON null.
+  assert set_song(ts, null)->'song' = 'null'::jsonb, 'null clears the song';
+  perform set_song(ts, pg_temp.song());
+  assert set_song(ts, 'null'::jsonb)->'song' = 'null'::jsonb, 'JSON null clears it too';
+
+  -- Only the athlete's own day: one athlete's song never touches another's.
+  perform set_song(ts, pg_temp.song());
+  perform set_song(tt, pg_temp.song(
+    '{"track_id": 1234, "title": "Push It", "artist": "Salt-N-Pepa", "start_sec": 2}'));
+  assert get_me(ts)->'song'->>'title' = 'Eye of the Tiger'
+    and get_me(tt)->'song'->>'title' = 'Push It', 'each athlete has their own song';
+  perform pg_temp.expect_error(format('select set_song(%L, %L)', 'nope', pg_temp.song()),
+                               'unknown_token');
+
+  -- The song survives logging again and more progress.
+  perform check_in(ts);
+  perform log_progress(ts, 'pushups', 20);
+  assert get_me(ts)->'song'->>'title' = 'Eye of the Tiger', 'kept by check_in and progress';
+
+  -- A day with only a song (Tom: no photo, no note) is on the wall; Una, with nothing, is
+  -- not. A song goes with a photo and a note too.
+  perform set_note(ts, 'Hills.');
+  l := leaderboard();
+  assert jsonb_array_length(l->'photos') = 2, 'Sia (photo, note, song) and Tom (song only)';
+  f := (select x from jsonb_array_elements(l->'photos') x where x->>'name' = 'Tom');
+  assert f->'photo_path' = 'null'::jsonb and f->'note' = 'null'::jsonb
+    and f->'song'->>'title' = 'Push It' and (f->'song'->>'start_sec')::numeric = 2,
+    'a song alone is listed';
+  assert f->>'public_id' = pg_temp.board_row(l, 'Tom')->>'public_id'
+    and f->'work' = '{"miles": 0, "pushups": 50, "situps": 0}'::jsonb
+    and (f->>'day_number')::int = 1, 'with the public id and the day''s work';
+  f := (select x from jsonb_array_elements(l->'photos') x where x->>'name' = 'Sia');
+  assert f->>'photo_path' like '2026-12-07/%' and f->>'note' = 'Hills.'
+    and f->'song'->>'title' = 'Eye of the Tiger'
+    and f->'work' = '{"miles": 2.0, "pushups": 20, "situps": 0}'::jsonb,
+    'the song goes with the photo and the note';
+  assert l::text not like '%example.com%' and position(ts in l::text) = 0,
+    'still no emails and no tokens';
+
+  -- Vic, on the Pacific coast, logs and picks a song.
+  perform check_in(tv);
+  perform set_song(tv, pg_temp.song('{"title": "Run"}'));
+end
+$$;
+
+-- The next day: yesterday's song stays, and today needs its own check-in first.
+select pg_temp.set_clock('2026-12-08 01:00');
+
+do $$
+declare
+  ts text := pg_temp.token_of('sia@example.com');
+  tv text := pg_temp.token_of('vic@example.com');
+  l  jsonb;
+begin
+  perform pg_temp.expect_error(format('select set_song(%L, null)', ts), 'not_logged');
+  assert (select k.song->>'title' from checkins k join participants p on p.id = k.participant_id
+          where p.email = 'sia@example.com' and k.day = '2026-12-07') = 'Eye of the Tiger',
+    'yesterday''s song cannot be changed or cleared';
+  assert get_me(ts)->'song' = 'null'::jsonb, 'a new day starts without a song';
+
+  -- 11 PM on the Pacific coast: Vic is still on December 7 and can change his song.
+  assert set_song(tv, pg_temp.song('{"title": "Run Run"}'))->'song'->>'title' = 'Run Run',
+    'still December 7 on the Pacific coast';
+
+  l := leaderboard();
+  assert (select count(*) from jsonb_array_elements(l->'photos') x
+          where x->'song' is not null and x->'song' <> 'null'::jsonb) = 3,
+    'three songs on the wall';
+end
+$$;
+
+-- After the challenge, no more songs.
+select pg_temp.set_clock('2027-01-01 12:00');
+
+do $$
+begin
+  perform pg_temp.expect_error(
+    format('select set_song(%L, null)', pg_temp.token_of('sia@example.com')), 'challenge_over');
+end
+$$;
+
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 truncate public.daily_content;

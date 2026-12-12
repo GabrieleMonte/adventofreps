@@ -90,6 +90,14 @@ alter table public.checkins drop constraint if exists checkins_note_check;
 alter table public.checkins add constraint checkins_note_check
   check (note is null or char_length(note) between 1 and 140);
 
+-- An optional public song with the day, also written after logging it (set_song): a track
+-- from Apple's public iTunes catalogue and the start of the 15 seconds of its 30-second
+-- preview that go with the day. Null means no song; aor_clean_song checks every field.
+alter table public.checkins add column if not exists song jsonb;
+alter table public.checkins drop constraint if exists checkins_song_check;
+alter table public.checkins add constraint checkins_song_check
+  check (song is null or jsonb_typeof(song) = 'object');
+
 -- Special days: tough days (a bonus for completing the day) and theme days (one activity
 -- scores double, or a bonus for logging all three activities). The schedule is secret: it
 -- is filled from a file kept out of the public repository (supabase/private/), and the
@@ -1111,6 +1119,7 @@ begin
     'checked_in_today', v_checkin.participant_id is not null,
     'photo_path', v_checkin.photo_path,
     'note', v_checkin.note,
+    'song', v_checkin.song,
     'points', jsonb_array_length(v_days),
     'streak', aor_streak(p_id),
     'rank', aor_rank(p_id),
@@ -1553,6 +1562,126 @@ begin
 end
 $$;
 
+-- A day's song in the form it is stored, or null (SQL or JSON null) to clear it. The page
+-- sends a track found with Apple's public iTunes Search API. Exactly these keys, else
+-- bad_song:
+--   provider         'itunes'
+--   track_id         the track's id, a positive whole number
+--   title, artist    one line each, 1 to 200 characters (whitespace collapsed)
+--   artwork_url      https on a host under mzstatic.com
+--   preview_url      https on a host under apple.com (audio-ssl.itunes.apple.com), the
+--                    30-second preview
+--   apple_music_url  https on music.apple.com or itunes.apple.com (the track's page)
+--   start_sec        where the 15 seconds start within the preview: 0 to 15 seconds,
+--                    kept to a tenth of a second
+-- Each URL is at most 500 characters, with no spaces, quotes or angle brackets.
+create or replace function public.aor_clean_song(p_song jsonb)
+returns jsonb
+language plpgsql immutable set search_path = public
+as $$
+declare
+  v_keys   constant text[] := array['provider', 'track_id', 'title', 'artist', 'artwork_url',
+                                    'preview_url', 'apple_music_url', 'start_sec'];
+  v_texts  constant text[] := array['provider', 'title', 'artist', 'artwork_url',
+                                    'preview_url', 'apple_music_url'];
+  v_path   constant text := '/[^[:space:][:cntrl:]"''<>\\`]*$';
+  v_title  text;
+  v_artist text;
+  v_start  numeric;
+begin
+  if p_song is null or jsonb_typeof(p_song) = 'null' then
+    return null;
+  end if;
+
+  if jsonb_typeof(p_song) <> 'object' or not p_song ?& v_keys
+     or exists (select 1 from jsonb_object_keys(p_song) k where k <> all (v_keys)) then
+    raise exception 'bad_song';
+  end if;
+
+  if exists (select 1 from unnest(v_texts) k where jsonb_typeof(p_song->k) <> 'string')
+     or jsonb_typeof(p_song->'track_id') <> 'number'
+     or jsonb_typeof(p_song->'start_sec') <> 'number' then
+    raise exception 'bad_song';
+  end if;
+
+  if p_song->>'provider' <> 'itunes' or p_song->>'track_id' !~ '^[1-9][0-9]{0,17}$' then
+    raise exception 'bad_song';
+  end if;
+
+  v_title := btrim(regexp_replace(p_song->>'title', '\s+', ' ', 'g'));
+  v_artist := btrim(regexp_replace(p_song->>'artist', '\s+', ' ', 'g'));
+  if char_length(v_title) not between 1 and 200 or v_title ~ '[[:cntrl:]]'
+     or char_length(v_artist) not between 1 and 200 or v_artist ~ '[[:cntrl:]]' then
+    raise exception 'bad_song';
+  end if;
+
+  if char_length(p_song->>'artwork_url') > 500
+     or char_length(p_song->>'preview_url') > 500
+     or char_length(p_song->>'apple_music_url') > 500
+     or p_song->>'artwork_url' !~ ('^https://([a-z0-9-]+\.)+mzstatic\.com' || v_path)
+     or p_song->>'preview_url' !~ ('^https://([a-z0-9-]+\.)+apple\.com' || v_path)
+     or p_song->>'apple_music_url' !~ ('^https://(music|itunes)\.apple\.com' || v_path) then
+    raise exception 'bad_song';
+  end if;
+
+  v_start := (p_song->>'start_sec')::numeric;
+  if v_start < 0 or v_start > 15 then
+    raise exception 'bad_song';
+  end if;
+
+  return jsonb_build_object(
+    'provider', 'itunes',
+    'track_id', (p_song->>'track_id')::bigint,
+    'title', v_title,
+    'artist', v_artist,
+    'artwork_url', p_song->>'artwork_url',
+    'preview_url', p_song->>'preview_url',
+    'apple_music_url', p_song->>'apple_music_url',
+    'start_sec', round(v_start, 1));
+end
+$$;
+
+-- Choose, change or clear (null) the song of the athlete's own current day, once that day
+-- is logged, with or without a photo. Same rules as set_note. Errors: unknown_token,
+-- not_started, challenge_over, bad_song (see aor_clean_song), not_logged.
+create or replace function public.set_song(p_token text, p_song jsonb)
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_p     participants;
+  v_phase text;
+  v_song  jsonb;
+begin
+  select * into v_p from participants where token = p_token;
+
+  if v_p.id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  v_phase := aor_local_phase(v_p.id);
+
+  if v_phase = 'before' then
+    raise exception 'not_started';
+  end if;
+
+  if v_phase = 'after' then
+    raise exception 'challenge_over';
+  end if;
+
+  v_song := aor_clean_song(p_song);
+
+  update checkins set song = v_song
+  where participant_id = v_p.id and day = aor_local_today(v_p.id);
+
+  if not found then
+    raise exception 'not_logged';
+  end if;
+
+  return aor_participant_state(v_p.id);
+end
+$$;
+
 -- -------------------------------------------------------------------------------------
 -- Big moves (see aor_moves_state for what the page reads back). Every call returns the
 -- athlete's state. Athletes are named by their public_id, never by name.
@@ -1895,8 +2024,9 @@ $$;
 -- its score (with any streak bonus earned today), daily_scores the score of every day
 -- with work or a bonus ({day_number, score, bonus}, score includes the bonus), bonus the
 -- streak bonuses so far, and totals the work so far.
--- photos lists the logged days with a photo or a note (photo_path may then be null),
--- newest first.
+-- photos lists the logged days with a photo, a note or a song (photo_path, note and song may
+-- each be null), newest first, each with the athlete's public_id and the day's work
+-- ({miles, pushups, situps}).
 -- Big moves: score includes them; each row has public_id (to name a heist target or a duel
 -- opponent) and moves (net points from big moves); each day of daily_scores has moves, and
 -- its score includes them, on the day they happened for both athletes. The top-level moves
@@ -1996,11 +2126,16 @@ begin
   select coalesce(jsonb_agg(to_jsonb(f) order by f.day desc, f.logged_at desc), '[]')
   into v_photos
   from (
-    select p.display_name as name, k.day, k.day - v_cfg.start_date + 1 as day_number,
-           k.photo_path, k.note, k.logged_at
+    select p.display_name as name, p.public_id, k.day,
+           k.day - v_cfg.start_date + 1 as day_number,
+           k.photo_path, k.note, k.song, k.logged_at,
+           jsonb_build_object(
+             'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
+             'situps', coalesce(g.situps, 0)) as work
     from checkins k
     join participants p on p.id = k.participant_id
-    where k.photo_path is not null or k.note is not null
+    left join progress g on g.participant_id = k.participant_id and g.day = k.day
+    where k.photo_path is not null or k.note is not null or k.song is not null
     order by k.day desc, k.logged_at desc
     limit 400
   ) f;
@@ -2326,7 +2461,7 @@ revoke all on function
   public.aor_daily_parts(uuid), public.aor_bonus_parts(uuid, date),
   public.aor_participant_state(uuid), public.aor_validate_pin(text),
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
-  public.set_note(text, text),
+  public.set_note(text, text), public.aor_clean_song(jsonb), public.set_song(text, jsonb),
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
@@ -2348,6 +2483,7 @@ from public, anon, authenticated;
 grant execute on function
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
   public.set_pin(text, text), public.log_in(text, text), public.set_note(text, text),
+  public.set_song(text, jsonb),
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),

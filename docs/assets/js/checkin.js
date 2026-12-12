@@ -1,5 +1,5 @@
-// Check-in page: today's target and progress, the "I did it" button, optional photo and note,
-// the big moves (moves.js), change commitment, change time zone.
+// Check-in page: today's target and progress, the "I did it" button, optional photo, note
+// and song (songs.js), the big moves (moves.js), change commitment, change time zone.
 
 import {
   api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
@@ -7,6 +7,10 @@ import {
 import { confetti } from './confetti.js';
 import { renderMoves, setupMoves } from './moves.js';
 import { buildProgress, extraParts } from './progress.js';
+import {
+  SNIPPET_SEC, START_MAX, artworkAt, cleanSong, formatClock, playSong, playingKey, sameSong,
+  searchSongs, songStrip, stopSong,
+} from './songs.js';
 import {
   ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatCount, formatPoints,
   formatTimeLeft, formatValue, ordinal, plural, writeSummary, zoneOf, zoneTime,
@@ -16,6 +20,10 @@ const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
 const PHOTO_QUALITY = 0.82;      // JPEG quality
 const CLOCK_TICK_MS = 20000;
 const NOTE_MAX = 140;            // characters (code points), as the database counts them
+const SEARCH_WAIT_MS = 350;      // pause in typing before a song search goes out
+const SEARCH_MIN = 2;            // characters before searching
+const SLIDE_PLAY_MS = 250;       // pause while dragging the 15 seconds before they play
+const PICKER_KEY = 'picker';     // the player's name for the song being chosen
 
 const $ = (id) => document.getElementById(id);
 const VIEWS = ['nolink', 'before', 'todo', 'done', 'finished'];
@@ -31,6 +39,12 @@ let addingMore = false;      // done view: the "Add more" buttons are open
 const progressLists = {};    // list id -> { signature, has, update, fail, clearErrors }
 let noteAskedDay = null;     // the day the note dialog last opened by itself
 let noteAuto = false;        // the note dialog is open because the day was just completed
+let songAskedDay = null;     // the day the song dialog last opened by itself
+let songAuto = false;        // the song dialog is open because the day was just completed
+let songChoice = null;       // the song being chosen, with its start
+let searchTimer = 0;
+let searchAbort = null;      // the search in flight
+let slideTimer = 0;
 
 // ---------------------------------------------------------------------------------------
 // Small render helpers
@@ -283,6 +297,8 @@ function renderDone() {
   $('done-note').hidden = !s.note;
   $('done-note').textContent = s.note ? `“${s.note}”` : '';
   $('note-open').textContent = s.note ? 'Edit note' : 'Add a note';
+
+  renderSong();
 }
 
 // The closing view, after the athlete's last day: final points and place, then days.
@@ -743,16 +759,22 @@ $('note-text').addEventListener('keydown', (event) => {
   }
 });
 
-// Opened by itself, the dialog leaves the keyboard focus next to the photo button, so a
-// photo is one step away.
+// Opened by itself, the dialog is followed by the song step; after both, the keyboard focus
+// is left next to the photo button, so a photo is one step away.
+function focusAfterAsking() {
+  const next = $('done-photo-add').hidden ? $('note-open') : $('photo-late');
+  if (!next.closest('[hidden]')) {
+    next.focus({ preventScroll: true });
+  }
+}
+
 $('note-dialog').addEventListener('close', () => {
   if (!noteAuto) {
     return;
   }
   noteAuto = false;
-  const next = $('done-photo-add').hidden ? $('note-open') : $('photo-late');
-  if (!next.closest('[hidden]')) {
-    next.focus({ preventScroll: true });
+  if (!askForSong()) {
+    focusAfterAsking();
   }
 });
 
@@ -784,6 +806,259 @@ $('note-form').addEventListener('submit', async (event) => {
   button.textContent = 'Post';
   button.disabled = false;
 });
+
+// ---------------------------------------------------------------------------------------
+// Today's song: a track from Apple's catalogue and its 15 seconds, once the day is logged
+// ---------------------------------------------------------------------------------------
+
+// Every element the song needs. A page cached from before songs has none of them, and an
+// older database sends no song: then the song stays out of the way.
+const SONG_IDS = ['done-song-row', 'done-song', 'song-open', 'song-dialog', 'song-form',
+  'song-title', 'song-search', 'song-status', 'song-results', 'song-pick', 'song-chosen',
+  'song-start', 'song-window', 'song-error', 'song-save', 'song-skip', 'song-remove',
+  'song-remove-row'];
+const SONGS = SONG_IDS.every((id) => $(id)) && typeof api.setSong === 'function'
+  && typeof HTMLDialogElement === 'function';
+
+// The song under the note in the done view, with "Add a song" or "Change the song".
+function renderSong() {
+  if (!SONGS) {
+    return;
+  }
+  const s = state;
+  const can = 'song' in s;
+  $('done-song-row').hidden = !can;
+  if (!can) {
+    return;
+  }
+
+  // Built again only when the song changes, so a song that is playing keeps its button.
+  const song = cleanSong(s.song);
+  const box = $('done-song');
+  const signature = song ? JSON.stringify(song) : '';
+  if (box.dataset.signature !== signature) {
+    box.dataset.signature = signature;
+    box.replaceChildren(...(song ? [songStrip(song, { key: `today|${s.today}` })] : []));
+  }
+  box.hidden = !song;
+  $('song-open').textContent = song ? 'Change the song' : 'Add a song';
+}
+
+function setSongStatus(text) {
+  $('song-status').textContent = text;
+  $('song-status').hidden = !text;
+}
+
+function showResults(songs) {
+  $('song-results').replaceChildren(...songs.map((song) => el('li', {},
+    el('button', {
+      class: 'song-result', type: 'button', 'aria-label': `${song.title} by ${song.artist}`,
+      onclick: () => choose(song),
+    },
+    el('img', {
+      class: 'song-art', src: artworkAt(song, 100), alt: '', loading: 'lazy',
+      width: 48, height: 48,
+    }),
+    el('span', { class: 'song-text' },
+      el('span', { class: 'song-title' }, song.title),
+      el('span', { class: 'song-artist' }, song.artist))))));
+  $('song-results').hidden = songs.length === 0;
+}
+
+// The chosen song and its slider. The strip is built again only for another track.
+function renderChoice() {
+  const has = Boolean(songChoice);
+  $('song-pick').hidden = !has;
+  $('song-save').disabled = !has;
+  if (!has) {
+    $('song-chosen').replaceChildren();
+    delete $('song-chosen').dataset.track;
+    return;
+  }
+
+  if ($('song-chosen').dataset.track !== String(songChoice.track_id)) {
+    $('song-chosen').dataset.track = String(songChoice.track_id);
+    $('song-chosen').replaceChildren(songStrip(() => songChoice, { key: PICKER_KEY }));
+  }
+  const slider = $('song-start');
+  slider.max = String(START_MAX);
+  slider.value = String(songChoice.start_sec);
+  showWindow();
+}
+
+// "0:07 to 0:22", and the slider's filled part.
+function showWindow() {
+  const start = songChoice ? songChoice.start_sec : 0;
+  $('song-window').textContent = `${formatClock(start)} to ${formatClock(start + SNIPPET_SEC)}`;
+  $('song-start').style.setProperty('--p', `${(start / START_MAX) * 100}%`);
+}
+
+// A tap on a result: that song, from the start of its preview, playing straight away.
+function choose(song) {
+  songChoice = { ...song, start_sec: 0 };
+  showError('song-error', '');
+  showResults([]);
+  setSongStatus('');
+  renderChoice();
+  playSong(PICKER_KEY, songChoice);
+  $('song-start').focus({ preventScroll: true });
+  $('song-pick').scrollIntoView({ block: 'nearest' });
+}
+
+async function runSearch(term) {
+  searchAbort?.abort();
+  const controller = new AbortController();
+  searchAbort = controller;
+  setSongStatus('Searching…');
+
+  try {
+    const songs = await searchSongs(term, controller.signal);
+    if (controller !== searchAbort) {
+      return;
+    }
+    showResults(songs);
+    setSongStatus(songs.length ? '' : 'No songs found. Try other words.');
+  } catch (error) {
+    if (error.name !== 'AbortError' && controller === searchAbort) {
+      showResults([]);
+      setSongStatus('The search is not answering. Try again in a moment.');
+    }
+  }
+}
+
+function openSong({ auto = false } = {}) {
+  const saved = cleanSong(state.song);
+  songAuto = auto;
+  songChoice = saved ? { ...saved } : null;
+
+  stopSong();
+  $('song-title').textContent = saved ? 'Your song for today' : 'A song for today?';
+  $('song-skip').textContent = auto ? 'Skip' : 'Cancel';
+  $('song-remove-row').hidden = !saved;
+  $('song-search').value = '';
+  showResults([]);
+  setSongStatus('');
+  showError('song-error', '');
+  renderChoice();
+
+  $('song-dialog').showModal();
+  (saved ? $('song-start') : $('song-search')).focus();
+}
+
+// Right after the note step, once a day, unless there is a song already. True if it opened.
+function askForSong() {
+  const s = state;
+  if (!SONGS || !('song' in s) || s.song || !s.checked_in_today || songAskedDay === s.today
+    || $('song-dialog').open) {
+    return false;
+  }
+  songAskedDay = s.today;
+  openSong({ auto: true });
+  return true;
+}
+
+async function saveSong(song, button, busyText) {
+  const label = button.textContent;
+  button.disabled = true;
+  button.textContent = busyText;
+  showError('song-error', '');
+
+  try {
+    accept(await api.setSong(token, song));
+    $('song-dialog').close();
+  } catch (error) {
+    showError('song-error', error.message);
+    if (['challenge_over', 'not_started'].includes(error.code)) {
+      load();
+    }
+  }
+
+  button.textContent = label;
+  button.disabled = false;
+}
+
+if (SONGS) {
+  $('song-open').addEventListener('click', () => openSong());
+  $('song-skip').addEventListener('click', () => $('song-dialog').close());
+
+  $('song-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const term = $('song-search').value.trim();
+    if ([...term].length < SEARCH_MIN) {
+      searchAbort?.abort();
+      searchAbort = null;
+      showResults([]);
+      setSongStatus('');
+      return;
+    }
+    searchTimer = setTimeout(() => runSearch(term), SEARCH_WAIT_MS);
+  });
+
+  // Enter searches at once; it never saves.
+  $('song-search').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      clearTimeout(searchTimer);
+      const term = $('song-search').value.trim();
+      if ([...term].length >= SEARCH_MIN) {
+        runSearch(term);
+      }
+    }
+  });
+
+  // Dragging moves the 15 seconds; they play once the finger rests or lets go.
+  $('song-start').addEventListener('input', () => {
+    if (!songChoice) {
+      return;
+    }
+    songChoice = { ...songChoice, start_sec: Number($('song-start').value) };
+    showWindow();
+    clearTimeout(slideTimer);
+    slideTimer = setTimeout(() => playSong(PICKER_KEY, songChoice), SLIDE_PLAY_MS);
+  });
+  $('song-start').addEventListener('change', () => {
+    if (songChoice) {
+      clearTimeout(slideTimer);
+      playSong(PICKER_KEY, songChoice);
+    }
+  });
+
+  $('song-form').addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (!songChoice) {
+      return;
+    }
+    const song = cleanSong(songChoice);
+    if (!song) {
+      showError('song-error', 'That song cannot be used. Pick another one.');
+      return;
+    }
+    // Nothing changed: nothing to save.
+    if (sameSong(song, cleanSong(state.song))) {
+      $('song-dialog').close();
+      return;
+    }
+    saveSong(song, $('song-save'), 'Saving…');
+  });
+
+  $('song-remove').addEventListener('click', () => {
+    saveSong(null, $('song-remove'), 'Removing…');
+  });
+
+  $('song-dialog').addEventListener('close', () => {
+    clearTimeout(searchTimer);
+    clearTimeout(slideTimer);
+    searchAbort?.abort();
+    searchAbort = null;
+    if (playingKey() === PICKER_KEY) {
+      stopSong();
+    }
+    if (songAuto) {
+      songAuto = false;
+      focusAfterAsking();
+    }
+  });
+}
 
 // ---------------------------------------------------------------------------------------
 // Change commitment

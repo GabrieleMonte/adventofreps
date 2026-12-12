@@ -114,6 +114,19 @@ a:hover {
   display: none !important;
 }
 
+/* For screen readers only */
+.visually-hidden {
+  position: absolute !important;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
 /* ---------------------------------------------------------------------------------------
    Page frame
    --------------------------------------------------------------------------------------- */
@@ -951,22 +964,30 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .wall figure {
   margin: 0;
 }
-.wall button {
+/* The photo, the note card or the song's cover: a tap opens the stories. */
+.wall figure > button {
   appearance: none;
   display: block;
   width: 100%;
   padding: 0;
   border: 0;
   background: none;
-  cursor: zoom-in;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
 }
-.wall img {
+.wall figure > button img {
   display: block;
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
   border-radius: var(--radius);
   border: 1px solid var(--line);
+}
+.wall figure > .song-strip {
+  margin-top: 6px;
 }
 .wall figcaption {
   margin-top: 5px;
@@ -985,6 +1006,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .wall-text {
   display: flex;
   align-items: center;
+  width: 100%;
   aspect-ratio: 1;
   padding: 12px 14px;
   border: 1px solid var(--line);
@@ -1075,6 +1097,201 @@ dialog.lightbox img {
 dialog.lightbox p {
   padding: 10px 14px;
   font-size: var(--fs-small);
+}
+
+/* "Watch today's stories", over the wall: a small ghost button with a ring like a story's. */
+.btn.stories-open {
+  min-height: 46px;
+  padding: 8px 18px 8px 12px;
+  font-size: var(--fs-small);
+}
+.stories-ring {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 3px var(--bg), inset 0 0 0 9px var(--line-strong);
+}
+
+/* ---------------------------------------------------------------------------------------
+   Songs: the strip (cover, title, artist, Apple Music, play) and the picker
+   --------------------------------------------------------------------------------------- */
+.song-strip {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  overflow: hidden;
+}
+.song-art {
+  display: block;
+  width: 48px;
+  height: 48px;
+  flex: none;
+  border-radius: 3px;
+  object-fit: cover;
+  background: var(--line);
+}
+.song-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  line-height: 1.3;
+}
+.song-title,
+.song-artist {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.song-title {
+  color: var(--text);
+}
+.song-artist {
+  color: var(--muted);
+}
+.song-link {
+  width: max-content;
+  max-width: 100%;
+  color: var(--muted);
+  font-size: 13px;
+}
+.song-play {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.song-play:hover {
+  border-color: var(--accent);
+}
+.song-play[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.song-play svg {
+  width: 18px;
+  height: 18px;
+}
+/* A hairline along the bottom fills over the 15 seconds. */
+.song-bar {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: var(--accent);
+  transform: scaleX(var(--song-p, 0));
+  transform-origin: left;
+  opacity: 0;
+}
+.song-strip.playing .song-bar {
+  opacity: 1;
+}
+
+/* On the wall the strip is narrow: smaller cover and button. */
+.wall .song-strip {
+  gap: 7px;
+  padding: 5px 6px 5px 5px;
+}
+.wall .song-art {
+  width: 36px;
+  height: 36px;
+}
+.wall .song-text {
+  font-size: 13px;
+}
+.wall .song-link {
+  font-size: 12px;
+}
+.wall .song-play {
+  width: 34px;
+  height: 34px;
+}
+.wall .song-play svg {
+  width: 15px;
+  height: 15px;
+}
+@media (min-width: 620px) {
+  .wall .song-text {
+    font-size: var(--fs-caption);
+  }
+}
+
+.song-dialog input[type="search"] {
+  display: block;
+  width: 100%;
+  padding: 8px 0;
+  border: 0;
+  border-bottom: 1px solid var(--line-strong);
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  -webkit-appearance: none;
+  appearance: none;
+}
+.song-dialog input[type="search"]:focus {
+  outline: none;
+  border-bottom-color: var(--accent);
+  box-shadow: 0 1px 0 0 var(--accent);
+}
+.song-dialog input[type="search"]::placeholder {
+  color: var(--muted);
+}
+.song-results {
+  max-height: min(44vh, 340px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  border-top: 1px solid var(--line);
+}
+.song-result {
+  appearance: none;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: none;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.song-result:hover .song-title {
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 0.2em;
+}
+.song-pick .field {
+  margin-top: 4px;
+}
+.song-pick input[type="range"]:focus {
+  box-shadow: none;
 }
 
 /* Check-in: today's note under the photo, and the dialog that writes it. The dialog sits
@@ -1762,5 +1979,245 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
   *::after {
     animation-duration: 1ms !important;
     transition-duration: 1ms !important;
+  }
+}
+
+/* ---------------------------------------------------------------------------------------
+   Stories (leaderboard): one athlete's day full screen on a phone, a tall card on a wider
+   screen. Overlays fade at the top and bottom so text stays readable on any photo.
+   --------------------------------------------------------------------------------------- */
+dialog.stories {
+  --card-h: min(92vh, 900px);
+  --card-w: calc(var(--card-h) * 9 / 16);
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: var(--bg);
+  color: var(--text);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+dialog.stories[open] {
+  display: grid;
+  place-items: center;
+}
+dialog.stories::backdrop {
+  background: rgba(5, 6, 8, 0.94);
+}
+.story-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--panel);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  outline: none;
+}
+@media (min-width: 620px) and (min-height: 560px) {
+  dialog.stories {
+    background: rgba(5, 6, 8, 0.94);
+  }
+  .story-card {
+    width: var(--card-w);
+    height: var(--card-h);
+    border: 1px solid var(--line);
+    border-radius: 10px;
+  }
+}
+
+.story-media,
+.story-plain {
+  position: absolute;
+  inset: 0;
+}
+.story-backdrop {
+  position: absolute;
+  inset: -40px;
+  width: calc(100% + 80px);
+  height: calc(100% + 80px);
+  object-fit: cover;
+  filter: blur(28px) brightness(0.5);
+}
+.story-photo {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.story-photo.cover {
+  object-fit: cover;
+}
+.story-plain {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 120px 28px 170px;
+  background: var(--panel);
+}
+.story-plain-note {
+  max-width: 30ch;
+  font-family: var(--display);
+  font-size: clamp(26px, 7.4vw, 34px);
+  line-height: 1.3;
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.story-plain-art {
+  width: min(72%, 340px);
+  aspect-ratio: 1;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  object-fit: cover;
+}
+
+.story-top,
+.story-bottom {
+  position: absolute;
+  left: 0;
+  right: 0;
+  transition: opacity 160ms ease;
+}
+.story-top {
+  top: 0;
+  padding: max(10px, env(safe-area-inset-top)) 10px 34px;
+  background: linear-gradient(to bottom, rgba(5, 6, 8, 0.72), rgba(5, 6, 8, 0));
+}
+.story-bottom {
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 48px 12px max(16px, env(safe-area-inset-bottom));
+  background: linear-gradient(to top, rgba(5, 6, 8, 0.82), rgba(5, 6, 8, 0));
+}
+dialog.stories.held .story-top,
+dialog.stories.held .story-bottom {
+  opacity: 0;
+}
+
+.story-bars {
+  display: flex;
+  gap: 4px;
+}
+.story-seg {
+  flex: 1;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 1px;
+  background: rgba(243, 241, 234, 0.32);
+}
+.story-fill {
+  display: block;
+  height: 100%;
+  background: var(--text);
+  transform-origin: left;
+}
+.story-head {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+}
+.story-who {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  padding-left: 2px;
+  font-size: var(--fs-small);
+  line-height: 1.25;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.story-name,
+.story-when {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.story-name {
+  font-weight: 700;
+}
+.story-when {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+.story-stats {
+  padding-left: 2px;
+  font-size: var(--fs-caption);
+  color: var(--text);
+}
+.story-icon,
+.story-step {
+  appearance: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  flex: none;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.story-icon svg {
+  width: 24px;
+  height: 24px;
+}
+.story-icon[aria-pressed="true"] {
+  color: var(--muted);
+}
+.story-note {
+  font-size: var(--fs-small);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+  text-shadow: 0 1px 8px rgba(5, 6, 8, 0.6);
+}
+.story-song .song-strip {
+  border-color: rgba(243, 241, 234, 0.12);
+  background: rgba(20, 23, 28, 0.78);
+}
+
+/* Previous and next: beside the card on a wide screen; on a phone the taps do it. */
+.story-step {
+  position: absolute;
+  top: 50%;
+  border: 1px solid var(--line-strong);
+  background: rgba(20, 23, 28, 0.8);
+  transform: translateY(-50%);
+}
+.story-step svg {
+  width: 22px;
+  height: 22px;
+}
+.story-step:hover {
+  border-color: var(--accent);
+}
+.story-prev {
+  left: calc(50% - var(--card-w) / 2 - 64px);
+}
+.story-next {
+  right: calc(50% - var(--card-w) / 2 - 64px);
+}
+@media (max-width: 619px), (max-height: 559px) {
+  .story-step {
+    position: absolute !important;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0 0 0 0);
+    border: 0;
   }
 }
