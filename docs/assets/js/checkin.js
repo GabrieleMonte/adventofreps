@@ -24,6 +24,7 @@ const SEARCH_WAIT_MS = 350;      // pause in typing before a song search goes ou
 const SEARCH_MIN = 2;            // characters before searching
 const SLIDE_PLAY_MS = 250;       // pause while dragging the 15 seconds before they play
 const PICKER_KEY = 'picker';     // the player's name for the song being chosen
+const GAB_MAX_MS = 12000;        // Gab's moment never holds up the note step longer than this
 
 const $ = (id) => document.getElementById(id);
 const VIEWS = ['nolink', 'before', 'todo', 'done', 'finished'];
@@ -45,6 +46,13 @@ let songChoice = null;       // the song being chosen, with its start
 let searchTimer = 0;
 let searchAbort = null;      // the search in flight
 let slideTimer = 0;
+
+// Gab's congratulations when a day becomes complete (gab.js). Loaded on its own, so the page
+// works the same if it is missing or broken.
+let gab = null;
+import('./gab.js').then((module) => {
+  gab = module;
+}).catch(() => {});
 
 // ---------------------------------------------------------------------------------------
 // Small render helpers
@@ -537,6 +545,7 @@ async function addPhotoToLoggedDay(blob) {
 
 $('did-it').addEventListener('click', async () => {
   const button = $('did-it');
+  primeGab();
   setBusy(true);
   button.textContent = 'Logging…';
   showError('todo-error', '');
@@ -560,7 +569,7 @@ $('did-it').addEventListener('click', async () => {
       showError('done-error',
         'The photo did not upload. Your check-in counts. You can add the photo again.');
     }
-    askForNote();
+    celebrateDay();
   } catch (error) {
     showError('todo-error', error.message);
     if (['challenge_over', 'not_started'].includes(error.code)) {
@@ -593,6 +602,9 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 
   const before = state;
   const list = listFor(key);
+  if (!before.checked_in_today) {
+    primeGab();
+  }
   for (const id of listIds()) {
     progressLists[id]?.clearErrors();
   }
@@ -626,10 +638,48 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 
   if (completed) {
     window.scrollTo({ top: 0, behavior: 'smooth' });
-    askForNote();
+    celebrateDay();
     await attachPendingPhoto();
   }
   return true;
+}
+
+// ---------------------------------------------------------------------------------------
+// The day just became complete: the confetti is already flying (render), Gab runs in, and
+// once he has gone the note and song steps follow. Gab comes first because the note dialog
+// is modal and raises the phone keyboard, which would cover him.
+// ---------------------------------------------------------------------------------------
+
+// Inside the tap that may complete the day, so that his sound is allowed to play.
+function primeGab() {
+  try {
+    gab?.prime();
+  } catch (error) {
+    // No sound, nothing else lost.
+  }
+}
+
+async function celebrateDay() {
+  if (gab && state.checked_in_today) {
+    let timer = 0;
+    try {
+      await Promise.race([
+        gab.celebrate(),
+        new Promise((resolve) => {
+          timer = setTimeout(resolve, GAB_MAX_MS);
+        }),
+      ]);
+    } catch (error) {
+      // Gab failed: straight on to the note.
+    }
+    clearTimeout(timer);
+    try {
+      gab.skip();
+    } catch (error) {
+      // Already gone.
+    }
+  }
+  askForNote();
 }
 
 function undoLastChange() {

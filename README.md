@@ -73,6 +73,32 @@ python3 -m http.server 8765 --directory docs
 To point the local pages at a bare PostgREST server instead of Supabase, run this in the
 browser console on `localhost`: `localStorage.setItem('aor_rest_base', 'http://127.0.0.1:3000')`.
 
+## Gab's congratulations
+
+When a day becomes complete on the check-in page, a pixel Gab (curly hair, moustache, black
+hoodie) runs in along the bottom of the screen, bounces three times, gives a thumbs up and
+says one of his recorded lines in a speech bubble, then runs off; the note and song steps
+follow. A tap anywhere or Esc sends him away early, the speaker button mutes him on that
+device (`aor_gab_muted` in localStorage), and with reduced motion he only appears and fades.
+Everything lives in `docs/assets/js/gab.js`; the page works the same without it.
+
+To see him locally without completing a day, open `checkin.html?gab=1` on `localhost` or
+`127.0.0.1` and press "Preview Gab" (`?gab=still` for the reduced-motion version,
+`?gab=sheet` for every frame enlarged). These switches do nothing on the live site.
+
+**Recordings.** The lines are listed in `LINES` at the top of `gab.js`, each with its text and
+its file in `docs/assets/audio/`. One is picked at random each time, never the last one heard.
+To add or replace one:
+
+1. Record it (4 seconds at most), trim the silence, normalise it, mono.
+2. Convert it to AAC in an `.m4a` at about 96 kbps (MP3 works too), for example on a Mac:
+   `afconvert -f m4af -d aac -b 96000 -c 1 in.m4a docs/assets/audio/gab-4.m4a`
+3. Add `{ text: '…', src: 'assets/audio/gab-4.m4a' }` to `LINES`. The text is the bubble and
+   what screen readers announce, so it must say what the recording says (site style: no
+   exclamation marks).
+
+A missing or unplayable file is not an error: the bubble shows on its own for 2.5 seconds.
+
 ## Fonts
 
 Latin Modern Roman (the OpenType Computer Modern), converted to WOFF2, under the GUST Font
