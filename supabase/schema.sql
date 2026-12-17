@@ -926,14 +926,15 @@ as $$
 $$;
 
 -- Place of the athlete by score. 1 is the highest score; athletes level on score share a
--- place, and the next place is skipped (1, 1, 3).
+-- place, and the next place is skipped (1, 1, 3). The athlete's own score is worked out once,
+-- not once per row. For everyone's place at once, rank the scores instead (see job_roster).
 create or replace function public.aor_rank(p_id uuid)
 returns integer
 language sql stable security definer set search_path = public
 as $$
   select 1 + count(*)::integer
   from participants q
-  where aor_score(q.id) > aor_score(p_id)
+  where aor_score(q.id) > (select aor_score(p_id))
 $$;
 
 -- Missed days of the athlete: every day from their first day up to their own last finished
@@ -2815,6 +2816,13 @@ begin
 
   perform aor_open_round();
 
+  -- Every score is worked out once and ranked here: calling aor_rank for each athlete would
+  -- work out everyone's score again every time, and run into the 3 s limit of the API.
+  with scores as materialized (
+    select q.id, aor_score(q.id) as score from participants q
+  ), places as materialized (
+    select c.id, c.score, rank() over (order by c.score desc)::integer as rank from scores c
+  )
   select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at), '[]')
   into v_people
   from (
@@ -2837,11 +2845,11 @@ begin
              as checked_in_today,
            aor_points(p.id) as points,
            aor_streak(p.id) as streak,
-           aor_score(p.id) as score,
+           w.score,
            aor_rule_work(l.today, g.miles, g.pushups, g.situps) + aor_bonus_on(p.id, l.today)
              as score_today,
            aor_rule_json(l.today) as today_rule,
-           aor_rank(p.id) as rank,
+           w.rank,
            s.first_day - v_cfg.start_date + 1 as first_day_number,
            v_cfg.end_date - s.first_day + 1 as possible_days,
            (l.today - 1 between s.first_day and v_cfg.end_date
@@ -2924,6 +2932,7 @@ begin
              from aor_wager_outcome(p.id) o where o.is_over and o.amount > 0
            ) as wager_result
     from participants p
+    join places w on w.id = p.id
     cross join lateral (select aor_local_today(p.id) as today) l
     cross join lateral (select aor_zone(p.id, l.today) as tz) z
     cross join lateral (
