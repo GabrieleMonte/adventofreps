@@ -1,9 +1,10 @@
-// Check-in page: the big moves (heist, duels, final wager). Each is measured against the
-// athlete's own target day with plain work points: what was logged, without bonuses or
-// theme doubling. The database checks every rule; this file only shows the state and asks.
+// Check-in page: the big moves (heist, duels, final wager). Heists and duels are measured
+// against the athlete's own target day with plain work points: what was logged, without
+// bonuses or theme doubling. The wager is in plain miles and reps. The database checks every
+// rule; this file only shows the state and asks.
 
 import { api } from './api.js';
-import { barWidth, el, formatCount, formatDate, formatPoints } from './ui.js';
+import { ACTIVITIES, barWidth, chosen, el, formatCount, formatDate, formatPoints } from './ui.js';
 
 const STAKES = [100, 200, 300];
 
@@ -14,7 +15,8 @@ let board = null;            // the leaderboard, read once the challenge form op
 let stake = STAKES[0];
 let heistOpen = false;       // the list of athletes above is open
 let duelOpen = false;        // the challenge form is open
-let wagerEditing = false;    // the wager form is open over a wager already set
+let wagerEditing = false;    // the choices are open over a wager already set
+let wagerTimes = null;       // the choice picked, not saved yet
 let dialogAction = null;     // what the confirm button of the dialog does
 
 // ---------------------------------------------------------------------------------------
@@ -389,106 +391,191 @@ function setupDuels() {
 // Final wager
 // ---------------------------------------------------------------------------------------
 
+// "Win about 1,714 points". The stake follows the points, which can move until December 30
+// is over for everyone ("about"). The number and "points" stay on one line.
+function showStake(id, verb, amount, settled) {
+  $(id).replaceChildren(`${verb} ${settled ? '' : 'about '}`, el('span', {}, formatPoints(amount)));
+}
+
+// "21%", "23.57%"
+function share(percent) {
+  return `${Number(percent)}%`;
+}
+
+// { miles, pushups, situps } in words: "3 miles, 90 push-ups and 180 sit-ups".
+function amounts(values) {
+  return joinSteps(chosen(values).map((c) => `${formatCount(c.value)} ${c.unit}`));
+}
+
+// One choice in full: the amounts to reach and what is won or lost, side by side. `o` is an
+// item of options, or the wager itself.
+function renderStake(o, w, s) {
+  $('wager-stake').hidden = !o;
+  if (!o) {
+    return;
+  }
+  $('wager-work').hidden = w.locked;             // the bars above say it on the day
+  $('wager-work').replaceChildren(`${o.times} times your usual day: `,
+    el('b', {}, amounts(o.goals)), ' on December 31, with a photo.');
+  showText('wager-all', chosen(o.goals).length > 1 && !o.reached
+    ? 'You need all of them. Extra in one does not make up for another.' : '');
+  showStake('wager-win', 'Win', o.amount, w.settled);
+  showStake('wager-lose', 'Lose', o.amount, w.settled);
+  let note = '';
+  if (w.open) {
+    note = `${share(o.percent)} of your points at the end of ${day(w.deadline)}. You have `
+      + `${formatPoints(s.score)} now, so the number can still move.`;
+  } else if (!w.settled) {
+    note = `${share(o.percent)} of your points at the end of ${day(w.deadline)}. A late duel of `
+      + 'that day can still move the number for a few hours.';
+  }
+  showText('wager-share', note);
+}
+
+// December 31: one line per activity of the wager, like the done view of today's progress.
+function renderWagerProgress(w) {
+  $('wager-progress').replaceChildren(...chosen(w.goals).map((goal) => {
+    const done = Number(w.done[goal.key]);
+    const reached = done >= goal.value ? ' reached' : '';
+    return el('li', {}, el('div', { class: 'progress-meter' },
+      el('span', { class: 'progress-name' }, ACTIVITIES.find((a) => a.key === goal.key).name),
+      el('div', { class: 'bar', 'aria-hidden': 'true' },
+        el('span', { style: `width:${barWidth(done, goal.value)}` })),
+      el('span', { class: `progress-count num${reached}` },
+        el('b', {}, formatCount(done)), ` of ${formatCount(goal.value)}`)));
+  }));
+}
+
+// What was short on December 31: "60 of 90 push-ups and 100 of 180 sit-ups".
+function shortfall(w) {
+  return joinSteps(chosen(w.goals).filter((goal) => Number(w.done[goal.key]) < goal.value)
+    .map((goal) => `${formatCount(w.done[goal.key])} of ${formatCount(goal.value)} ${goal.unit}`));
+}
+
+// The choices as chips. One that does not fit in a day is shown, but cannot be picked.
+function renderChoices(w) {
+  $('wager-choices').replaceChildren(...w.options.map((o) => el('button', {
+    class: 'chip', type: 'button', 'aria-pressed': String(o.times === wagerTimes),
+    'aria-label': `${o.times} times, ${share(o.percent)} of your points`,
+    disabled: !o.fits,
+    onclick: () => {
+      wagerTimes = o.times;
+      showText('wager-pick-error', '');
+      renderWager(ctx.state());
+      $('wager-choices').querySelector('[aria-pressed="true"]').focus({ preventScroll: true });
+      $('wager-pick-save').scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    },
+  }, el('b', {}, `${o.times}x`), el('span', {}, share(o.percent)))));
+  $('wager-too-much').hidden = w.options.every((o) => o.fits);
+}
+
 function renderWager(s) {
+  // A page still cached from before December 17 has no chips: nothing to set there.
+  if (!$('wager-pick')) {
+    $('wager-text').textContent = 'The final wager has new rules. Reload this page in a few '
+      + 'minutes to see them.';
+    return;
+  }
   const w = s.wager;
-  const has = w.goal !== null && w.goal !== undefined;
+  const has = w.times !== null;
   const deadline = day(w.deadline);
+  const picking = w.open && w.options.length > 0 && (!has || wagerEditing);
   let text = '';
   let meter = false;
-  let showForm = false;
+  let stakeOf = null;          // the choice or the wager shown in full
 
   if (w.result) {
     const r = w.result;
+    const points = formatPoints(w.amount);
     if (r.won) {
-      text = `You hit your goal of ${formatCount(w.goal)} with a photo and won `
-        + `${formatPoints(w.amount)}.`;
-    } else if (r.work >= w.goal) {
-      text = `You reached your goal of ${formatCount(w.goal)} but had no photo, so you lost `
-        + `${formatPoints(w.amount)}.`;
+      text = `You did ${w.times} times your usual day, with a photo, and won ${points}.`;
+    } else if (r.reached) {
+      text = `You did ${w.times} times your usual day but had no photo, so you lost ${points}.`;
     } else {
-      text = `You scored ${formatCount(r.work)} of your goal of ${formatCount(w.goal)} and `
-        + `lost ${formatPoints(w.amount)}.`;
+      text = `You fell short of ${w.times} times your usual day, with ${shortfall(w)}, and lost `
+        + `${points}.`;
     }
   } else if (w.locked && has) {
-    text = `Locked: ${formatPoints(w.amount)} on a goal of ${formatCount(w.goal)} work points `
-      + `today. Hit it, with a photo, to win.${w.photo ? '' : ' No photo yet.'}`;
-    meter = s.phase === 'during';
+    if (w.reached && w.photo) {
+      text = 'You did it, with a photo. The points are yours at your midnight.';
+    } else if (w.reached) {
+      const add = s.checked_in_today ? 'Add' : 'Now complete your day and add';
+      text = `You did ${w.times} times your usual day. ${add} a photo before your midnight: `
+        + 'without one the wager is lost.';
+    } else {
+      text = `Today is the day. Do ${w.times} times your usual day before your midnight`
+        + `${w.photo ? '. Your photo is in.' : ', and add a photo.'}`;
+    }
+    meter = true;
+    stakeOf = w;
   } else if (w.locked) {
-    text = `No final wager. The deadline was the end of ${deadline}.`;
-  } else if (has && !wagerEditing) {
-    text = `Your wager: ${formatPoints(w.amount)} on a goal of ${formatCount(w.goal)} work `
-      + `points on December 31. You can change it until the end of ${deadline}.`;
-  } else if (w.max_amount < 1) {
-    text = 'You need a few more points before you can wager.';
+    text = 'You did not set a final wager. Nothing to win, nothing to lose.';
+  } else if (picking) {
+    text = 'If you like, pick how many times your usual day you will do on December 31. The '
+      + 'more you pick, the more points you win, or lose. Without a wager nothing happens.';
+    stakeOf = w.options.find((o) => o.times === wagerTimes && o.fits) || null;
+  } else if (has) {
+    text = `Your wager is set. You can change or remove it until the end of ${deadline}.`;
+    stakeOf = w;
+  } else if (w.usual_day) {
+    text = 'There is nothing to wager yet: it takes a few points first. You have until the '
+      + `end of ${deadline}.`;
   } else {
-    text = `By the end of ${deadline}, set a goal for December 31 and wager up to 15% of your `
-      + 'points. Hit the goal on the day, with a photo, and win the wager. Miss it and lose it.';
-    showForm = true;
+    text = 'Your usual day comes from the days you have finished, and none of them has work '
+      + `logged yet.${s.today < w.deadline ? ' Log some today and come back tomorrow.' : ''}`;
   }
 
   $('wager-text').textContent = text;
-  $('wager-meter').hidden = !meter;
+  $('wager-progress').hidden = !meter;
   if (meter) {
-    $('wager-count').replaceChildren(el('b', {}, formatCount(w.work)),
-      ` of ${formatCount(w.goal)} work points today`);
-    $('wager-bar').style.width = barWidth(w.work, w.goal);
+    renderWagerProgress(w);
   }
 
-  $('wager-actions').hidden = !(has && w.open && !wagerEditing);
-  const formWasHidden = $('wager-form').hidden;
-  $('wager-form').hidden = !showForm;
-  $('wager-close').hidden = !has;
-  if (showForm) {
-    $('wager-goal').min = String(w.min_goal);
-    $('wager-amount').max = String(w.max_amount);
-    $('wager-goal-hint').textContent = `At least ${formatCount(w.min_goal)}, 2 times your `
-      + 'target day for December 31.';
-    $('wager-amount-hint').textContent = `From 1 to ${formatCount(w.max_amount)}, 15% of your `
-      + 'points.';
-    $('wager-save').textContent = has ? 'Save the wager' : 'Set the wager';
-    if (formWasHidden) {
-      $('wager-goal').value = has ? String(w.goal) : '';
-      $('wager-amount').value = has ? String(w.amount) : '';
-    }
+  $('wager-pick').hidden = !picking;
+  $('wager-pick-end').hidden = !picking;
+  if (picking) {
+    $('wager-usual').replaceChildren('Your usual day: ', el('b', {}, amounts(w.usual_day)),
+      '. It is your average over the days you logged.');
+    renderChoices(w);
+    $('wager-pick-save').hidden = !stakeOf;
+    $('wager-pick-save').textContent = stakeOf ? `Set the wager at ${stakeOf.times} times` : '';
+    $('wager-pick-close').hidden = !has;
   }
+  renderStake(stakeOf, w, s);
+  $('wager-actions').hidden = !(has && w.open && !picking);
 }
 
 function setupWager() {
+  if (!$('wager-pick')) {
+    return;
+  }
+
   $('wager-change').addEventListener('click', () => {
     wagerEditing = true;
-    showText('wager-error', '');
+    wagerTimes = ctx.state().wager.times;
+    showText('wager-pick-error', '');
     renderWager(ctx.state());
-    $('wager-goal').focus();
+    $('wager-choices').querySelector('[aria-pressed="true"]')?.focus();
   });
 
-  $('wager-close').addEventListener('click', () => {
+  $('wager-pick-close').addEventListener('click', () => {
     wagerEditing = false;
     renderWager(ctx.state());
   });
 
   $('wager-clear').addEventListener('click', async (event) => {
-    await act(() => api.clearWager(ctx.token()), 'wager-list-error', event.currentTarget);
+    const removed = await act(() => api.clearWager(ctx.token()), 'wager-list-error',
+      event.currentTarget);
+    if (removed) {
+      wagerEditing = false;
+      wagerTimes = null;
+      renderWager(ctx.state());
+    }
   });
 
-  $('wager-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const w = ctx.state().wager;
-    const goal = Number($('wager-goal').value);
-    const amount = Number($('wager-amount').value);
-
-    if (!Number.isInteger(goal) || goal < w.min_goal) {
-      showText('wager-error', `The goal must be a whole number of at least `
-        + `${formatCount(w.min_goal)}.`);
-      return;
-    }
-    if (!Number.isInteger(amount) || amount < 1 || amount > w.max_amount) {
-      showText('wager-error', `The wager must be a whole number from 1 to `
-        + `${formatCount(w.max_amount)}.`);
-      return;
-    }
-
-    const saved = await act(() => api.setWager(ctx.token(), goal, amount), 'wager-error',
-      $('wager-save'));
+  $('wager-pick-save').addEventListener('click', async (event) => {
+    const saved = await act(() => api.setWager(ctx.token(), wagerTimes), 'wager-pick-error',
+      event.currentTarget);
     if (saved) {
       wagerEditing = false;
       renderWager(ctx.state());
@@ -546,11 +633,11 @@ function wagerNow(s) {
   if (w.result) {
     return { text: `${w.result.won ? 'Won' : 'Lost'} ${formatPoints(w.amount)}` };
   }
-  if (w.goal !== null && w.goal !== undefined) {
-    return { text: `${formatPoints(w.amount)} on a goal of ${formatCount(w.goal)}`,
+  if (w.times) {
+    return { text: `${w.times} times your usual day${w.locked ? ', today' : ''}`,
       due: w.locked };
   }
-  return { text: w.locked ? 'Not set' : `To set by ${day(w.deadline)}` };
+  return { text: w.locked ? 'Not set' : `Optional, by ${day(w.deadline)}` };
 }
 
 const opened = new Set();    // what has already opened a move by itself: "heist:<line>"

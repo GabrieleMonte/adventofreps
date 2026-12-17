@@ -233,30 +233,39 @@
             <span class="move-now" id="wager-now"></span>
           </div></summary>
           <p id="wager-text"></p>
-          <div id="wager-meter" class="stack-s" hidden>
-            <p class="num" id="wager-count"></p>
-            <div class="bar" aria-hidden="true"><span id="wager-bar"></span></div>
+          <ul class="targets progress compact" id="wager-progress"
+              aria-label="Your final wager so far" hidden></ul>
+          <div id="wager-pick" class="stack-s" hidden>
+            <p id="wager-usual"></p>
+            <div class="chips" id="wager-choices" role="group"
+                 aria-label="How many times your usual day"></div>
+            <p class="small muted" id="wager-too-much" hidden>The faint ones are more than can be
+              logged in one day: 30 miles, 2,000 push-ups or 2,000 sit-ups.</p>
           </div>
-          <p id="wager-actions" hidden><button class="linklike" id="wager-change"
-                     type="button">Change</button> &middot; <button class="linklike"
-                     id="wager-clear" type="button">Clear</button></p>
-          <form id="wager-form" class="stack" novalidate hidden>
-            <div class="field">
-              <label class="label" for="wager-goal">Goal for December 31, in work points</label>
-              <input id="wager-goal" type="number" inputmode="numeric" step="1" autocomplete="off">
-              <p class="hint" id="wager-goal-hint"></p>
-            </div>
-            <div class="field">
-              <label class="label" for="wager-amount">Wager, in points</label>
-              <input id="wager-amount" type="number" inputmode="numeric" step="1" min="1"
-                     autocomplete="off">
-              <p class="hint" id="wager-amount-hint"></p>
-            </div>
-            <p class="notice" id="wager-error" role="alert" hidden></p>
-            <button class="btn block" id="wager-save" type="submit">Set the wager</button>
-            <p><button class="linklike small" id="wager-close" type="button" hidden>Cancel</button></p>
-          </form>
+          <div id="wager-stake" class="stack-s" aria-live="polite" hidden>
+            <p id="wager-work"></p>
+            <p class="small muted" id="wager-all" hidden></p>
+            <dl class="stake">
+              <div><dt>If you reach it</dt><dd id="wager-win"></dd></div>
+              <div><dt>If you do not</dt><dd id="wager-lose"></dd></div>
+            </dl>
+            <p class="small muted" id="wager-share" hidden></p>
+          </div>
+          <div class="stack-s" id="wager-pick-end" hidden>
+            <p class="notice" id="wager-pick-error" role="alert" hidden></p>
+            <button class="btn block" id="wager-pick-save" type="button" hidden>Set the wager</button>
+            <p><button class="linklike small" id="wager-pick-close" type="button" hidden>Cancel</button></p>
+          </div>
+          <p class="move-actions" id="wager-actions" hidden>
+            <button class="btn small ghost" id="wager-change" type="button">Change</button>
+            <button class="btn small ghost" id="wager-clear" type="button">Remove</button></p>
           <p class="notice" id="wager-list-error" role="alert" hidden></p>
+          <!-- Never shown. A moves.js still cached from before December 17 looks for these. -->
+          <div hidden><form id="wager-form"><input id="wager-goal"><input id="wager-amount">
+            <p id="wager-goal-hint"></p><p id="wager-amount-hint"></p><p id="wager-error"></p>
+            <button id="wager-save" type="button"></button><button id="wager-close"
+                    type="button"></button></form><div id="wager-meter"><p id="wager-count"></p>
+            <span id="wager-bar"></span></div></div>
         </details>
         </div>
       </section>

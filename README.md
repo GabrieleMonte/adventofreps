@@ -17,10 +17,11 @@ logging a day, an athlete can add a public note of up to 140 characters and a so
 seconds of a track's Apple Music preview, found with Apple's public iTunes Search API), shown
 with their photo in the leaderboard's stories: today's circles above the standings and a
 tile for each earlier day, full screen on a tap, each song playing its 15 seconds.
-Big moves (from December 13) move points between athletes, each measured against the
-athlete's own target day (what their daily target is worth in points): one heist each (10%
-of the score of someone above), duels for 100, 200 or 300 points, and a final wager on
-December 31. They never change days, streaks or bonuses; see `docs/scoring.html`.
+Big moves (from December 13) move points between athletes. Heists and duels are measured
+against the athlete's own target day (what their daily target is worth in points), the wager
+against what they log on average: one heist each (10% of the score of someone above), duels
+for 100, 200 or 300 points, and an optional final wager on December 31. They never change
+days, streaks or bonuses; see `docs/scoring.html`.
 A duel challenge opens full screen on the check-in page and the leaderboard until it is
 answered, and the check-in page shows a card on the day of a duel (`duel-prompt.js`).
 
@@ -33,6 +34,15 @@ visit (`get_me`) or email job after the start of the day two days before makes t
 (`aor_open_round`). `select * from matchmaker_rounds` shows what was made and any problem;
 `select * from aor_match_pairs('2026-12-21', 300)` previews pairs without making them. An
 unanswered or declined proposal is visible only to its two people.
+
+The final wager is one choice, made by the end of December 30: 2, 3, 4, 5, 7, 10 or 15 times
+the usual day. The usual day is, for each activity, the average per day over the finished days
+with any work logged, rounded first and then multiplied (`aor_wager_goals`). The amounts are
+frozen when the wager is set, and all of them must be reached on December 31, with a photo. The
+stake, won or lost, is the share 30% - 45% / times of the points at the end of December 30
+(`aor_wager_percent`, `aor_wager_base`). It is never stored: `aor_wager_outcome` works it out
+for the page, the score, the leaderboard and the emails alike. A late duel of December 30 can
+still move it until that day is over for everyone, 2:00 AM Central on December 31.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
@@ -84,6 +94,18 @@ python3 -m http.server 8765 --directory docs
 
 To point the local pages at a bare PostgREST server instead of Supabase, run this in the
 browser console on `localhost`: `localStorage.setItem('aor_rest_base', 'http://127.0.0.1:3000')`.
+
+## The rules as a PDF
+
+`docs/assets/advent-of-reps-scoring.pdf` (3 pages, linked from the scoring page) is printed from
+`flyer/flyer.html`. After changing the flyer, print it again and look at every page: each one
+cuts off what does not fit.
+
+```sh
+"/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" --headless=new \
+  --no-pdf-header-footer --print-to-pdf=docs/assets/advent-of-reps-scoring.pdf \
+  "file://$PWD/flyer/flyer.html"
+```
 
 ## Gab's congratulations
 

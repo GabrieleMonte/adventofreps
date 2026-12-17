@@ -32,8 +32,10 @@ CLOCK_FIELDS = ('tz', 'local_today', 'local_day_number', 'local_phase', 'local_h
                 'seconds_left')
 ENV_NAMES = ('AOR_MAILER_KEY', 'AOR_REST_URL', 'AOR_PUBLIC_KEY', 'SITE_URL')
 HTML_LIMITS = {'welcome': 3600, 'morning': 3000, 'last_call': 3000, 'finisher': 3000}
-MOVES_HTML_LIMIT = 3600         # a morning with several big-move lines, as long as a welcome
+MOVES_HTML_LIMIT = 3700         # a morning with several big-move lines, about a welcome's length
 WORD_LIMIT = 100                # the one paragraph of an email: about 50 words, 100 at most
+NEWS_HTML_LIMIT = 4000          # the same morning on a day with a line of news
+NEWS_WORD_LIMIT = 65            # a line of news after it, on a day that has one
 DAILY_CONTENT_SQL = Path(__file__).resolve().parent.parent / 'supabase' / 'daily_content.sql'
 
 
@@ -79,9 +81,9 @@ def content_row(**fields):
         'subject': 'Day 15: The shortest day of the year',
         'headline': 'Least daylight. Same reps.',
         'body': (
-            'Today has less daylight than any other day of the year.\n'
-            'The deadline is still midnight. No discount for darkness.\n'
-            'The good news: from tomorrow, every day is a little brighter.\n'
+            'Today has less daylight than any other day of the year. '
+            'The deadline is still midnight. No discount for darkness. '
+            'The good news: from tomorrow, every day is a little brighter. '
             'Earn it. Log before the sun gives up.'
         ),
         'gif_url': GIF_URL,
@@ -924,7 +926,8 @@ def test_daily_content_is_html_escaped_and_in_order():
     email = emails.render_morning(somebody, roster, content, SITE, gif_attached=True)
     page = email.html
 
-    assert content.lines == ('One.', 'Two.', 'Three.')
+    assert content.lines == ('One.',)
+    assert content.news == ('Two.', 'Three.')
     assert "alt='GIF: tired &#x27;dog&#x27;'" in page
     assert email.subject == 'Day 15: The shortest day of the year'
 
@@ -1602,7 +1605,8 @@ def test_the_25_prewritten_mornings_suit_everyone():
 
     for number, row in enumerate(rows, start=1):
         assert row['subject'].startswith(f'Day {number}: '), row['day']
-        assert '\n' not in row['body'], row['day']                  # one paragraph
+        paragraph, *news = row['body'].split('\n')
+        assert bool(news) is (row['day'] == '2026-12-18') and len(news) <= 1, row['day']
 
         for field in ('subject', 'headline', 'body'):
             assert not OUT_WORDS.search(row[field]), (row['day'], field)
@@ -1614,9 +1618,28 @@ def test_the_25_prewritten_mornings_suit_everyone():
         content = emails.DailyContent.from_row(roster['content'])
         email = emails.render_morning(roster['participants'][0], roster, content, SITE)
 
-        assert prose(email) == f"{row['body']} {MISSED}", row['day']
-        assert 40 <= word_count(row['body']) <= 65, row['day']       # about 50 words
+        assert prose(email) == f'{paragraph} {MISSED}', row['day']
+        assert 40 <= word_count(paragraph) <= 65, row['day']         # about 50 words
         assert word_count(prose(email)) < WORD_LIMIT, row['day']
+        assert paragraphs(email)[3:3 + len(news)] == news, row['day']
+        assert all(word_count(line) <= NEWS_WORD_LIMIT for line in news), row['day']
+        assert len(email.html) < HTML_LIMITS['morning'], row['day']
+
+
+def test_news_of_the_day_is_a_paragraph_between_the_days_text_and_the_rule():
+    row = {r['day']: r for r in prewritten_rows()}['2026-12-18']
+    paragraph, news = row['body'].split('\n')
+    somebody = person(1, missed_yesterday=True, today_rule=SITUPS_DOUBLE, today_duel=dict(
+        TODAY_DUEL, day='2026-12-18'), **in_zone('Europe/Rome', hour=7, today='2026-12-18',
+                                               day_number=12))
+    email = morning_of(somebody, content=dict(content_row(), body=row['body']))
+
+    assert news.startswith('One change to the final wager: it is now a single choice.')
+    assert paragraphs(email)[2:5] == [
+        f'{paragraph} {MISSED}', news, 'Today only: Sit-ups score double.',
+    ]
+    assert paragraphs(email)[5].startswith('Today you duel ')
+    assert email.html.count(f"<div style='padding:6px 0 8px'>{html_text(news)}</div>") == 1
 
 
 def test_an_athlete_who_was_out_under_the_old_rule_gets_the_morning_email(monkeypatch, tmp_path):
@@ -1925,7 +1948,9 @@ def test_every_prewritten_morning_with_the_longest_rule_stays_short():
         content = emails.DailyContent.from_row(roster['content'])
         email = emails.render_morning(roster['participants'][0], roster, content, SITE)
 
-        assert word_count(prose(email)) + word_count(paragraphs(email)[3]) < WORD_LIMIT, row['day']
+        rule = paragraphs(email)[3 + len(content.news)]
+        assert rule.startswith('Today only: '), row['day']
+        assert word_count(prose(email)) + word_count(rule) < WORD_LIMIT, row['day']
 
 
 def test_a_rule_label_is_html_escaped():
@@ -2028,7 +2053,8 @@ LINE_CHALLENGE = ('Gab challenged you to a duel on December 17 for 200 points. A
 LINE_PROPOSAL = ('The Matchmaker proposes a duel between you and Gab on December 19 for 300 '
                  'points. Accept or decline on the check-in page by the end of December 18.')
 LINE_PROPOSAL_YES = LINE_PROPOSAL.replace('points. ', 'points. Gab said yes. ')
-LINE_WAGER = 'Set your final wager by the end of December 30.'
+LINE_WAGER = ('If you would like a final wager, pick it on the check-in page by the end of '
+              'December 30. It is optional.')
 
 
 def morning_of(somebody, **roster_fields):
@@ -2046,7 +2072,7 @@ def test_moves_of_reads_the_optional_fields():
     moves = common.moves_of(person(
         1, yesterday_moves=[HEIST_SUFFERED, DUEL_WON], today_duel=TODAY_DUEL,
         incoming_duels=[CHALLENGE], has_wager=False,
-        wager_result={'won': True, 'amount': 1200, 'goal': 600},
+        wager_result={'won': True, 'amount': 1200},
     ))
 
     assert moves.yesterday == (
@@ -2200,14 +2226,25 @@ def test_names_in_move_lines_are_html_escaped():
 def test_wager_reminder_on_december_29_and_30_for_those_without_one(today, day_number,
                                                                     has_wager, reminded):
     clock = in_zone('America/Denver', hour=7, today=today, day_number=day_number)
-    email = morning_of(person(1, has_wager=has_wager, **clock))
+    email = morning_of(person(1, has_wager=has_wager, score=1083, **clock))
 
     assert (LINE_WAGER in paragraphs(email)) is reminded
     assert email.text.count('final wager') == int(reminded)
 
 
+@pytest.mark.parametrize('score', [0, -300])
+def test_no_wager_reminder_without_points_to_wager(score):
+    clock = in_zone('America/Denver', hour=7, today='2026-12-29', day_number=23)
+    email = morning_of(person(1, has_wager=False, score=score, **clock))
+
+    assert 'wager' not in email.text
+
+
 def test_the_longest_morning_with_every_move_line_stays_within_the_limits():
-    longest = max(prewritten_rows(), key=lambda row: len(row['body']))
+    rows = prewritten_rows()
+    longest = max((row for row in rows if '\n' not in row['body']),
+                  key=lambda row: len(row['body']))
+    with_news = next(row for row in rows if '\n' in row['body'])
     somebody = person(1, name='A' * 30, missed_yesterday=True, today_rule=ALL_THREE,
                       yesterday_moves=[dict(HEIST_SUFFERED, other='B' * 30),
                                        dict(HEIST_MADE, other='C' * 30),
@@ -2216,7 +2253,7 @@ def test_the_longest_morning_with_every_move_line_stays_within_the_limits():
                       incoming_duels=[dict(CHALLENGE, other='F' * 30),
                                       dict(CHALLENGE, other='G' * 30, day='2026-12-18')],
                       duel_proposals=[dict(PROPOSAL, other='H' * 30, other_accepted=True)],
-                      has_wager=False,
+                      has_wager=False, score=1083,
                       **in_zone('Europe/Rome', hour=7, today='2026-12-29', day_number=23))
     email = morning_of(somebody, content=dict(longest, gif_url=GIF_URL))
 
@@ -2224,10 +2261,18 @@ def test_the_longest_morning_with_every_move_line_stays_within_the_limits():
     assert len(email.html) < MOVES_HTML_LIMIT
     assert LINE_WAGER in paragraphs(email)
 
+    # December 18 comes before the reminder of the final wager.
+    somebody = dict(somebody, has_wager=True, local_today=with_news['day'],
+                    today_duel=dict(TODAY_DUEL, other='E' * 30, day=with_news['day']))
+    email = morning_of(somebody, content=dict(with_news, gif_url=GIF_URL))
+
+    assert any(line.startswith('Today you duel') for line in paragraphs(email))
+    assert len(email.html) < NEWS_HTML_LIMIT
+
 
 @pytest.mark.parametrize('result, line', [
-    ({'won': True, 'amount': 1200, 'goal': 600}, 'You won your final wager: 1,200 points.'),
-    ({'won': False, 'amount': 75, 'goal': 600}, 'You lost your final wager: 75 points.'),
+    ({'won': True, 'amount': 1200}, 'You won your final wager: 1,200 points.'),
+    ({'won': False, 'amount': 75}, 'You lost your final wager: 75 points.'),
 ])
 def test_final_score_tells_the_wager_result(result, line):
     email = final_score(person(1, points=21, score=1083, rank=3, wager_result=result),

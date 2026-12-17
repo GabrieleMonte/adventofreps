@@ -265,13 +265,31 @@ values ('2026-12-19'), ('2026-12-21'), ('2026-12-23'), ('2026-12-26'), ('2026-12
 on conflict (day) do nothing;
 
 -- The final wager: one row per athlete, set or changed until the end of December 30 on the
--- athlete's own clock. goal is in work points for December 31; amount is the wager in points.
+-- athlete's own clock. times is the only choice: how many times their usual day they will do
+-- on December 31. goal_miles, goal_pushups and goal_situps are what that meant when it was
+-- set (aor_wager_goals), null for an activity that is not part of their usual day; all of
+-- them must be reached. The points won or lost follow from times and are derived
+-- (aor_wager_outcome).
 create table if not exists public.wagers (
   participant_id uuid primary key references public.participants (id) on delete cascade,
-  goal           integer not null check (goal > 0),
-  amount         integer not null check (amount >= 1),
   updated_at     timestamptz not null default now()
 );
+
+-- Before December 17, 2026 the athlete typed a goal in work points and an amount. This stops
+-- on a table that still holds such a wager: it has no times and no amounts to reach.
+alter table public.wagers
+  add column if not exists times integer not null check (times in (2, 3, 4, 5, 7, 10, 15));
+alter table public.wagers
+  add column if not exists goal_miles numeric(5, 1) check (goal_miles between 0.1 and 30);
+alter table public.wagers
+  add column if not exists goal_pushups integer check (goal_pushups between 1 and 2000);
+alter table public.wagers
+  add column if not exists goal_situps integer check (goal_situps between 1 and 2000);
+alter table public.wagers drop constraint if exists wagers_goals_check;
+alter table public.wagers add constraint wagers_goals_check
+  check (num_nonnulls(goal_miles, goal_pushups, goal_situps) > 0);
+alter table public.wagers drop column if exists amount;
+alter table public.wagers drop column if exists goal;
 
 
 -- =====================================================================================
@@ -635,8 +653,9 @@ as $$
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Big moves: heists, duels and the final wager. Each is measured against the athlete's own
--- target day, with plain work points (no theme doubling, no bonus).
+-- Big moves: heists, duels and the final wager. Heists and duels are measured against the
+-- athlete's own target day, with plain work points (no theme doubling, no bonus); the wager
+-- is in plain miles and reps, against what the athlete logs on average.
 -- -------------------------------------------------------------------------------------
 
 -- Target day: what the athlete's daily target in effect on p_day is worth in points, by the
@@ -744,32 +763,10 @@ as $$
   select round(p_work::numeric / nullif(p_target, 0), 2)
 $$;
 
--- The final wager of one athlete and its result. is_over: their December 31 is over. won:
--- their December 31 work points reached the goal and their December 31 check-in has a
--- photo. No row without a wager.
-create or replace function public.aor_wager_outcome(p_id uuid)
-returns table (goal integer, amount integer, is_over boolean, work integer, photo boolean,
-               won boolean)
-language sql stable security definer set search_path = public
-as $$
-  select w.goal, w.amount, o.is_over, o.work, o.photo, o.work >= w.goal and o.photo
-  from wagers w
-  cross join config f
-  cross join lateral (
-    select aor_now() >= aor_day_end(p_id, f.end_date) as is_over,
-           aor_work_on(p_id, f.end_date) as work,
-           exists (select 1 from checkins k
-                   where k.participant_id = p_id and k.day = f.end_date
-                     and k.photo_path is not null) as photo
-  ) o
-  where w.participant_id = p_id
-$$;
-
--- Every transfer of points from a big move that concerns the athlete, on the day it
+-- Every transfer of points from a heist or a duel that concerns the athlete, on the day it
 -- happened (the same day for both athletes): a heist on the thief's day (+ for the thief,
--- - for the victim), a duel on its day once it is over (+ or - the stake; nothing on a
--- tie), the wager on the last day once it is over (+ or - the amount).
-create or replace function public.aor_move_points(p_id uuid)
+-- - for the victim), a duel on its day once it is over (+ or - the stake; nothing on a tie).
+create or replace function public.aor_transfers(p_id uuid)
 returns table (day date, kind text, points integer)
 language sql stable security definer set search_path = public
 as $$
@@ -780,6 +777,118 @@ as $$
   select d.day, 'duel', case when o.winner_id = p_id then d.stake else -d.stake end
   from duels d cross join lateral aor_duel_outcome(d.id) o
   where p_id in (d.challenger_id, d.opponent_id) and o.winner_id is not null
+$$;
+
+-- p_times usual days, in amounts. A usual day is what the athlete really logs: for each
+-- activity the average per day over the days before p_day with any work logged, rounded
+-- first (miles to 0.1, reps to 1) and then multiplied, so the numbers shown add up. Days with
+-- nothing logged are left out, so that missing days does not make it easier. An activity
+-- that rounds to 0 is null: not part of the usual day. All null without a day of work. fits:
+-- whether it can be logged in one day (30 miles, 2,000 reps). p_times 1 is the usual day.
+create or replace function public.aor_wager_goals(p_id uuid, p_day date, p_times integer)
+returns table (miles numeric, pushups integer, situps integer, fits boolean)
+language sql stable security definer set search_path = public
+as $$
+  select p_times * u.miles, p_times * u.pushups, p_times * u.situps,
+         p_times * coalesce(u.miles, 0) <= 30
+           and p_times * greatest(u.pushups, u.situps, 0) <= 2000
+  from (
+    select nullif(round(sum(g.miles) / count(*), 1), 0) as miles,
+           nullif(round(sum(g.pushups)::numeric / count(*)), 0)::integer as pushups,
+           nullif(round(sum(g.situps)::numeric / count(*)), 0)::integer as situps
+    from progress g cross join config f
+    where g.participant_id = p_id and g.day >= f.start_date and g.day < p_day
+      and g.day <= f.end_date and (g.miles > 0 or g.pushups > 0 or g.situps > 0)
+  ) u
+$$;
+
+-- Amounts as the pages read them: {miles, pushups, situps}, each null when it is not part of
+-- the wager, or null when all are.
+create or replace function public.aor_amounts_json(
+  p_miles numeric, p_pushups integer, p_situps integer
+)
+returns jsonb
+language sql immutable
+as $$
+  select case when num_nonnulls(p_miles, p_pushups, p_situps) > 0 then jsonb_build_object(
+    'miles', p_miles, 'pushups', p_pushups, 'situps', p_situps) end
+$$;
+
+-- The share of the points at stake, in percent: 30 - 45 / times. 7.5 at 2 times, 15 at 3,
+-- 21 at 5, 25.5 at 10, and never 30.
+create or replace function public.aor_wager_percent(p_times integer)
+returns numeric
+language sql immutable
+as $$
+  select round(30 - 45.0 / p_times, 2)
+$$;
+
+-- The points at stake for someone with p_points: that share, exact, rounded down, never
+-- below 0.
+create or replace function public.aor_wager_stake(p_points integer, p_times integer)
+returns integer
+language sql immutable
+as $$
+  select greatest(p_points * (6 * p_times - 9) / (20 * p_times), 0)
+$$;
+
+-- The points a wager is a share of: work, bonuses, heists and duels of every day before the
+-- last. The wager itself is on the last day, so it is never part of its own base. A duel or
+-- a heist of December 30 further west can still change it during the first hours of
+-- December 31, always before anyone's December 31 is over.
+create or replace function public.aor_wager_base(p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select (coalesce((select sum(a.work + a.bonus) from aor_daily(p_id) a
+                    where a.day < f.end_date), 0)
+        + coalesce((select sum(t.points) from aor_transfers(p_id) t
+                    where t.day < f.end_date), 0))::integer
+  from config f
+$$;
+
+-- The final wager of one athlete and its result. amount: the points won or lost, from what
+-- they have now until December 30 is over for everyone. is_over: their December 31 is over.
+-- goals: the amounts to reach on December 31. done: what they logged that day. reached: every
+-- one of the goals; extra in one does not make up for another. won: reached, and their
+-- December 31 check-in has a photo. No row without a wager. This is the one place where the
+-- amount is worked out. goal is what the goals are worth in work points: only scripts still
+-- cached from before December 17, 2026 show it.
+drop function if exists public.aor_wager_outcome(uuid);
+
+create or replace function public.aor_wager_outcome(p_id uuid)
+returns table (times integer, amount integer, is_over boolean, goals jsonb, done jsonb,
+               reached boolean, photo boolean, won boolean, goal integer)
+language sql stable security definer set search_path = public
+as $$
+  select w.times, aor_wager_stake(aor_wager_base(p_id), w.times),
+         aor_now() >= aor_day_end(p_id, f.end_date),
+         aor_amounts_json(w.goal_miles, w.goal_pushups, w.goal_situps),
+         aor_amounts_json(d.miles, d.pushups, d.situps), d.reached, d.photo,
+         d.reached and d.photo, aor_day_score(w.goal_miles, w.goal_pushups, w.goal_situps)
+  from wagers w
+  cross join config f
+  left join progress g on g.participant_id = p_id and g.day = f.end_date
+  cross join lateral (
+    select coalesce(g.miles, 0) as miles, coalesce(g.pushups, 0) as pushups,
+           coalesce(g.situps, 0) as situps,
+           coalesce(g.miles, 0) >= coalesce(w.goal_miles, 0)
+             and coalesce(g.pushups, 0) >= coalesce(w.goal_pushups, 0)
+             and coalesce(g.situps, 0) >= coalesce(w.goal_situps, 0) as reached,
+           exists (select 1 from checkins k
+                   where k.participant_id = p_id and k.day = f.end_date
+                     and k.photo_path is not null) as photo
+  ) d
+  where w.participant_id = p_id
+$$;
+
+-- Every transfer of points from a big move that concerns the athlete: the heists and duels
+-- (aor_transfers), and the wager on the last day once it is over (+ or - the amount).
+create or replace function public.aor_move_points(p_id uuid)
+returns table (day date, kind text, points integer)
+language sql stable security definer set search_path = public
+as $$
+  select t.day, t.kind, t.points from aor_transfers(p_id) t
   union all
   select f.end_date, 'wager', case when o.won then o.amount else -o.amount end
   from config f cross join lateral aor_wager_outcome(p_id) o
@@ -1196,10 +1305,20 @@ $$;
 --                       day, day_number, stake, answer_by, accepted (the athlete said yes
 --                       and the other has not answered), other_accepted}
 --   duel_days          the days the athlete can challenge someone for: [{day, day_number}]
---   wager              {goal, amount (null without a wager), min_goal, max_amount, deadline,
---                       open (can still be set), locked, work (December 31 work points, once
---                       locked), photo, result: null or {won, work, photo}}
--- A pending wager is private: only the athlete sees its goal and amount.
+--   wager              {times, percent, amount, goals: {miles, pushups, situps} to reach on
+--                       December 31, an activity outside the usual day being null (all null
+--                       without a wager), settled (the amount can no longer change),
+--                       deadline, open (can still be set), locked, usual_day: the same
+--                       three for today's average, or null without a finished day of work,
+--                       options: what can be picked, [{times, percent, amount, goals, fits
+--                       (can be logged in one day)}], empty once locked, without a usual
+--                       day or with too few points to wager, done: the amounts logged on
+--                       December 31, once locked with a wager, reached, photo,
+--                       result: null or {won, reached, photo, work}}
+--                       goal, work, min_goal and max_amount are from the rules before
+--                       December 17, 2026, in work points: only scripts still cached from
+--                       then read them.
+-- A pending wager is private: only the athlete sees its goals and amount.
 create or replace function public.aor_moves_state(p_id uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -1218,6 +1337,7 @@ declare
   v_ready    boolean;
   v_wager    record;
   v_locked   boolean;
+  v_base     integer;         -- the points a wager is a share of, as they stand
 begin
   select * into v_cfg from config;
   select * into v_p from participants where id = p_id;
@@ -1250,6 +1370,7 @@ begin
   -- ---- Final wager ----
   select * into v_wager from aor_wager_outcome(p_id);
   v_locked := v_today >= v_cfg.end_date;
+  v_base := aor_wager_base(p_id);
 
   return jsonb_build_object(
     'public_id', v_p.public_id,
@@ -1365,8 +1486,27 @@ begin
       where not aor_duel_busy(p_id, g.day::date)
     ), '[]'::jsonb),
     'wager', jsonb_build_object(
-      'goal', v_wager.goal,
+      'times', v_wager.times,
+      'percent', aor_wager_percent(v_wager.times),
       'amount', v_wager.amount,
+      'goals', v_wager.goals,
+      'goal', v_wager.goal,
+      'settled', aor_now() >= (select max(aor_day_end(q.id, v_cfg.end_date - 1))
+                               from participants q),
+      'usual_day', (select aor_amounts_json(u.miles, u.pushups, u.situps)
+                    from aor_wager_goals(p_id, v_today, 1) u),
+      'options', case when v_locked or aor_wager_stake(v_base, 2) < 1 then '[]'::jsonb else
+        coalesce((
+          select jsonb_agg(jsonb_build_object(
+            'times', t.times, 'percent', aor_wager_percent(t.times),
+            'amount', aor_wager_stake(v_base, t.times),
+            'goals', aor_amounts_json(o.miles, o.pushups, o.situps), 'fits', o.fits)
+            order by t.times)
+          from unnest(array[2, 3, 4, 5, 7, 10, 15]) as t (times)
+          cross join lateral aor_wager_goals(p_id, v_today, t.times) o
+          where num_nonnulls(o.miles, o.pushups, o.situps) > 0), '[]'::jsonb) end,
+      'done', case when v_locked then v_wager.done end,
+      'reached', case when v_locked then v_wager.reached end,
       'min_goal', 2 * aor_target_day(p_id, v_cfg.end_date),
       'max_amount', greatest(floor(0.15 * v_score), 0)::integer,
       'deadline', v_cfg.end_date - 1,
@@ -1377,7 +1517,8 @@ begin
         select 1 from checkins k where k.participant_id = p_id and k.day = v_cfg.end_date
           and k.photo_path is not null) end,
       'result', case when v_wager.is_over then jsonb_build_object(
-        'won', v_wager.won, 'work', v_wager.work, 'photo', v_wager.photo) end)
+        'won', v_wager.won, 'reached', v_wager.reached, 'photo', v_wager.photo,
+        'work', aor_work_on(p_id, v_cfg.end_date)) end)
   );
 end
 $$;
@@ -2321,17 +2462,21 @@ end
 $$;
 
 -- Set or change the final wager, until the end of December 30 on the athlete's own clock.
--- p_goal: work points for December 31, at least 2 times the target day of December 31 (the
--- commitment in effect that day, as it stands now). p_amount: whole points, from 1 to 15%
--- of the athlete's current score (rounded down).
--- Errors: wager_locked, bad_goal, bad_wager.
-create or replace function public.set_wager(p_token text, p_goal integer, p_amount integer)
+-- p_times: 2, 3, 4, 5, 7, 10 or 15 times their usual day. The amounts to reach are worked
+-- out now and stay; the points at stake follow from p_times (aor_wager_outcome).
+-- Errors: wager_locked, bad_times, no_usual_day (no finished day with work logged),
+-- no_points (too few to wager any), goal_too_high (more than can be logged in one day).
+drop function if exists public.set_wager(text, integer, integer);
+
+create or replace function public.set_wager(p_token text, p_times integer)
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_cfg config;
-  v_p   participants;
+  v_cfg   config;
+  v_p     participants;
+  v_today date;
+  v_goals record;
 begin
   select * into v_cfg from config;
   select * into v_p from participants where token = p_token;
@@ -2340,22 +2485,36 @@ begin
     raise exception 'unknown_token';
   end if;
 
-  if aor_local_today(v_p.id) >= v_cfg.end_date then
+  v_today := aor_local_today(v_p.id);
+
+  if v_today >= v_cfg.end_date then
     raise exception 'wager_locked';
   end if;
 
-  if p_goal is null or p_goal < greatest(2 * aor_target_day(v_p.id, v_cfg.end_date), 1) then
-    raise exception 'bad_goal';
+  if p_times is null or p_times not in (2, 3, 4, 5, 7, 10, 15) then
+    raise exception 'bad_times';
   end if;
 
-  if p_amount is null or p_amount < 1 or p_amount > floor(0.15 * aor_score(v_p.id)) then
-    raise exception 'bad_wager';
+  select * into v_goals from aor_wager_goals(v_p.id, v_today, p_times);
+
+  if num_nonnulls(v_goals.miles, v_goals.pushups, v_goals.situps) = 0 then
+    raise exception 'no_usual_day';
   end if;
 
-  insert into wagers (participant_id, goal, amount, updated_at)
-  values (v_p.id, p_goal, p_amount, aor_now())
+  if aor_wager_stake(aor_wager_base(v_p.id), 2) < 1 then
+    raise exception 'no_points';
+  end if;
+
+  if not v_goals.fits then
+    raise exception 'goal_too_high';
+  end if;
+
+  insert into wagers (participant_id, times, goal_miles, goal_pushups, goal_situps, updated_at)
+  values (v_p.id, p_times, v_goals.miles, v_goals.pushups, v_goals.situps, aor_now())
   on conflict (participant_id) do update
-    set goal = excluded.goal, amount = excluded.amount, updated_at = excluded.updated_at;
+    set times = excluded.times, goal_miles = excluded.goal_miles,
+        goal_pushups = excluded.goal_pushups, goal_situps = excluded.goal_situps,
+        updated_at = excluded.updated_at;
 
   return aor_participant_state(v_p.id);
 end
@@ -2444,7 +2603,9 @@ $$;
 -- thief_id, victim, victim_id, amount}, every accepted duel {kind: 'duel', day, day_number,
 -- challenger, challenger_id, opponent, opponent_id, stake, over, and once over: winner,
 -- winner_id (null on a tie), challenger_factor, opponent_factor} and every final wager
--- once it is resolved {kind: 'wager', day, day_number, name, public_id, goal, amount, won}.
+-- once it is resolved {kind: 'wager', day, day_number, name, public_id, times, amount, won,
+-- goal (only for scripts from before December 17, 2026)}, unless there was nothing left to win
+-- or lose.
 -- Challenges that were not accepted and wagers still pending never appear.
 create or replace function public.leaderboard()
 returns jsonb
@@ -2581,10 +2742,10 @@ begin
              'kind', 'wager', 'day', v_cfg.end_date,
              'day_number', v_cfg.end_date - v_cfg.start_date + 1,
              'name', p.display_name, 'public_id', p.public_id,
-             'goal', o.goal, 'amount', o.amount, 'won', o.won)
+             'times', o.times, 'goal', o.goal, 'amount', o.amount, 'won', o.won)
     from participants p
     cross join lateral aor_wager_outcome(p.id) o
-    where o.is_over
+    where o.is_over and o.amount > 0
   ) e;
 
   return jsonb_build_object(
@@ -2634,7 +2795,8 @@ $$;
 --   duel_proposals: [{other, day, stake, answer_by, other_accepted}], the proposals of the
 --     Matchmaker still to answer.
 --   has_wager: whether a final wager is set.
---   wager_result: {won, amount, goal} once their December 31 is over, otherwise null.
+--   wager_result: {won, amount} once their December 31 is over, otherwise null (also
+--     when there was nothing left to win or lose).
 -- contents maps each date in use (the athletes' local days and the Central day) to its
 -- daily_content row; a date with no row is absent.
 create or replace function public.job_roster()
@@ -2758,8 +2920,8 @@ begin
            ), '[]'::jsonb) as duel_proposals,
            exists (select 1 from wagers w where w.participant_id = p.id) as has_wager,
            (
-             select jsonb_build_object('won', o.won, 'amount', o.amount, 'goal', o.goal)
-             from aor_wager_outcome(p.id) o where o.is_over
+             select jsonb_build_object('won', o.won, 'amount', o.amount)
+             from aor_wager_outcome(p.id) o where o.is_over and o.amount > 0
            ) as wager_result
     from participants p
     cross join lateral (select aor_local_today(p.id) as today) l
@@ -2874,6 +3036,10 @@ $$;
 -- The elimination sweep is gone with the rule it enforced.
 drop function if exists public.aor_sweep();
 
+-- For a few hours of December 16, 2026 the final wager was measured in work points.
+drop function if exists public.aor_wager_goal(uuid, date, integer);
+drop function if exists public.aor_wager_example(numeric, integer, integer, integer);
+
 revoke all on function
   public.aor_now(), public.aor_today(), public.aor_phase(), public.aor_seconds_left(),
   public.aor_validate_tz(text), public.aor_zone(uuid, date), public.aor_day_end(uuid, date),
@@ -2902,13 +3068,16 @@ revoke all on function
   public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
   public.aor_heist_take(integer), public.aor_duel_status(duels),
   public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
-  public.aor_factor(integer, integer), public.aor_wager_outcome(uuid),
+  public.aor_factor(integer, integer), public.aor_transfers(uuid),
+  public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),
+  public.aor_wager_stake(integer, integer), public.aor_wager_base(uuid),
+  public.aor_amounts_json(numeric, integer, integer), public.aor_wager_outcome(uuid),
   public.aor_move_points(uuid), public.aor_moves_state(uuid),
   public.aor_lock_athletes(uuid[]), public.aor_match_pairs(date, integer),
   public.aor_open_round(),
   public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
   public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
-  public.set_wager(text, integer, integer), public.clear_wager(text)
+  public.set_wager(text, integer), public.clear_wager(text)
 from public, anon, authenticated;
 
 grant execute on function
@@ -2920,7 +3089,7 @@ grant execute on function
   public.set_timezone(text, text),
   public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
   public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
-  public.set_wager(text, integer, integer), public.clear_wager(text),
+  public.set_wager(text, integer), public.clear_wager(text),
   public.leaderboard(), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)
 to anon, authenticated;

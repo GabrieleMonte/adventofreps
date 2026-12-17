@@ -241,7 +241,7 @@
           <p class="label accent">Now open</p>
           <h2 class="display" id="big-moves">Big moves</h2>
           <p class="summary">Three ways to shake up the table. Each one takes real effort, and each
-            is measured against <b>your own target</b>. All three are on your
+            is measured against <b>your own days</b>. All three are on your
             <a href="checkin.html">check-in page</a>.</p>
         </div>
 
@@ -252,7 +252,7 @@
             and 100 sit-ups make <b>368</b>.</p>
           <details class="fold reasons">
             <summary>Why</summary>
-            <p class="why">The big moves below are set as multiples of it, so a light target and a
+            <p class="why">Heists and duels are set as multiples of it, so a light target and a
               heavy one have the same chance.</p>
           </details>
         </div>
@@ -308,17 +308,41 @@
         </div>
 
         <div class="s-card">
-          <h3>Final wager <span class="muted">&middot; December 31</span></h3>
-          <p>By the end of December 30, set a points goal for the last day (at least
-            <b class="accent">2 times your target day</b>) and wager up to
-            <b class="accent">15% of your points</b>. Hit the goal on the 31st, with a photo, and win
-            the wager. Miss it and lose it.</p>
+          <h3 id="final-wager">Final wager <span class="muted">&middot; December 31</span></h3>
+          <p>Optional. By the end of December 30, pick <b class="accent">how many times your usual
+            day</b> you will do on the 31st. Your usual day is what you log on average: so many
+            miles, push-ups and sit-ups. The more times you pick, the more of your points are at
+            stake. Do it, with a photo, and <b>win</b> them. Fall short and <b>lose</b> the same.
+            If you pick nothing, nothing happens.</p>
+          <table class="score-table s-table wager-table">
+            <thead>
+              <tr><th scope="col">Your day</th><th scope="col">At stake</th>
+                <th scope="col">Win or lose, of 8,000</th></tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">2 times</th><td>7.5%</td><td>600</td></tr>
+              <tr><th scope="row">3 times</th><td>15%</td><td>1,200</td></tr>
+              <tr><th scope="row">4 times</th><td>18.75%</td><td>1,500</td></tr>
+              <tr><th scope="row">5 times</th><td>21%</td><td>1,680</td></tr>
+              <tr><th scope="row">7 times</th><td>23.57%</td><td>1,885</td></tr>
+              <tr><th scope="row">10 times</th><td>25.5%</td><td>2,040</td></tr>
+              <tr><th scope="row">15 times</th><td>27%</td><td>2,160</td></tr>
+            </tbody>
+          </table>
+          <p>Example: your usual day is 1 mile, 30 push-ups and 60 sit-ups. 3 times is
+            <b>3 miles, 90 push-ups and 180 sit-ups</b>, all on the 31st. You need all three: extra
+            in one does not make up for another.</p>
           <details class="fold reasons">
-            <summary>Example and why</summary>
-            <p>Example: with 8,000 points you can wager up to 1,200.</p>
-            <p class="why">The table can still move on the last day. The goal and the wager are
-              locked the day before, so nobody can game it on the day, and 15% lets second or third
-              overtake without the bottom of the table jumping to the top.</p>
+            <summary>How it is worked out, and why</summary>
+            <p>The average is per day, for each activity, over the finished days on which you logged
+              anything. Days off are left out, so they do not make it easier. It is rounded, then
+              multiplied, and fixed when you set the wager.</p>
+            <p>The share is 30% - 45% / times, so it grows with what you do and never reaches 30%.
+              It is taken from your points at the end of December 30. You can change or remove your
+              wager until then.</p>
+            <p class="why">Committing to more wins more and risks more, so there is no obvious pick.
+              The average is of what you really do, so it fits everyone, and the choice is locked
+              the day before, so nobody can game it on the day.</p>
           </details>
         </div>
       </section>

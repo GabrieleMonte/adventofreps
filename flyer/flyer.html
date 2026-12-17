@@ -72,6 +72,12 @@
   tr.amt td { color: var(--muted); }
   tbody tr:last-child td { border-bottom: none; }
 
+  .moves { gap: 11px; }
+  .moves .card { padding: 10px 14px; }
+  .wager { margin-top: 4px; }
+  .wager td { padding: 3px 6px; }
+  .wager th:first-child, .wager td:first-child { width: 27%; }
+
   .formula { font-size: 15px; text-align: center; padding: 8px 0 2px; }
   .formula sup { font-size: 10px; }
 
@@ -304,7 +310,7 @@
 </section>
 
 <!-- ============================== PAGE 3 ============================== -->
-<section class="page">
+<section class="page moves">
   <div class="top">
     <span class="brand">Advent <i>of</i> Reps</span>
     <span class="kicker">December 7 to 31, 2026</span>
@@ -313,9 +319,8 @@
   <div>
     <p class="kicker">Now open</p>
     <h2 style="font-size:30px; margin-bottom:4px">Big moves</h2>
-    <p class="lede" style="font-size:14px; margin-top:0">Three ways to shake up the table.
-      Each one takes real effort, and each is measured against <b>your own target</b>. All
-      three are on your check-in page.</p>
+    <p class="lede" style="font-size:14px; margin-top:0">Three ways to shake up the table,
+      each measured against <b>your own days</b>. All are on your check-in page.</p>
   </div>
 
   <div class="card">
@@ -323,7 +328,7 @@
     <p>Your <b>target day</b> is what your own daily target is worth in points. For
       example, 1 mile, 30 push-ups and 60 sit-ups make a target day of <b>191</b>;
       1 mile, 200 push-ups and 100 sit-ups make <b>368</b>.</p>
-    <p class="why"><b>Why:</b> the big moves below are set as multiples of it, so a light
+    <p class="why"><b>Why:</b> heists and duels are set as multiples of it, so a light
       target and a heavy one have the same chance.</p>
   </div>
 
@@ -341,29 +346,52 @@
       hunted every day.</p>
   </div>
 
-  <div class="card">
-    <h3>Duels <span class="muted" style="font-weight:400">· both must accept</span></h3>
-    <p>Challenge someone to a duel on a day at least two days ahead, for a stake of
-      <span class="accent"><b>100, 200 or 300</b></span> points. They accept or decline on
-      the check-in page until the day before. On the day, whoever beats their own target
-      day by the bigger factor wins the stake from the other. One duel per person per
-      day.</p>
-    <p style="margin-top:6px">Example: a runner scores 2 times their target day, a sit-up
-      fan 2.4 times theirs. The sit-up fan wins.</p>
-    <p class="why"><b>Why:</b> comparing each of you with your own target lets a runner and
-      a push-up person duel fairly, whatever their numbers.</p>
+  <div class="row two">
+    <div class="card">
+      <h3>Duels <span class="muted" style="font-weight:400">· both must accept</span></h3>
+      <p>Challenge someone to a duel on a day at least two days ahead, for a stake of
+        <span class="accent"><b>100, 200 or 300</b></span> points. They accept or decline on
+        the check-in page until the day before. On the day, whoever beats their own target
+        day by the bigger factor wins the stake from the other. One duel per person per
+        day.</p>
+      <p style="margin-top:6px">Example: a runner scores 2 times their target day, a sit-up
+        fan 2.4 times theirs. The sit-up fan wins.</p>
+      <p class="why"><b>Why:</b> comparing each of you with your own target lets a runner and
+        a push-up person duel fairly, whatever their numbers.</p>
+    </div>
+    <div class="card">
+      <h3>The Matchmaker <span class="muted" style="font-weight:400">· duels it
+        proposes</span></h3>
+      <p>For December 19, 21, 23, 26, 28 and 30 it pairs up everyone who has logged work and
+        proposes duels of <span class="accent"><b>300</b></span> points. A proposal arrives
+        two days before, and is on only if <b>both</b> accept by the end of the day before.
+        You can still take any other challenge for that day: the first duel agreed
+        counts.</p>
+      <p class="why"><b>Why:</b> a fixed formula, the same for everyone, looks for even odds
+        and for places that can change hands. Even odds keep it fair, close scores keep the
+        table moving, and nobody has to wait for a challenge.</p>
+    </div>
   </div>
 
   <div class="card">
-    <h3>Final wager <span class="muted" style="font-weight:400">· December 31</span></h3>
-    <p>By the end of December 30, set a points goal for the last day (at least
-      <span class="accent"><b>2 times your target day</b></span>) and wager up to
-      <span class="accent"><b>15% of your points</b></span>. Hit the goal on the 31st, with a
-      photo, and win the wager. Miss it and lose it.</p>
-    <p style="margin-top:6px">Example: with 8,000 points you can wager up to 1,200.</p>
-    <p class="why"><b>Why:</b> the table can still move on the last day. The goal and the
-      wager are locked the day before, so nobody can game it on the day, and 15% lets
-      second or third overtake without the bottom of the table jumping to the top.</p>
+    <h3>Final wager <span class="muted" style="font-weight:400">· December 31,
+      optional</span></h3>
+    <p>By the end of December 30, pick <span class="accent"><b>how many times your usual
+      day</b></span> you will do on the 31st. Your usual day is what you log on average: so many
+      miles, push-ups and sit-ups. The more times you pick, the more of your points are at stake.
+      Do it, with a photo, and <b>win</b> them. Fall short and <b>lose</b> the same. If you pick
+      nothing, nothing happens.</p>
+    <table class="wager">
+      <tbody>
+        <tr class="amt"><td>times your usual day</td><td>2</td><td>3</td><td>4</td><td>5</td><td>7</td><td>10</td><td>15</td></tr>
+        <tr class="pts"><td>share of your points</td><td>7.5%</td><td>15%</td><td>18.75%</td><td>21%</td><td>23.57%</td><td>25.5%</td><td>27%</td></tr>
+        <tr class="pts"><td>win or lose, with 8,000</td><td>600</td><td>1,200</td><td>1,500</td><td>1,680</td><td>1,885</td><td>2,040</td><td>2,160</td></tr>
+      </tbody>
+    </table>
+    <p style="margin-top:6px">Example: your usual day is 1 mile, 30 push-ups and 60 sit-ups. 3
+      times is 3 miles, 90 push-ups and 180 sit-ups, and you need all three.</p>
+    <p class="why"><b>Why:</b> committing to more wins more and risks more, and the average is of
+      what you really do, so it fits everyone. Days off are left out of it.</p>
   </div>
 
   <div class="foot">

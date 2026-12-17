@@ -1810,6 +1810,81 @@ dialog.note-dialog::backdrop {
   flex: 1;
   min-width: 0;
 }
+/* The choices of the final wager: how many times, over the share of the points at stake. */
+.chips {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+.chip {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-height: 60px;
+  padding: 6px 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-caption);
+  line-height: 1.2;
+  font-variant-numeric: lining-nums tabular-nums;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chip b {
+  font-size: 22px;
+}
+.chip span {
+  color: var(--muted);
+}
+.chip[aria-pressed="true"],
+.chip[aria-pressed="true"] span {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--accent-ink);
+}
+.chip[disabled] {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+/* What the final wager can win and can lose: two equal halves. */
+.stake {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  margin-bottom: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+}
+.stake div {
+  padding: 10px 12px 12px;
+}
+.stake div + div {
+  border-left: 1px solid var(--line-strong);
+}
+.stake dt {
+  font-size: var(--fs-caption);
+  line-height: 1.3;
+  color: var(--muted);
+}
+.stake dd {
+  margin: 4px 0 0;
+  font-size: clamp(17px, 5.1vw, 20px);
+  font-weight: 700;
+  line-height: 1.25;
+}
+.stake dd span {
+  white-space: nowrap;
+}
+#wager-actions {
+  margin-top: 14px;
+}
+#wager-pick-close {
+  min-height: 44px;
+}
 
 /* Leaderboard: the big moves feed, one line per move between hairlines. */
 .feed {
@@ -2235,6 +2310,15 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
 
 .s-table {
   font-size: var(--fs-small);
+}
+/* The final wager: one row per choice, the numbers right-aligned under their headings. */
+.wager-table thead th {
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+.wager-table thead th + th {
+  padding: 7px 0 3px 8px;
+  text-align: right;
 }
 
 /* Streak milestones: five columns between hairlines, like the key facts on the home page. */

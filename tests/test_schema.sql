@@ -1543,6 +1543,21 @@ select pg_temp.expect_error('select public.aor_target_day(gen_random_uuid(), cur
                             'permission denied for function aor_target_day');
 select pg_temp.expect_error('select * from public.aor_duel_outcome(gen_random_uuid())',
                             'permission denied for function aor_duel_outcome');
+select pg_temp.expect_error('select * from public.aor_transfers(gen_random_uuid())',
+                            'permission denied for function aor_transfers');
+select pg_temp.expect_error(
+  'select * from public.aor_wager_goals(gen_random_uuid(), current_date, 2)',
+  'permission denied for function aor_wager_goals');
+select pg_temp.expect_error('select public.aor_wager_percent(2)',
+                            'permission denied for function aor_wager_percent');
+select pg_temp.expect_error('select public.aor_wager_stake(100, 2)',
+                            'permission denied for function aor_wager_stake');
+select pg_temp.expect_error('select public.aor_wager_base(gen_random_uuid())',
+                            'permission denied for function aor_wager_base');
+select pg_temp.expect_error('select public.aor_amounts_json(1, 20, 50)',
+                            'permission denied for function aor_amounts_json');
+select pg_temp.expect_error('select * from public.aor_wager_outcome(gen_random_uuid())',
+                            'permission denied for function aor_wager_outcome');
 select pg_temp.expect_error('select public.aor_lock_athletes(array[gen_random_uuid()])',
                             'permission denied for function aor_lock_athletes');
 select pg_temp.expect_error($q$select public.claim_heist('nope', gen_random_uuid())$q$,
@@ -1554,7 +1569,7 @@ select pg_temp.expect_error($q$select public.respond_duel('nope', gen_random_uui
                             'unknown_token');
 select pg_temp.expect_error($q$select public.cancel_duel('nope', gen_random_uuid())$q$,
                             'unknown_token');
-select pg_temp.expect_error($q$select public.set_wager('nope', 500, 10)$q$, 'unknown_token');
+select pg_temp.expect_error($q$select public.set_wager('nope', 2)$q$, 'unknown_token');
 select pg_temp.expect_error($q$select public.clear_wager('nope')$q$, 'unknown_token');
 reset role;
 
@@ -1586,8 +1601,11 @@ begin
     'the flyer: a target day of 191 needs 573';
   assert s->'heist'->'missing' = '["closed"]'::jsonb and not (s->'heist'->>'ready')::boolean,
     'no heist before the start';
-  assert (s->'wager'->>'min_goal')::int = 382 and (s->'wager'->>'open')::boolean
-    and s->'wager'->'goal' = 'null'::jsonb, 'wager: no goal yet, at least 2 x 191';
+  assert s->'wager'->'usual_day' = 'null'::jsonb and (s->'wager'->>'open')::boolean
+    and s->'wager'->'goals' = 'null'::jsonb and s->'wager'->'options' = '[]'::jsonb,
+    'no day of work, nothing to wager yet';
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 2)', pg_temp.token_of('hal@example.com')), 'no_usual_day');
 
   perform pg_temp.expect_error(
     format('select claim_heist(%L, %L)', pg_temp.token_of('hal@example.com'),
@@ -2185,40 +2203,67 @@ select pg_temp.set_clock('2026-12-29 10:00');
 
 do $$
 declare
-  th    text := pg_temp.token_of('hal@example.com');
-  hal   uuid := (select id from participants where email = 'hal@example.com');
-  v_max integer := floor(0.15 * aor_score((select id from participants
-                                           where email = 'hal@example.com')));
-  s     jsonb;
-  l     text;
+  th  text := pg_temp.token_of('hal@example.com');
+  hal uuid := (select id from participants where email = 'hal@example.com');
+  v_n integer := aor_score((select id from participants where email = 'hal@example.com'));
+  s   jsonb;
+  l   text;
 begin
-  assert v_max >= 1, 'Hal can wager';
-  perform pg_temp.expect_error(format('select set_wager(%L, 381, 10)', th), 'bad_goal');
-  perform pg_temp.expect_error(format('select set_wager(%L, null, 10)', th), 'bad_goal');
-  perform pg_temp.expect_error(format('select set_wager(%L, 382, 0)', th), 'bad_wager');
-  perform pg_temp.expect_error(format('select set_wager(%L, 382, null)', th), 'bad_wager');
-  perform pg_temp.expect_error(format('select set_wager(%L, 382, %s)', th, v_max + 1),
-                               'bad_wager');
-  s := set_wager(th, 382, v_max);
-  assert (s->'wager'->>'goal')::int = 382 and (s->'wager'->>'amount')::int = v_max
-    and (s->'wager'->>'max_amount')::int = v_max and (s->'wager'->>'min_goal')::int = 382
-    and (s->'wager'->>'open')::boolean and not (s->'wager'->>'locked')::boolean
-    and s->'wager'->>'deadline' = '2026-12-30' and s->'wager'->'result' = 'null'::jsonb,
-    'the wager at its limits: goal 2 x 191, 15% of the points';
+  assert to_regprocedure('public.set_wager(text, integer, integer)') is null,
+    'the old way to wager, with a typed goal and amount, is gone';
+  perform pg_temp.expect_error(format('select set_wager(%L, p_goal => 382, p_amount => 10)', th),
+    'function set_wager(unknown, p_goal => integer, p_amount => integer) does not exist');
+
+  -- Only the seven choices.
+  perform pg_temp.expect_error(format('select set_wager(%L, %s)', th, n), 'bad_times')
+  from unnest(array['null', '-2', '0', '1', '6', '8', '20']) as n;
+
+  s := get_me(th)->'wager';
+  assert s->'times' = 'null'::jsonb and s->'goals' = 'null'::jsonb
+    and s->'amount' = 'null'::jsonb and s->'goal' = 'null'::jsonb
+    and (s->>'open')::boolean and not (s->>'locked')::boolean
+    and s->>'deadline' = '2026-12-30' and s->'result' = 'null'::jsonb
+    and s->'usual_day' = '{"miles": 3.4, "pushups": 30, "situps": 60}'::jsonb,
+    'nothing set: a wager is optional. The average of the 3 days Hal logged: 10.2 miles / 3';
+  assert (select array_agg((o->>'times')::int order by n)
+          from jsonb_array_elements(s->'options') with ordinality as x (o, n))
+         = array[2, 3, 4, 5, 7, 10, 15]
+    and (select bool_and((o->'goals'->>'miles')::numeric = 3.4 * (o->>'times')::int
+           and (o->'goals'->>'pushups')::int = 30 * (o->>'times')::int
+           and (o->'goals'->>'situps')::int = 60 * (o->>'times')::int
+           and (o->>'fits')::boolean = ((o->>'times')::int <= 7)
+           and (o->>'amount')::int
+               = floor(v_n * (0.30 - 0.45 / (o->>'times')::numeric) + 1e-9)::int)
+         from jsonb_array_elements(s->'options') o), 'what each choice means';
+  assert (s->>'min_goal')::int = 382 and (s->>'max_amount')::int = floor(0.15 * v_n),
+    'the keys that scripts from before December 17 read are still there';
+
+  perform pg_temp.expect_error(format('select set_wager(%L, 10)', th), 'goal_too_high');
+  s := set_wager(th, 5);
+  assert (s->'wager'->>'times')::int = 5
+    and s->'wager'->'goals' = '{"miles": 17.0, "pushups": 150, "situps": 300}'::jsonb
+    and (s->'wager'->>'goal')::int = aor_day_score(17, 150, 300)
+    and (s->'wager'->>'percent')::numeric = 21
+    and (s->'wager'->>'amount')::int = floor(0.21 * v_n)
+    and not (s->'wager'->>'settled')::boolean, '5 usual days for 21% of the points';
+  assert (s->>'score')::int = v_n, 'setting a wager moves no points';
 
   s := clear_wager(th);
-  assert s->'wager'->'goal' = 'null'::jsonb and s->'wager'->'amount' = 'null'::jsonb, 'cleared';
-  assert clear_wager(th)->'wager'->'goal' = 'null'::jsonb, 'clearing twice is harmless';
+  assert s->'wager'->'times' = 'null'::jsonb and s->'wager'->'amount' = 'null'::jsonb, 'removed';
+  assert clear_wager(th)->'wager'->'goals' = 'null'::jsonb, 'removing twice is harmless';
 
-  -- The minimum follows the commitment in effect on December 31.
+  -- The target does not matter, only what was logged.
   s := change_commitment(th, 2, 30, 60);
-  assert (s->'wager'->>'min_goal')::int = 2 * 259, 'a new target from December 30 on';
-  perform pg_temp.expect_error(format('select set_wager(%L, 382, 10)', th), 'bad_goal');
-  perform set_wager(th, 600, 50);
+  assert s->'wager'->'usual_day' = '{"miles": 3.4, "pushups": 30, "situps": 60}'::jsonb
+    and (s->'wager'->>'min_goal')::int = 2 * 259, 'a new target leaves the usual day alone';
+  perform set_wager(th, 2);
 
-  perform set_wager(pg_temp.token_of('kit@example.com'), 200, 20);
-  perform set_wager(pg_temp.token_of('max@example.com'), 300, 30);
-  perform set_wager(pg_temp.token_of('ivy@example.com'), 300, 10);
+  -- Kit logs 1,050 sit-ups a day: even 2 times that does not fit in one day.
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 2)', pg_temp.token_of('kit@example.com')), 'goal_too_high');
+  perform set_wager(pg_temp.token_of('jon@example.com'), 2);      -- 2 x 6.3 = 12.6 miles
+  perform set_wager(pg_temp.token_of('max@example.com'), 3);      -- 3 x 2.7 = 8.1 miles
+  perform set_wager(pg_temp.token_of('ivy@example.com'), 2);      -- 2 x 500 = 1,000 push-ups
 
   assert (pg_temp.in_roster(job_roster(), 'hal@example.com')->>'has_wager')::boolean
     and not (pg_temp.in_roster(job_roster(), 'lou@example.com')->>'has_wager')::boolean,
@@ -2239,12 +2284,16 @@ declare
   ti text := pg_temp.token_of('ivy@example.com');
   s  jsonb;
 begin
-  perform pg_temp.expect_error(format('select set_wager(%L, 400, 10)', ti), 'wager_locked');
+  perform pg_temp.expect_error(format('select set_wager(%L, 4)', ti), 'wager_locked');
   perform pg_temp.expect_error(format('select clear_wager(%L)', ti), 'wager_locked');
   s := get_me(ti);
   assert (s->'wager'->>'locked')::boolean and not (s->'wager'->>'open')::boolean
-    and (s->'wager'->>'goal')::int = 300, 'locked at the start of her December 31';
-  perform set_wager(pg_temp.token_of('hal@example.com'), 600, 50);
+    and (s->'wager'->'goals'->>'pushups')::int = 1000 and s->'wager'->'options' = '[]'::jsonb
+    and (s->'wager'->'done'->>'pushups')::int = 0 and not (s->'wager'->>'reached')::boolean,
+    'locked at the start of her December 31';
+  s := set_wager(pg_temp.token_of('hal@example.com'), 3);
+  assert s->'wager'->'goals' = '{"miles": 10.2, "pushups": 90, "situps": 180}'::jsonb
+    and s->'wager'->'done' = 'null'::jsonb, 'Hal can still change it';
 end
 $$;
 
@@ -2253,7 +2302,7 @@ select pg_temp.set_clock('2026-12-31 00:01');
 do $$
 begin
   perform pg_temp.expect_error(
-    format('select set_wager(%L, 600, 50)', pg_temp.token_of('hal@example.com')),
+    format('select set_wager(%L, 3)', pg_temp.token_of('hal@example.com')),
     'wager_locked');
 end
 $$;
@@ -2265,22 +2314,27 @@ declare
   th text := pg_temp.token_of('hal@example.com');
   s  jsonb;
 begin
-  -- Hal: 611 for a goal of 600, with a photo.
-  perform log_progress(th, 'miles', 9);
-  perform log_progress(th, 'pushups', 30);
-  s := log_progress(th, 'situps', 60);
+  -- Hal: exactly the three amounts, in steps of 0.1 among others, with a photo.
+  perform log_progress(th, 'miles', 10.1);
+  perform log_progress(th, 'pushups', 90);
+  s := log_progress(th, 'situps', 180);
+  assert not (s->'wager'->>'reached')::boolean, '0.1 miles are missing';
+  perform log_progress(th, 'miles', 0.1);
   perform pg_temp.add_photo('hal@example.com', '2026-12-31');
   s := get_me(th);
-  assert (s->'wager'->>'work')::int = 611 and (s->'wager'->>'photo')::boolean
-    and s->'wager'->'result' = 'null'::jsonb, 'the goal is met; the result comes at midnight';
+  assert (s->'wager'->>'reached')::boolean and (s->'wager'->>'photo')::boolean
+    and s->'wager'->'done' = s->'wager'->'goals'
+    and s->'wager'->'result' = 'null'::jsonb, 'all reached; the result comes at midnight';
 
-  -- Kit: 562 for a goal of 200, but no photo. Max: 168 for a goal of 300, with a photo.
-  perform log_progress(pg_temp.token_of('kit@example.com'), 'situps', 2000);
-  perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 2);
+  -- Jon: all of it, but no photo. Max: a photo, but 8 of 8.1 miles, and 500 push-ups that
+  -- nobody asked for.
+  perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 13);
+  perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 8);
+  perform log_progress(pg_temp.token_of('max@example.com'), 'pushups', 500);
   perform pg_temp.add_photo('max@example.com', '2026-12-31');
 
-  -- Ivy, in Italy: 351 for a goal of 300, with a photo, before her midnight (17:00 Central).
-  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 400);
+  -- Ivy, in Italy: all of it, with a photo, before her midnight (17:00 Central).
+  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 1000);
   perform pg_temp.add_photo('ivy@example.com', '2026-12-31');
 end
 $$;
@@ -2289,15 +2343,22 @@ select pg_temp.set_clock('2026-12-31 17:01');
 
 do $$
 declare
-  l jsonb := leaderboard();
+  l      jsonb := leaderboard();
+  ivy    uuid := (select id from participants where email = 'ivy@example.com');
+  v_bet  integer;
 begin
-  assert (select count(*) from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager') = 1
-    and (select m->>'name' = 'Ivy' and (m->>'won')::boolean and (m->>'amount')::int = 10
-                and (m->>'goal')::int = 300 and (m->>'day_number')::int = 25
+  v_bet := floor(0.075 * (
+    (select sum(work + bonus) from aor_daily(ivy) where day < '2026-12-31')
+    + (select sum(points) from aor_move_points(ivy) where day < '2026-12-31')));
+  assert v_bet > 0 and (select count(*) from jsonb_array_elements(l->'moves') m
+                        where m->>'kind' = 'wager') = 1
+    and (select m->>'name' = 'Ivy' and (m->>'won')::boolean and (m->>'amount')::int = v_bet
+                and (m->>'times')::int = 2 and (m->>'goal')::int = aor_day_score(null, 1000, null)
+                and (m->>'day_number')::int = 25
          from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager'),
     'Ivy''s wager is resolved at her midnight; the others are still private';
   assert pg_temp.in_roster(job_roster(), 'ivy@example.com')->'wager_result'
-    = '{"won": true, "amount": 10, "goal": 300}'::jsonb
+    = jsonb_build_object('won', true, 'amount', v_bet)
     and pg_temp.in_roster(job_roster(), 'hal@example.com')->'wager_result' = 'null'::jsonb,
     'the roster has Ivy''s result only';
 end
@@ -2311,28 +2372,42 @@ declare
   s   jsonb;
   l   jsonb := leaderboard();
   p   record;
+  v_before integer := (select sum(work + bonus) from aor_daily(hal) where day < '2026-12-31')
+                      + 70 - 300 - 100;       -- Hal's points at the end of December 30
+  v_won    integer := floor(0.15 * v_before);
 begin
   s := get_me(pg_temp.token_of('hal@example.com'));
-  assert s->'wager'->'result' = '{"won": true, "work": 611, "photo": true}'::jsonb, 'Hal won';
-  assert (s->>'moves_points')::int = 70 - 300 - 100 + 50
-    and (s->>'score')::int = (select sum(work + bonus) from aor_daily(hal)) + 70 - 300 - 100 + 50,
-    'score = work and bonuses + heist - two duels + wager';
-  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = -280
+  assert s->'wager'->'result' = jsonb_build_object('won', true, 'reached', true, 'photo', true,
+    'work', aor_day_score(10.2, 90, 180)), 'Hal won';
+  assert v_won > 0 and (s->'wager'->>'amount')::int = v_won
+    and (s->>'moves_points')::int = 70 - 300 - 100 + v_won
+    and (s->>'score')::int = v_before + aor_day_score(10.2, 90, 180) + v_won,
+    'score = December 30 + the work of December 31 + 15% of December 30';
+  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = -330 + v_won
     and (pg_temp.board_row(l, 'Hal')->>'score')::int = (s->>'score')::int
     and aor_rank(hal) = (pg_temp.board_row(l, 'Hal')->>'rank')::int, 'the same everywhere';
   assert (select (x->>'moves')::int from jsonb_array_elements(
             pg_temp.board_row(l, 'Hal')->'daily_scores') x where (x->>'day_number')::int = 25)
-    = 50, 'the wager sits on December 31';
+    = v_won, 'the wager sits on December 31';
 
-  s := get_me(pg_temp.token_of('kit@example.com'));
-  assert s->'wager'->'result' = '{"won": false, "work": 562, "photo": false}'::jsonb,
-    'no photo, no win';
+  s := get_me(pg_temp.token_of('jon@example.com'));
+  assert not (s->'wager'->'result'->>'won')::boolean
+    and (s->'wager'->'result'->>'reached')::boolean
+    and not (s->'wager'->'result'->>'photo')::boolean, 'no photo, no win';
   s := get_me(pg_temp.token_of('max@example.com'));
-  assert s->'wager'->'result' = '{"won": false, "work": 168, "photo": true}'::jsonb,
-    'short of the goal';
-  assert (s->>'moves_points')::int = 141 - 30, 'Max loses his wager';
+  assert not (s->'wager'->'result'->>'won')::boolean
+    and not (s->'wager'->'result'->>'reached')::boolean
+    and (s->'wager'->'result'->>'photo')::boolean
+    and s->'wager'->'done' = '{"miles": 8.0, "pushups": 500, "situps": 0}'::jsonb,
+    'short by 0.1 miles';
+  assert (s->>'moves_points')::int = 141 - (s->'wager'->>'amount')::int
+    and (s->'wager'->>'amount')::int
+        = floor(0.15 * ((s->>'score')::int - aor_day_score(8, 500, 0)
+                        + (s->'wager'->>'amount')::int)),
+    'Max loses what he would have won';
   assert pg_temp.in_roster(job_roster(), 'max@example.com')->'wager_result'
-    = '{"won": false, "amount": 30, "goal": 300}'::jsonb, 'the final email can tell';
+    = jsonb_build_object('won', false, 'amount', s->'wager'->'amount'),
+    'the final email can tell';
   assert (select count(*) from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager') = 4,
     'four wagers resolved';
 
@@ -2352,6 +2427,326 @@ begin
     assert position(p.token in l::text) = 0 and position(p.email in l::text) = 0,
       'no token, no email on the leaderboard';
   end loop;
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
+-- The final wager in detail. Four athletes log the same every day, Eve on some days only,
+-- and Zed nothing.
+--   Ada  Central  1 mile        100 a day, 2,900 points at the end of December 30
+--   Bea  Pacific  75 push-ups   100 a day, the same, on a target of 80
+--   Cam  Italy    200 sit-ups   100 a day, the same
+--   Dot  Central  10 miles      562 a day
+--   Eve  Central  1 mile, 30 push-ups and 60 sit-ups on average, on the first 10 days
+-- 24 days x 100 + streak bonuses 50 + 75 + 100 + 125 = 2,750; a tough day makes it 2,900.
+-- -------------------------------------------------------------------------------------
+truncate public.participants cascade;
+delete from public.day_rules;
+select pg_temp.set_clock('2026-12-07 08:00');
+
+do $$
+declare
+  p record;
+begin
+  perform sign_up('ada@example.com', 'Ada', 1, null, null);
+  perform sign_up('bea@example.com', 'Bea', null, 80, null, null, 'America/Los_Angeles');
+  perform sign_up('cam@example.com', 'Cam', null, null, 200, null, 'Europe/Rome');
+  perform sign_up('dot@example.com', 'Dot', 10, null, null);
+  perform sign_up('eve@example.com', 'Eve', 1, 30, 60);
+  perform sign_up('zed@example.com', 'Zed', 1, null, null);
+
+  insert into checkins (participant_id, day)
+  select q.id, d::date from participants q
+  cross join generate_series(timestamp '2026-12-07', '2026-12-30', interval '1 day') d
+  where q.display_name not in ('Zed', 'Eve');
+  insert into progress (participant_id, day, miles, pushups, situps)
+  select k.participant_id, k.day, coalesce(m.miles, 0),
+         case when m.pushups is not null then 75 else 0 end, coalesce(m.situps, 0)
+  from checkins k join commitments m on m.participant_id = k.participant_id;
+  -- Eve: 10 days that average 1 mile, 30 push-ups and 60 sit-ups after rounding.
+  insert into progress (participant_id, day, miles, pushups, situps)
+  select q.id, date '2026-12-07' + n, case when n % 2 = 0 then 0 else 2.1 end,
+         30 + (n % 2), case when n < 5 then 120 else 0 end
+  from participants q cross join generate_series(0, 9) n
+  where q.display_name = 'Eve';
+  insert into day_rules (day, label, completion_bonus)
+  values ('2026-12-26', 'Saturday', 150), ('2026-12-31', 'New Year''s Eve', 700);
+end
+$$;
+
+-- The stake: 30% - 45% / times, exact, rounded down, never below 0.
+do $$
+begin
+  assert (select array_agg(aor_wager_percent(t) order by t)
+          from unnest(array[2, 3, 4, 5, 7, 10, 15]) t)
+         = array[7.5, 15, 18.75, 21, 23.57, 25.5, 27], 'the shares';
+  assert (select array_agg(aor_wager_stake(8000, t) order by t)
+          from unnest(array[2, 3, 4, 5, 7, 10, 15]) t)
+         = array[600, 1200, 1500, 1680, 1885, 2040, 2160], 'someone with 8,000 points';
+  assert aor_wager_stake(0, 10) = 0 and aor_wager_stake(-500, 10) = 0
+    and aor_wager_stake(13, 2) = 0 and aor_wager_stake(14, 2) = 1, 'never below 0';
+end
+$$;
+
+-- The usual day: the average per day of what was really logged, over the days with any work.
+select pg_temp.set_clock('2026-12-18 10:00');
+
+do $$
+declare
+  te  text := pg_temp.token_of('eve@example.com');
+  tz  text := pg_temp.token_of('zed@example.com');
+  eve uuid := (select id from participants where email = 'eve@example.com');
+  zed uuid := (select id from participants where email = 'zed@example.com');
+  s   jsonb;
+begin
+  -- 10.5 miles, 305 push-ups and 600 sit-ups in 10 days: 1.05, 30.5 and 60, rounded.
+  s := get_me(te)->'wager';
+  assert s->'usual_day' = '{"miles": 1.1, "pushups": 31, "situps": 60}'::jsonb,
+    'halves round up, before the multiplication';
+  update progress set miles = 1.6 where participant_id = eve and day = '2026-12-08';
+  update progress set pushups = 26 where participant_id = eve and day = '2026-12-08';
+  s := get_me(te)->'wager';
+  assert s->'usual_day' = '{"miles": 1.0, "pushups": 30, "situps": 60}'::jsonb,
+    'the example of the scoring page. Eve logged nothing on December 17: that day is left out';
+  assert (select o->'goals' from jsonb_array_elements(s->'options') o
+          where (o->>'times')::int = 3) = '{"miles": 3.0, "pushups": 90, "situps": 180}'::jsonb,
+    '3 times, literally';
+
+  -- The current day does not count until it is finished, whatever is logged.
+  perform log_progress(te, 'miles', 30);
+  assert get_me(te)->'wager'->'usual_day' = s->'usual_day', 'nothing of today';
+  perform log_progress(te, 'miles', -30);
+  perform pg_temp.expect_error(format('select set_wager(%L, 2)', tz), 'no_usual_day');
+  perform log_progress(tz, 'pushups', 200);
+  s := get_me(tz)->'wager';
+  assert s->'usual_day' = 'null'::jsonb and s->'options' = '[]'::jsonb,
+    'Zed has points from today, but no finished day of work';
+  perform pg_temp.expect_error(format('select set_wager(%L, 2)', tz), 'no_usual_day');
+
+  -- An activity that rounds to 0 is not part of the usual day.
+  insert into progress (participant_id, day, miles, pushups)
+  values (zed, '2026-12-15', 0.1, 100), (zed, '2026-12-16', 0, 100), (zed, '2026-12-17', 0, 1);
+  assert get_me(tz)->'wager'->'usual_day'
+         = '{"miles": null, "pushups": 67, "situps": null}'::jsonb, '0.03 miles are no miles';
+  -- And a row with nothing in it is not a day of work.
+  update progress set miles = 0, pushups = 0 where participant_id = zed;
+  assert get_me(tz)->'wager'->'usual_day' = 'null'::jsonb, 'empty rows';
+  perform pg_temp.expect_error(format('select set_wager(%L, 2)', tz), 'no_usual_day');
+  -- A usual day, but hardly any points.
+  update progress set pushups = 1 where participant_id = zed and day = '2026-12-16';
+  perform pg_temp.expect_error(format('select set_wager(%L, 2)', tz), 'no_points');
+  assert get_me(tz)->'wager'->'options' = '[]'::jsonb, 'nothing to wager';
+  delete from progress where participant_id = zed;
+end
+$$;
+
+-- December 20: set, change, and what later logging does.
+select pg_temp.set_clock('2026-12-20 10:00');
+
+do $$
+declare
+  ta text := pg_temp.token_of('ada@example.com');
+  td text := pg_temp.token_of('dot@example.com');
+  te text := pg_temp.token_of('eve@example.com');
+  s  jsonb;
+begin
+  s := set_wager(ta, 5)->'wager';
+  assert s->'goals' = '{"miles": 5.0, "pushups": null, "situps": null}'::jsonb
+    and s->>'percent' = '21.00', 'Ada picks 5 times';
+  s := set_wager(ta, 2)->'wager';
+  assert (s->>'times')::int = 2 and (s->'goals'->>'miles')::numeric = 2, 'and changes to 2 times';
+  assert (select count(*) from wagers) = 1, 'one wager each';
+
+  -- Dot runs 10 miles a day: 4 times that cannot even be logged.
+  perform pg_temp.expect_error(format('select set_wager(%L, 4)', td), 'goal_too_high');
+  assert (select array_agg((o->>'times')::int order by n) filter (where (o->>'fits')::boolean)
+          from jsonb_array_elements(get_me(td)->'wager'->'options')
+               with ordinality as x (o, n)) = array[2, 3], 'the page can tell';
+  s := set_wager(td, 3)->'wager';
+  assert (s->'goals'->>'miles')::numeric = 30, 'Dot picks 3 times';
+  perform clear_wager(td);
+  assert get_me(td)->'wager'->'times' = 'null'::jsonb, 'and takes it back';
+
+  perform set_wager(te, 3);
+end
+$$;
+
+-- December 21 to 30: Eve logs much more. The goals stay as they were set; the usual day, and
+-- so what a change would mean, moves.
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select id, date '2026-12-21' + n, 5, 130, 260
+from public.participants cross join generate_series(0, 8) n where email = 'eve@example.com';
+select pg_temp.set_clock('2026-12-29 10:00');
+
+do $$
+begin
+  -- Dot drops to the smallest target just before wagering.
+  perform change_commitment(pg_temp.token_of('dot@example.com'), null, 20, null);
+end
+$$;
+
+select pg_temp.set_clock('2026-12-30 10:00');
+
+do $$
+declare
+  ta text := pg_temp.token_of('ada@example.com');
+  td text := pg_temp.token_of('dot@example.com');
+  s  jsonb;
+begin
+  s := get_me(pg_temp.token_of('eve@example.com'))->'wager';
+  assert s->'goals' = '{"miles": 3.0, "pushups": 90, "situps": 180}'::jsonb
+    and s->'usual_day' = '{"miles": 2.9, "pushups": 77, "situps": 155}'::jsonb,
+    'frozen when the wager was set';
+
+  s := set_wager(td, 2);
+  assert (s->>'target_day')::int = 37 and (s->'wager'->'goals'->>'miles')::numeric = 20
+    and s->'wager'->'goals'->'pushups' = 'null'::jsonb, 'a lowered target changes nothing';
+  s := set_wager(ta, 10);
+  assert (s->'wager'->'goals'->>'miles')::numeric = 10, 'Ada picks 10 times';
+  assert not (s->'wager'->>'settled')::boolean
+    and (s->'wager'->>'amount')::int = aor_wager_stake((s->>'score')::int, 10),
+    'the amount of now';
+  perform set_wager(pg_temp.token_of('cam@example.com'), 3);
+  perform set_wager(pg_temp.token_of('bea@example.com'), 15);
+end
+$$;
+
+-- Duels of December 30: Ada (Central) and Cam (Italy) against Bea (Pacific). Bea's day ends
+-- at 02:00 Central on December 31, 9 hours after Cam's December 31 began. Bea logs 2 times.
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select c.id, o.id, date '2026-12-30', x.stake, 'accepted'
+from (values ('ada@example.com', 'bea@example.com', 200),
+             ('cam@example.com', 'bea@example.com', 100)) as x (c, o, stake)
+join public.participants c on c.email = x.c join public.participants o on o.email = x.o;
+
+do $$
+declare
+  ada uuid := (select id from participants where email = 'ada@example.com');
+  bea uuid := (select id from participants where email = 'bea@example.com');
+  cam uuid := (select id from participants where email = 'cam@example.com');
+begin
+  perform pg_temp.set_clock('2026-12-30 17:01');               -- December 31 in Italy
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 2)', pg_temp.token_of('cam@example.com')), 'wager_locked');
+  perform set_wager(pg_temp.token_of('ada@example.com'), 10);  -- still December 30 there
+  assert aor_wager_base(cam) = 2900 and aor_score(cam) = 2900, 'Cam: the duel is not decided';
+  assert (get_me(pg_temp.token_of('cam@example.com'))->'wager'->>'amount')::int = 435
+    and not (get_me(pg_temp.token_of('cam@example.com'))->'wager'->>'settled')::boolean,
+    'about 435';
+
+  perform pg_temp.set_clock('2026-12-31 00:01');
+  perform pg_temp.expect_error(
+    format('select clear_wager(%L)', pg_temp.token_of('ada@example.com')), 'wager_locked');
+  perform set_wager(pg_temp.token_of('bea@example.com'), 5);   -- still December 30 there
+  perform log_progress(pg_temp.token_of('bea@example.com'), 'pushups', 125);        -- 209
+  -- Ada works before the duel is decided: today's work is not part of the base.
+  perform log_progress(pg_temp.token_of('ada@example.com'), 'miles', 10);
+  perform check_in(pg_temp.token_of('ada@example.com'));
+  assert aor_wager_base(ada) = 2900 and aor_score(ada) = 2900 + 562 + 700 + 150,
+    'the work and bonuses of December 31 stay out of the base';
+
+  perform pg_temp.set_clock('2026-12-31 01:59');
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 4)', pg_temp.token_of('ada@example.com')), 'wager_locked');
+  perform set_wager(pg_temp.token_of('bea@example.com'), 4);
+  assert aor_wager_base(ada) = 2900 and (select amount from aor_wager_outcome(ada)) = 739,
+    'until the last minute of December 30';
+
+  perform pg_temp.set_clock('2026-12-31 02:00');
+  perform pg_temp.expect_error(
+    format('select set_wager(%L, 4)', pg_temp.token_of('bea@example.com')), 'wager_locked');
+  assert aor_wager_base(ada) = 2700 and aor_wager_base(cam) = 2800
+    and aor_wager_base(bea) = 2900 + 109 + 300, 'the late duels count, for all three';
+  assert (select amount from aor_wager_outcome(ada)) = floor(0.255 * 2700)
+    and (select amount from aor_wager_outcome(cam)) = 420
+    and (select amount from aor_wager_outcome(bea)) = floor(0.1875 * 3309), 'and so the amounts';
+  assert (get_me(pg_temp.token_of('ada@example.com'))->'wager'->>'settled')::boolean,
+    'from here on nothing dated December 30 can change';
+  assert not exists (select 1 from jsonb_array_elements(leaderboard()->'moves') m
+                     where m->>'kind' = 'wager'), 'still private';
+end
+$$;
+
+-- December 31: a duel and a heist of that day do not touch the base. Ada did it, with a
+-- photo. Dot did too, without one. Cam (600 sit-ups) does 2,000 push-ups and 30 miles but
+-- only 599 sit-ups. Bea has the photo and is one push-up short. Eve does two of the three.
+do $$
+declare
+  ada uuid := (select id from participants where email = 'ada@example.com');
+  bea uuid := (select id from participants where email = 'bea@example.com');
+  cam uuid := (select id from participants where email = 'cam@example.com');
+  dot uuid := (select id from participants where email = 'dot@example.com');
+  v_pending integer;
+  r record;
+  l jsonb;
+  m jsonb;
+  s jsonb;
+begin
+  perform pg_temp.set_clock('2026-12-31 09:00');
+  insert into heists values (bea, ada, '2026-12-31', 333, aor_now());
+  insert into duels (challenger_id, opponent_id, day, stake, status)
+  values (ada, dot, '2026-12-31', 300, 'accepted');
+  perform log_progress(pg_temp.token_of('cam@example.com'), 'situps', 599);
+  perform log_progress(pg_temp.token_of('cam@example.com'), 'pushups', 2000);
+  perform log_progress(pg_temp.token_of('cam@example.com'), 'miles', 30);
+  perform log_progress(pg_temp.token_of('dot@example.com'), 'miles', 20);
+  perform log_progress(pg_temp.token_of('bea@example.com'), 'pushups', 299);
+  perform log_progress(pg_temp.token_of('eve@example.com'), 'miles', 3);
+  perform log_progress(pg_temp.token_of('eve@example.com'), 'pushups', 60);
+  perform log_progress(pg_temp.token_of('eve@example.com'), 'situps', 900);
+  insert into checkins (participant_id, day, photo_path)
+  values (bea, '2026-12-31', 'x.jpg'), (dot, '2026-12-31', null), (cam, '2026-12-31', 'y.jpg'),
+         ((select id from participants where email = 'eve@example.com'), '2026-12-31', 'z.jpg')
+  on conflict (participant_id, day) do update set photo_path = excluded.photo_path;
+  perform pg_temp.add_photo('ada@example.com', '2026-12-31');
+  assert aor_wager_base(ada) = 2700, 'the heist of December 31 leaves the base alone';
+  v_pending := aor_score(cam);
+
+  perform pg_temp.set_clock('2026-12-31 17:00');               -- midnight in Italy
+  assert (select is_over and photo and not reached and not won from aor_wager_outcome(cam))
+    and aor_score(cam) = v_pending - 420, 'Cam loses the same share Cam could have won';
+
+  perform pg_temp.set_clock('2027-01-01 02:00');
+  l := leaderboard();
+  assert (select won and amount = 688 from aor_wager_outcome(ada)), 'Ada wins';
+  assert (select goals->>'pushups' = '300' and photo and not reached and not won
+          from aor_wager_outcome(bea)), 'Bea is one push-up short';
+  assert (select not photo and not won and reached from aor_wager_outcome(dot)),
+    'Dot did it without a photo';
+  s := get_me(pg_temp.token_of('eve@example.com'))->'wager';
+  assert s->'done' = '{"miles": 3.0, "pushups": 60, "situps": 900}'::jsonb
+    and not (s->'result'->>'reached')::boolean and not (s->'result'->>'won')::boolean,
+    'all three are needed: more sit-ups do not make up for the push-ups';
+
+  -- The page, the score, the leaderboard and its feed, and the emails agree for everyone.
+  for r in select p.id, p.display_name as name, p.email, p.token, o.* from participants p
+           cross join lateral aor_wager_outcome(p.id) o loop
+    m := (select x from jsonb_array_elements(l->'moves') x
+          where x->>'kind' = 'wager' and x->>'name' = r.name);
+    assert (m->>'amount')::int = r.amount and (m->>'won')::boolean = r.won
+      and (m->>'times')::int = r.times, 'the feed';
+    assert (get_me(r.token)->'wager'->>'amount')::int = r.amount
+      and (get_me(r.token)->'wager'->'result'->>'won')::boolean = r.won, 'the page';
+    assert pg_temp.in_roster(job_roster(), r.email)->'wager_result'
+      = jsonb_build_object('won', r.won, 'amount', r.amount), 'the email';
+    assert (select points = case when r.won then r.amount else -r.amount end
+            from aor_move_points(r.id) where kind = 'wager'), 'the score';
+    assert (pg_temp.board_row(l, r.name)->>'score')::int = aor_score(r.id)
+      and (get_me(r.token)->>'score')::int = aor_score(r.id), 'the standings';
+  end loop;
+
+  assert (select count(*) from jsonb_array_elements(l->'moves') x where x->>'kind' = 'wager') = 5
+    and pg_temp.in_roster(job_roster(), 'zed@example.com')->'wager_result' = 'null'::jsonb
+    and aor_score((select id from participants where email = 'zed@example.com')) = 0,
+    'without a wager nothing happens';
+
+  -- With nothing left at the end of December 30 the wager is worth 0, and is not mentioned.
+  insert into heists values (cam, dot, '2026-12-30', 99999, aor_now());
+  assert (select amount from aor_wager_outcome(dot)) = 0
+    and not exists (select 1 from jsonb_array_elements(leaderboard()->'moves') x
+                    where x->>'kind' = 'wager' and x->>'name' = 'Dot')
+    and pg_temp.in_roster(job_roster(), 'dot@example.com')->'wager_result' = 'null'::jsonb,
+    'nothing to win or lose';
 end
 $$;
 

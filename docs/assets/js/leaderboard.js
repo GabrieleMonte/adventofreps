@@ -340,11 +340,8 @@ function moveText(move) {
   }
 
   if (move.kind === 'wager') {
-    return move.won
-      ? `${move.name} won the final wager: ${formatPoints(move.amount)} on a goal of `
-        + `${formatCount(move.goal)}.`
-      : `${move.name} lost the final wager: ${formatPoints(move.amount)} on a goal of `
-        + `${formatCount(move.goal)}.`;
+    return `${move.name} ${move.won ? 'won' : 'lost'} the final wager: `
+      + `${formatPoints(move.amount)} on a goal of ${move.times} times their usual day.`;
   }
 
   const pair = `${move.challenger} and ${move.opponent}`;

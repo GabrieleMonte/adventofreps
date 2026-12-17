@@ -97,9 +97,9 @@ What `due` prepares for one athlete, in their own time zone:
   `today_duel`, `incoming_duels` (challenges to answer), `duel_proposals` (duels proposed
   by the Matchmaker and not answered yet; `other_accepted` says whether the other athlete
   has said yes), `has_wager` and `wager_result`
-  (once their December 31 is over). A wrong type, empty name, bad date or count is refused
-  like a bad score, naming the field (`incoming_duels[0].stake`). A score can be negative
-  (a lost duel), and that is accepted.
+  (once their December 31 is over; also null when no points were left to win or lose). A
+  wrong type, empty name, bad date or count is refused like a bad score, naming the field
+  (`incoming_duels[0].stake`). A score can be negative (a lost duel), and that is accepted.
 - The morning email adds one short line per big move after the paragraph (and after the
   rule line), only when it applies: "Yesterday Lane pulled a heist on you: 800 points.",
   "Your heist on JC took 800 points.", "You won yesterday's duel with Gab: 200 points."
@@ -108,7 +108,8 @@ What `due` prepares for one athlete, in their own time zone:
   Accept or decline on the check-in page by the end of December 14.", "The Matchmaker
   proposes a duel between you and Gab on December 19 for 300 points. Gab said yes. Accept or
   decline on the check-in page by the end of December 18.", and on December 29
-  and 30, to those without one, "Set your final wager by the end of December 30."
+  and 30, to those without one who have points to wager, "If you would like a final wager,
+  pick it on the check-in page by the end of December 30. It is optional."
 - The final-score email gives the points and the place ("1,083 points, 3rd of 10", or "tied
   for 3rd of 10" when another athlete has the same rank), then the days ("21 of 25 days"),
   with a different closing when every day was done from day 1. An athlete with 0 points is
@@ -120,7 +121,9 @@ What `due` prepares for one athlete, in their own time zone:
 - `emails_sent` can still hold the kind `eliminated`, from before the points rule. It is
   ignored, and `sent` no longer accepts it.
 - The morning text comes from the `daily_content` table (`supabase/daily_content.sql`),
-  through the roster's `contents`, which has one entry per local day in use. If a day has
+  through the roster's `contents`, which has one entry per local day in use. The first line of
+  `body` is the day's paragraph; a second line, when there is one, is news and becomes a
+  paragraph of its own (65 words at most). If a day has
   no row, a short generic text is used and the `note` says so.
 - A record whose clock cannot be read is left out, and the `note` names it.
 

@@ -95,17 +95,22 @@ WAGER_REMINDER_DAYS_BEFORE_END = (2, 1)
 
 @dataclass(frozen=True)
 class DailyContent:
-    """The shared part of one morning email (one row of the daily_content table)."""
+    """The shared part of one morning email (one row of the daily_content table).
+
+    `lines` is the day's one paragraph; `news`, usually empty, is what follows it, each line a
+    paragraph of its own.
+    """
 
     subject: str
     headline: str
     lines: tuple[str, ...]
     gif_url: str | None = None
     gif_query: str | None = None
+    news: tuple[str, ...] = ()
 
     @classmethod
     def from_row(cls, row: Any) -> 'DailyContent':
-        """Build from a database row; `body` holds one line per line.
+        """Build from a database row. The first line of `body` is the paragraph, the others news.
 
         Raises ValueError when the subject, the headline or the body is missing.
         """
@@ -122,12 +127,17 @@ class DailyContent:
 
             fields[name] = value
 
+        paragraph, *news = [
+            line.strip() for line in fields['body'].splitlines() if line.strip()
+        ]
+
         return cls(
             subject=' '.join(fields['subject'].split()),
             headline=' '.join(fields['headline'].split()),
-            lines=tuple(line.strip() for line in fields['body'].splitlines() if line.strip()),
+            lines=(paragraph,),
             gif_url=_text_or_none(row.get('gif_url')),
             gif_query=_text_or_none(row.get('gif_query')),
+            news=tuple(news),
         )
 
 
@@ -357,7 +367,7 @@ class Block:
 
     kind: 'kicker' (small line on top), 'gif', 'headline', 'line' (body text), 'rule'
     (one line of body text in the accent colour, its own paragraph), 'aside' (one line of
-    body text, its own paragraph: a big move), 'note' (secondary text), 'caption', 'list',
+    body text, its own paragraph: news or a big move), 'note' (secondary text), 'caption', 'list',
     'target' (label + value between hairlines) or 'button'.
     `text` is the main text (the alt text for a gif, the value for a target).
     """
@@ -657,8 +667,8 @@ def _move_event_line(event: Any, yesterday: str) -> str:
 def move_lines(person: dict, roster: dict) -> list[str]:
     """The morning lines about the big moves of the athlete, in this order, each only when
     it applies: the moves of their previous day, today's duel, the challenges to answer, the
-    Matchmaker's proposals to answer, and on December 29 and 30 a reminder to set the final
-    wager to those who have none.
+    Matchmaker's proposals to answer, and on December 29 and 30 a reminder of the optional
+    final wager to those who have none and have points to wager.
 
     'Yesterday Lane pulled a heist on you: 800 points.'
     'Today you duel Gab for 200 points: beat your own target day by more than they beat
@@ -667,7 +677,8 @@ def move_lines(person: dict, roster: dict) -> list[str]:
     check-in page by the end of December 14.'
     'The Matchmaker proposes a duel between you and Gab on December 19 for 300 points. Gab
     said yes. Accept or decline on the check-in page by the end of December 18.'
-    'Set your final wager by the end of December 30.'
+    'If you would like a final wager, pick it on the check-in page by the end of December 30.
+    It is optional.'
     """
     clock = local_clock(person)
     moves = moves_of(person)
@@ -697,9 +708,13 @@ def move_lines(person: dict, roster: dict) -> list[str]:
 
     reminder_days = {_shift(roster['end_date'], -n) for n in WAGER_REMINDER_DAYS_BEFORE_END}
 
-    if moves.has_wager is False and clock.phase == 'during' and clock.today in reminder_days:
+    if (moves.has_wager is False and clock.phase == 'during' and clock.today in reminder_days
+            and score_of(person).score > 0):
         deadline = _month_day(_shift(roster['end_date'], -1))
-        lines.append(f'Set your final wager by the end of {deadline}.')
+        lines.append(
+            'If you would like a final wager, pick it on the check-in page by the end of '
+            f'{deadline}. It is optional.'
+        )
 
     return lines
 
@@ -727,7 +742,8 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
     The status line carries the athlete's points and days ('Day 9 of 25 · 1,083 points ·
     8 days'). An athlete who missed their previous day reads one more sentence, at the end
-    of the day's paragraph. On a special day (the record's `today_rule`), one line after the
+    of the day's paragraph. News of the day, when there is any, is the next paragraph. On a
+    special day (the record's `today_rule`), one line after the
     paragraph states the rule (see rule_line). The big moves that concern the athlete follow
     it, one line each (see move_lines).
     """
@@ -754,6 +770,7 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
 
     blocks.append(Block('headline', content.headline))
     blocks.extend(Block('line', line) for line in lines)
+    blocks.extend(Block('aside', line) for line in content.news)
 
     if rule_label:
         blocks.append(Block('rule', rule_line(rule_label)))

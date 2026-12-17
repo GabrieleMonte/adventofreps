@@ -45,8 +45,10 @@ const MESSAGES = {
   unknown_duel: 'That duel is not yours to change.',
   not_pending: 'That challenge has already been answered, cancelled or has expired.',
   too_late: 'Too late: challenges close at the end of the day before the duel.',
-  bad_goal: 'The goal must be at least 2 times your target day for December 31.',
-  bad_wager: 'The wager must be a whole number from 1 up to 15% of your points.',
+  bad_times: 'Pick one of the choices, from 2 to 15 times your usual day.',
+  no_usual_day: 'You need a finished day with work logged first.',
+  no_points: 'You need a few more points before there is something to wager.',
+  goal_too_high: 'That is more than can be logged in one day. Pick fewer times.',
   wager_locked: 'The final wager is locked.',
   photo_failed: 'The photo did not upload.',
   not_configured: 'The site is not connected to its database yet.',
@@ -138,9 +140,8 @@ export const api = {
     p_token: token, p_duel: duel, p_accept: accept,
   }),
   cancelDuel: (token, duel) => rpc('cancel_duel', { p_token: token, p_duel: duel }),
-  setWager: (token, goal, amount) => rpc('set_wager', {
-    p_token: token, p_goal: goal, p_amount: amount,
-  }),
+  // `times` is 2, 3, 4, 5, 7, 10 or 15: the amounts to reach and the stake follow from it.
+  setWager: (token, times) => rpc('set_wager', { p_token: token, p_times: times }),
   clearWager: (token) => rpc('clear_wager', { p_token: token }),
   leaderboard: () => rpc('leaderboard'),
 };

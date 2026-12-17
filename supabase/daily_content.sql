@@ -1,7 +1,8 @@
 -- The 25 pre-written morning emails, one per challenge day, each with its GIF.
 -- Run after schema.sql. Safe to run again: it replaces the text for each day.
--- Body: one warm paragraph of about 50 words (100 at most). To change a day, edit it here
--- and run the file again.
+-- Body: one warm paragraph of about 50 words (100 at most). News can follow on a second line,
+-- 65 words at most: it becomes a paragraph of its own. To change a day, edit it here and run
+-- the file again.
 
 insert into public.daily_content
   (day, subject, headline, body, gif_url, gif_id, gif_query, source)
@@ -40,7 +41,8 @@ values
    'Nobody is checking. There is no referee and no proof, only your word, and that is exactly why this counts. So do the full target today, including the last few that nobody would ever know about. You would know. Then tap the button with a clear conscience, as you always have.',
    'https://media.giphy.com/media/UDORIcubjYvIBAYTe1/giphy-downsized.gif', 'UDORIcubjYvIBAYTe1', 'salute respect', 'prewritten'),
   ('2026-12-18', 'Day 12: Almost halfway is not halfway', 'Do not celebrate yet.',
-   'Tomorrow you cross the middle of the calendar, which makes today the last day of the first half. Holiday parties are starting, and so are the very reasonable-sounding excuses. Keep the order simple: reps first, eggnog after. Get it done, log it, and save the celebrating for tomorrow, when you will have earned it.',
+   'Tomorrow you cross the middle of the calendar, which makes today the last day of the first half. Holiday parties are starting, and so are the very reasonable-sounding excuses. Keep the order simple: reps first, eggnog after. Get it done, log it, and save the celebrating for tomorrow, when you will have earned it.
+One change to the final wager: it is now a single choice. By December 30, pick how many times your usual day you will do on December 31. The more you pick, the more points you win if you get there, and you lose the same if you do not. It is optional, and you can see your numbers on the check-in page.',
    'https://media.giphy.com/media/YQAuKJ7wf68qBHPw6Y/giphy.gif', 'YQAuKJ7wf68qBHPw6Y', 'not yet wait', 'prewritten'),
   ('2026-12-19', 'Day 13: The middle of the calendar', 'Halfway. It tips downhill from here.',
    'Halfway. Thirteen of twenty-five, and after today there are more days behind you than ahead. The first half was the hard one, when everything was new and nothing was a habit yet. The second half comes with cookies and a tailwind. Log today, and enjoy the feeling of starting to roll downhill.',
