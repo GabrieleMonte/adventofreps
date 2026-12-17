@@ -21,6 +21,8 @@ Big moves (from December 13) move points between athletes, each measured against
 athlete's own target day (what their daily target is worth in points): one heist each (10%
 of the score of someone above), duels for 100, 200 or 300 points, and a final wager on
 December 31. They never change days, streaks or bonuses; see `docs/scoring.html`.
+A duel challenge opens full screen on the check-in page and the leaderboard until it is
+answered, and the check-in page shows a card on the day of a duel (`duel-prompt.js`).
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 

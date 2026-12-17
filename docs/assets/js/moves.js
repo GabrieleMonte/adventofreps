@@ -36,6 +36,11 @@ function factor(value) {
   return Number(value).toFixed(2);
 }
 
+// Today's work against the athlete's own target day, as a factor (also in duel-prompt.js).
+export function todayFactor(s) {
+  return factor(s.target_day > 0 ? s.work_points_today / s.target_day : 0);
+}
+
 // "1 more work point", "161 more work points".
 function moreWork(count) {
   return `${formatCount(count)} more work ${count === 1 ? 'point' : 'points'}`;
@@ -211,9 +216,8 @@ function duelItem(d, s) {
         event.currentTarget),
     }, 'Cancel the challenge');
   } else if (d.status === 'accepted' && d.day === s.today) {
-    const mine = s.target_day > 0 ? s.work_points_today / s.target_day : 0;
     line = `Today. Beat your target day by more than ${other} beats theirs. `
-      + `You are at ${factor(mine)} times yours.`;
+      + `You are at ${todayFactor(s)} times yours.`;
   } else if (d.status === 'accepted' && d.day < s.today) {
     line = `Waiting for ${other}'s day to end.`;
   } else if (d.status === 'accepted') {

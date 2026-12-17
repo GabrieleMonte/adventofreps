@@ -1214,3 +1214,8 @@ addEventListener('resize', () => {
 document.fonts?.ready.then(() => board && renderChart());
 
 load();
+
+// Duel challenges to answer, when this device knows its athlete. Loaded on its own, so the
+// leaderboard works the same if it is missing or fails.
+import('./duel-prompt.js').then((module) => module.promptOnLeaderboard({ refresh: load }))
+  .catch(() => {});

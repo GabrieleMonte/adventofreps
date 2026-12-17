@@ -54,6 +54,21 @@ import('./gab.js').then((module) => {
   gab = module;
 }).catch(() => {});
 
+// Duel challenges and duel days, on top of the page (duel-prompt.js). Loaded the same way.
+let duelPrompt = null;
+import('./duel-prompt.js').then((module) => {
+  duelPrompt = module.setupDuelPrompt({
+    state: () => state,
+    token: () => token,
+    accept: (newState) => accept(newState),
+    reload: () => load(),
+    busy: () => busy,
+  });
+  if (state) {
+    duelPrompt.update();
+  }
+}).catch(() => {});
+
 // ---------------------------------------------------------------------------------------
 // Small render helpers
 // ---------------------------------------------------------------------------------------
@@ -80,7 +95,7 @@ function show(view) {
   }
   if (view === 'nolink') {
     for (const id of ['moves-section', 'calendar-section', 'change-section', 'tz-section',
-      'pin-section']) {
+      'pin-section', 'duel-top']) {
       if ($(id)) {
         $(id).hidden = true;
       }
@@ -132,6 +147,7 @@ function render({ celebrate = false } = {}) {
 
   // Heist, duels and the final wager, under today's card.
   renderMoves();
+  duelPrompt?.update();
 
   // The 25-day calendar, once the challenge has started.
   $('calendar-section').hidden = s.phase === 'before';
