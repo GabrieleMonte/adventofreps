@@ -31,6 +31,13 @@
         <p class="summary">Run or walk, push-ups, sit-ups. Two things are counted.</p>
         <p class="small"><a href="assets/advent-of-reps-scoring.pdf" type="application/pdf">Download the rules as a PDF</a>
           <span class="muted">&middot; 3 pages</span></p>
+        <nav class="jumps" aria-label="On this page">
+          <a href="#benchmarks">100 points</a>
+          <a href="#curve">The curve</a>
+          <a href="#table">Table</a>
+          <a href="#bonuses">Bonuses</a>
+          <a href="#big-moves">Big moves</a>
+        </nav>
       </section>
 
       <section class="s-pair" aria-label="Days and points">
@@ -38,20 +45,26 @@
           <h3>Days</h3>
           <p>A day counts when you hit your full daily target before your own midnight. Miss one
             and that day is gone, but you are back in the next morning.</p>
-          <p class="why"><b>Why:</b> days measure who keeps showing up. They drive your streak and
-            the streak bonus.</p>
+          <details class="fold reasons">
+            <summary>Why</summary>
+            <p class="why">Days measure who keeps showing up. They drive your streak and the streak
+              bonus.</p>
+          </details>
         </div>
         <div class="s-card">
           <h3>Points <span class="accent">&middot; this decides the winner</span></h3>
           <p>Everything you log scores: beyond your target, in any of the three activities, even on
             a day you do not finish. Most points on December 31 wins. Same points, same place.</p>
-          <p class="why"><b>Why:</b> extra effort should always count, whatever target you picked on
-            day one.</p>
+          <details class="fold reasons">
+            <summary>Why</summary>
+            <p class="why">Extra effort should always count, whatever target you picked on day
+              one.</p>
+          </details>
         </div>
       </section>
 
       <section class="stack-s">
-        <h2>100 points = about 15 minutes of work</h2>
+        <h2 id="benchmarks">100 points = about 15 minutes of work</h2>
         <ul class="bench">
           <li>
             <span class="big num">1</span>
@@ -70,13 +83,16 @@
           </li>
         </ul>
         <p class="equals">Each one is worth <b>100 points</b>.</p>
-        <p class="why"><b>Why time:</b> a mile, a push-up and a sit-up are not comparable by count.
-          Time is the fairest common currency, because it is what each of us actually gives up to do
-          the work.</p>
+        <details class="fold reasons">
+          <summary>Why time</summary>
+          <p class="why">A mile, a push-up and a sit-up are not comparable by count. Time is the
+            fairest common currency, because it is what each of us actually gives up to do the
+            work.</p>
+        </details>
       </section>
 
       <section class="stack-s">
-        <h2>More work keeps paying</h2>
+        <h2 id="curve">More work keeps paying</h2>
         <div class="s-curve">
           <figure class="s-chart">
             <!-- Points = 100 x (work / benchmark)^0.75, for 0 to 5 times the benchmark.
@@ -133,15 +149,18 @@
               run away with the race, and splitting your time pays: <b>2 miles</b> score 168, while
               <b>1 mile and 75 push-ups</b>, the same 30 minutes, score 200.</p>
             <p>Each activity is scored on its own, every day, and the scores add up.</p>
-            <p class="why"><b>Why not a straight line:</b> the biggest commitments would pull away for
-              good, and mixing activities would earn nothing extra.</p>
+            <details class="fold reasons">
+              <summary>Why not a straight line</summary>
+              <p class="why">The biggest commitments would pull away for good, and mixing activities
+                would earn nothing extra.</p>
+            </details>
           </div>
         </div>
       </section>
 
       <!-- Page 2 of the flyer: the points table, bonuses and the rest -->
       <section class="stack-s">
-        <h2>Points for one day</h2>
+        <h2 id="table">Points for one day</h2>
         <table class="score-table s-table">
           <tbody>
             <tr><th scope="row">Miles</th><td>1</td><td>2</td><td>3</td><td>5</td><td>10</td></tr>
@@ -159,7 +178,7 @@
       </section>
 
       <section class="stack-s">
-        <h2>Streak bonus</h2>
+        <h2 id="bonuses">Streak bonus</h2>
         <p class="small">Every 5 days in a row earns a bonus, growing as the streak gets longer. If a streak
           breaks, a new one earns the bonuses again.</p>
         <ol class="milestones" aria-label="Streak bonuses">
@@ -169,10 +188,13 @@
           <li><span class="d">Day 20</span><span class="b num">+125</span></li>
           <li><span class="d">Day 25</span><span class="b num">+150</span></li>
         </ol>
-        <p class="why"><b>Why:</b> showing up every day is the hard part. All five together are worth
-          500 points, about two good days: enough to matter, not enough to decide the race on their
-          own. A new streak pays again, so one missed day costs you the streak, not the rest of the
-          month.</p>
+        <details class="fold reasons">
+          <summary>Why</summary>
+          <p class="why">Showing up every day is the hard part. All five together are worth 500
+            points, about two good days: enough to matter, not enough to decide the race on their
+            own. A new streak pays again, so one missed day costs you the streak, not the rest of
+            the month.</p>
+        </details>
       </section>
 
       <section class="s-pair" aria-label="Tough days and theme days">
@@ -181,14 +203,20 @@
           <p>Complete your day on a <b>Saturday</b> for <span class="accent">+50</span>, and on
             <b>Christmas Eve</b> or <b>Christmas Day</b> for <span class="accent">+100</span>
             each.</p>
-          <p class="why"><b>Why:</b> these are the days when finding 15 minutes is hardest.</p>
+          <details class="fold reasons">
+            <summary>Why</summary>
+            <p class="why">These are the days when finding 15 minutes is hardest.</p>
+          </details>
         </div>
         <div class="s-card">
           <h3>Theme days</h3>
           <p>Some days have a surprise theme: one activity scores double, or a bonus for doing all
             three. Each one is revealed only that morning, in the email and on the site.</p>
-          <p class="why"><b>Why:</b> to shake up the routine and reward trying something outside your
-            usual target.</p>
+          <details class="fold reasons">
+            <summary>Why</summary>
+            <p class="why">To shake up the routine and reward trying something outside your usual
+              target.</p>
+          </details>
         </div>
       </section>
 
@@ -222,8 +250,11 @@
           <p>Your <b>target day</b> is what your own daily target is worth in points. For example,
             1 mile, 30 push-ups and 60 sit-ups make a target day of <b>191</b>; 1 mile, 200 push-ups
             and 100 sit-ups make <b>368</b>.</p>
-          <p class="why"><b>Why:</b> the big moves below are set as multiples of it, so a light target
-            and a heavy one have the same chance.</p>
+          <details class="fold reasons">
+            <summary>Why</summary>
+            <p class="why">The big moves below are set as multiples of it, so a light target and a
+              heavy one have the same chance.</p>
+          </details>
         </div>
 
         <div class="s-card">
@@ -232,11 +263,14 @@
             bonuses do not count) and add a photo as proof. Then pick anyone ranked above you and
             take <b class="accent">10% of their points</b>. Claim it before your midnight. Nobody can
             be hit by more than one heist a day.</p>
-          <p>Example: a target day of 191 needs 573 points, say 10 miles and 20 push-ups. Heisting a
-            leader on 8,000 moves 800 points: the gap shrinks by 1,600.</p>
-          <p class="why"><b>Why:</b> anyone behind gets one shot at a big swing. 10% can change places
-            but cannot decide the race alone, and once each means the leader is not hunted every
-            day.</p>
+          <details class="fold reasons">
+            <summary>Example and why</summary>
+            <p>Example: a target day of 191 needs 573 points, say 10 miles and 20 push-ups. Heisting a
+              leader on 8,000 moves 800 points: the gap shrinks by 1,600.</p>
+            <p class="why">Anyone behind gets one shot at a big swing. 10% can change places but
+              cannot decide the race alone, and once each means the leader is not hunted every
+              day.</p>
+          </details>
         </div>
 
         <div class="s-card">
@@ -245,10 +279,13 @@
             <b class="accent">100, 200 or 300</b> points. They accept or decline on the check-in page
             until the day before. On the day, whoever beats their own target day by the bigger factor
             wins the stake from the other. One duel per person per day.</p>
-          <p>Example: a runner scores 2 times their target day, a sit-up fan 2.4 times theirs. The
-            sit-up fan wins.</p>
-          <p class="why"><b>Why:</b> comparing each of you with your own target lets a runner and a
-            push-up person duel fairly, whatever their numbers.</p>
+          <details class="fold reasons">
+            <summary>Example and why</summary>
+            <p>Example: a runner scores 2 times their target day, a sit-up fan 2.4 times theirs. The
+              sit-up fan wins.</p>
+            <p class="why">Comparing each of you with your own target lets a runner and a push-up
+              person duel fairly, whatever their numbers.</p>
+          </details>
         </div>
 
         <div class="s-card">
@@ -257,10 +294,13 @@
             <b class="accent">2 times your target day</b>) and wager up to
             <b class="accent">15% of your points</b>. Hit the goal on the 31st, with a photo, and win
             the wager. Miss it and lose it.</p>
-          <p>Example: with 8,000 points you can wager up to 1,200.</p>
-          <p class="why"><b>Why:</b> the table can still move on the last day. The goal and the wager
-            are locked the day before, so nobody can game it on the day, and 15% lets second or
-            third overtake without the bottom of the table jumping to the top.</p>
+          <details class="fold reasons">
+            <summary>Example and why</summary>
+            <p>Example: with 8,000 points you can wager up to 1,200.</p>
+            <p class="why">The table can still move on the last day. The goal and the wager are
+              locked the day before, so nobody can game it on the day, and 15% lets second or third
+              overtake without the bottom of the table jumping to the top.</p>
+          </details>
         </div>
       </section>
 

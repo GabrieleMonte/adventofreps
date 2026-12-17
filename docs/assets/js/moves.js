@@ -481,6 +481,77 @@ function setupWager() {
 // The section
 // ---------------------------------------------------------------------------------------
 
+// Where each move stands, in one line under its name: { text, due }. `due` is true when it
+// waits for the athlete; a heist or a wager then opens by itself, once, and can be closed
+// again. Duels stay folded: duel-prompt.js already puts them at the top of the page.
+function heistNow(s) {
+  const h = s.heist;
+  if (h.used) {
+    return { text: `Used on day ${h.claimed.day_number}` };
+  }
+  if (s.phase !== 'during') {
+    return { text: 'Not used' };
+  }
+  return h.ready && h.targets?.length
+    ? { text: 'Ready until your midnight', due: true }
+    : { text: `${formatCount(h.work)} of ${formatCount(h.threshold)} work points today` };
+}
+
+function duelNow(s) {
+  const waiting = (s.incoming_duels || []).length;
+  if (waiting) {
+    return { text: waiting === 1 ? '1 challenge to answer' : `${waiting} challenges to answer`,
+      due: true };
+  }
+  const agreed = s.duels.filter((d) => d.status === 'accepted' && !d.result);
+  const today = agreed.find((d) => d.day === s.today);
+  if (today) {
+    return { text: `Today against ${today.opponent.name}`, due: true };
+  }
+  const next = agreed.filter((d) => d.day > s.today)
+    .sort((a, b) => a.day.localeCompare(b.day))[0];
+  if (next) {
+    return { text: `Next: ${day(next.day)}, against ${next.opponent.name}` };
+  }
+  if (s.phase === 'after') {
+    return { text: 'Over' };
+  }
+  const sent = s.duels.filter((d) => d.status === 'pending').length;
+  return { text: sent ? 'Waiting for an answer' : 'None planned' };
+}
+
+function wagerNow(s) {
+  const w = s.wager;
+  if (w.result) {
+    return { text: `${w.result.won ? 'Won' : 'Lost'} ${formatPoints(w.amount)}` };
+  }
+  if (w.goal !== null && w.goal !== undefined) {
+    return { text: `${formatPoints(w.amount)} on a goal of ${formatCount(w.goal)}`,
+      due: w.locked };
+  }
+  return { text: w.locked ? 'Not set' : `To set by ${day(w.deadline)}` };
+}
+
+const opened = new Set();    // what has already opened a move by itself: "heist:<line>"
+
+function renderFolds(s) {
+  for (const [name, now] of [['heist', heistNow(s)], ['duel', duelNow(s)],
+    ['wager', wagerNow(s)]]) {
+    const line = $(`${name}-now`);
+    // A page still cached from before the moves folded has no such line.
+    if (!line) {
+      return;
+    }
+    line.textContent = now.text;
+    line.classList.toggle('due', Boolean(now.due));
+    const key = `${name}:${now.text}`;
+    if (now.due && name !== 'duel' && !opened.has(key)) {
+      opened.add(key);
+      $(`${name}-move`).open = true;
+    }
+  }
+}
+
 // Shows the big moves from the athlete's state. An older database sends none: hidden.
 export function renderMoves() {
   // A page still cached from before the big moves has no section for them.
@@ -503,6 +574,7 @@ export function renderMoves() {
   renderHeist(s);
   renderDuels(s);
   renderWager(s);
+  renderFolds(s);
 }
 
 // Wires the buttons once. `options`: state() and token() read the page's current values,

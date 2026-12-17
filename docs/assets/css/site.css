@@ -68,6 +68,19 @@
   --gap-xl: 55px;             /* 34 x phi */
   --column: 680px;
   --radius: 6px;
+
+  /* The page's side margin: the gap, or more where a notch or a rounded corner needs it. */
+  --edge: max(var(--gap), env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px));
+}
+
+/* Phones: slightly smaller text and tighter steps, so that a screen holds more. */
+@media (max-width: 519px) {
+  :root {
+    --fs-body: 19px;
+    --gap: 20px;
+    --gap-l: 26px;
+    --gap-xl: 44px;
+  }
 }
 
 *,
@@ -132,29 +145,32 @@ a:hover {
    --------------------------------------------------------------------------------------- */
 .wrap {
   width: 100%;
-  max-width: calc(var(--column) + 2 * var(--gap));
+  max-width: calc(var(--column) + 2 * var(--edge));
   margin: 0 auto;
-  padding: 0 var(--gap);
+  padding: 0 var(--edge);
 }
 .wrap.wide {
-  max-width: calc(900px + 2 * var(--gap));
+  max-width: calc(900px + 2 * var(--edge));
 }
 
+/* One row at every width. The page in view is marked on the hairline below. */
 .topbar {
   display: flex;
-  align-items: baseline;
+  align-items: stretch;
   justify-content: space-between;
-  gap: var(--gap);
-  flex-wrap: wrap;
-  padding: 18px 0 14px;
+  gap: 12px;
+  padding-top: env(safe-area-inset-top, 0px);
   border-bottom: 1px solid var(--line);
   font-size: var(--fs-small);
 }
 .topbar .mark {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
   font-weight: 700;
   text-decoration: none;
   letter-spacing: 0.01em;
-  white-space: nowrap;
+  white-space: pre;
 }
 .topbar .mark i {
   font-weight: 400;
@@ -162,16 +178,41 @@ a:hover {
 }
 .topbar nav {
   display: flex;
-  flex-wrap: wrap;
-  gap: 4px 16px;              /* wraps only on the narrowest phones */
+  gap: 20px;
 }
 .topbar nav a {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
   color: var(--muted);
   text-decoration: none;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
 }
 .topbar nav a:hover,
 .topbar nav a[aria-current="page"] {
   color: var(--text);
+}
+.topbar nav a[aria-current="page"] {
+  border-bottom-color: var(--accent);
+}
+
+/* On a phone the name gives way to the site's own icon (its text is still read out). */
+@media (max-width: 519px) {
+  .topbar .mark {
+    width: 44px;
+    margin-left: -8px;
+    background: url("../favicon.svg") center / 28px no-repeat;
+    font-size: 0;
+  }
+  .topbar nav {
+    gap: clamp(8px, 3.6vw, 16px);
+  }
+  .topbar nav a {
+    font-size: 16px;
+  }
 }
 
 main {
@@ -186,7 +227,7 @@ main > * {
 
 footer.foot {
   border-top: 1px solid var(--line);
-  padding: var(--gap) 0 var(--gap-l);
+  padding: var(--gap) 0 calc(var(--gap-l) + env(safe-area-inset-bottom, 0px));
   color: var(--muted);
   font-size: var(--fs-caption);
   display: flex;
@@ -252,6 +293,11 @@ h2.display {
 .label.accent {
   color: var(--accent);
 }
+@media (max-width: 519px) {
+  .label {
+    letter-spacing: 0.1em;
+  }
+}
 
 .small {
   font-size: var(--fs-small);
@@ -282,6 +328,46 @@ h2.display {
   margin: var(--gap-l) 0;
 }
 
+/* A row that opens: a <details> between hairlines, with a chevron at its right end that
+   turns when it is open. Used for the rules, the settings and the reasons on the scoring
+   page. The same chevron marks the big moves and the standings. */
+.fold {
+  border-bottom: 1px solid var(--line);
+}
+.fold > summary,
+.move > summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0 14px;
+  min-height: 52px;
+  cursor: pointer;
+  list-style: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.fold > summary::-webkit-details-marker,
+.move > summary::-webkit-details-marker {
+  display: none;
+}
+.chevron,
+.fold > summary::after,
+.move > summary::after {
+  content: "";
+  width: 9px;
+  height: 9px;
+  margin: -5px 3px 0;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+  transition: transform 160ms ease;
+}
+.fold[open] > summary::after,
+.move[open] > summary::after,
+.open > .chevron {
+  margin-top: 5px;
+  transform: rotate(-135deg);
+}
+
 /* Plain one-line rules list */
 .lines {
   list-style: none;
@@ -301,10 +387,35 @@ h2.display {
   color: var(--muted);
   font-size: var(--fs-small);
 }
-@media (max-width: 520px) {
+@media (max-width: 519px) {
   .lines li {
     grid-template-columns: 1fr;
+    gap: 0;
+    padding: 9px 0 10px;
+    line-height: 1.38;
   }
+}
+
+/* The rules in groups: each opens to its own list, and says in one line what it holds. */
+.rule-groups {
+  border-top: 1px solid var(--line);
+}
+.rule-groups > .fold > summary {
+  padding: 12px 0;
+}
+.rule-groups h3 {
+  font-size: 22px;
+  line-height: 1.25;
+}
+.rule-groups summary .small {
+  color: var(--muted);
+  line-height: 1.35;
+}
+.rule-groups .lines {
+  margin: 0 0 10px;
+}
+.rule-groups .lines li:last-child {
+  border-bottom: 0;
 }
 
 /* Rules: the points for a few amounts of each activity. Hairlines between activities,
@@ -367,7 +478,13 @@ h2.display {
   display: block;
   margin-top: 6px;
   font-size: 13px;
-  letter-spacing: 0.1em;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+@media (max-width: 519px) {
+  .facts > div + div {
+    padding-left: 12px;
+  }
 }
 
 /* ---------------------------------------------------------------------------------------
@@ -476,7 +593,7 @@ h2.display {
   letter-spacing: 0;
 }
 .field input::placeholder {
-  color: #5d636d;
+  color: #868c96;
   font-style: italic;
 }
 .field input:focus {
@@ -719,8 +836,20 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--gap);
+  gap: 2px var(--gap);
   flex-wrap: wrap;
+}
+/* The top of a day: the figures sit close to the title they belong to. */
+.day-head > * + * {
+  margin-top: 8px;
+}
+#todo-note:not([hidden]) + #todo-bonus {
+  margin-top: 4px;
+}
+@media (max-width: 519px) {
+  .btn.huge {
+    min-height: 88px;
+  }
 }
 
 .targets {
@@ -775,6 +904,51 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   border: 1px solid var(--line);
 }
 
+/* The note and the song of a logged day, then their two buttons side by side. */
+.day-extras {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+.day-extras > div {
+  display: contents;
+}
+.day-extras .day-note,
+.day-extras #done-song {
+  grid-column: 1 / -1;
+}
+.day-extras .btn {
+  order: 1;
+}
+
+/* Settings: one row per thing that can be changed, each the full width to tap. */
+.settings > section {
+  border-bottom: 1px solid var(--line);
+}
+.settings > .label {
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+}
+.settings .linklike {
+  min-height: 44px;
+}
+.settings > section > p:first-child,
+.settings #log-out {
+  padding: 4px 0;
+}
+.settings > section > * + * {
+  margin-top: 0;
+}
+.settings #pin-section > p:last-child {
+  border-top: 1px solid var(--line);
+}
+.settings > section > [id$="-panel"] {
+  padding: 12px 0 var(--gap);
+}
+.settings > section > .muted {
+  padding-bottom: 10px;
+}
+
 /* The advent calendar: 25 days in a 5 x 5 grid */
 .calendar {
   display: grid;
@@ -782,7 +956,7 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   gap: 6px;
 }
 .calendar .day {
-  aspect-ratio: 1;
+  aspect-ratio: 1.618;
   display: grid;
   place-items: center;
   border: 1px solid var(--line);
@@ -844,17 +1018,34 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   padding: 0;
   border-top: 1px solid var(--line);
 }
+.board-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--gap);
+}
+.board-head + .board {
+  margin-top: 8px;
+}
+/* One athlete: two lines, about 64 px. Place, picture, name over today's state, points over
+   days, and a chevron: a tap opens the rest (today's work, streak, big moves) underneath. */
 .board li {
   display: grid;
-  grid-template-columns: 52px 1fr auto;
+  grid-template-columns: 44px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 4px 14px;
-  padding: 12px 0;
+  column-gap: 10px;
+  padding: 10px 0;
   border-bottom: 1px solid var(--line);
 }
+.board.ranked li {
+  position: relative;
+  grid-template-columns: 1.2em 44px minmax(0, 1fr) auto auto;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
 .board .avatar {
-  width: 52px;
-  height: 52px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   object-fit: cover;
   border: 1px solid var(--line-strong);
@@ -888,12 +1079,17 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   outline-offset: 6px;
   outline-color: var(--text);
 }
+.board .rank {
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
 .board .who {
   min-width: 0;
 }
 .board .name {
   font-weight: 700;
-  overflow-wrap: anywhere;
+  line-height: 1.25;
+  overflow-wrap: break-word;
 }
 .board .what {
   color: var(--muted);
@@ -905,41 +1101,32 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .board .points {
   display: block;
-  font-size: var(--fs-caption);
-  color: var(--muted);
-}
-.board .points b {
-  margin-right: 1px;
-  font-size: 30px;
-  line-height: 1.05;
-  color: var(--text);
+  font-size: 25px;
+  font-weight: 700;
+  line-height: 1.1;
 }
 .board .days,
-.board .streak {
-  display: block;
-  font-size: var(--fs-caption);
-  color: var(--muted);
-}
 .board .today {
   display: block;
-  font-size: var(--fs-caption);
   color: var(--muted);
+  font-size: var(--fs-caption);
+  line-height: 1.35;
 }
 .board .today.yes {
   color: var(--accent);
 }
-
-/* The ranked list: place, then the row as above. A row can be picked to follow its line in
-   the chart; the picked name carries a short stroke of the accent, like a line key. */
-.board.ranked li {
-  grid-template-columns: 1.3em 52px 1fr auto;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-.board .rank {
+/* The zone of an athlete who is not on the header's clock (on a phone: in the open row). */
+.board .zone {
+  margin-left: 7px;
+  font-size: 13px;
+  font-weight: 400;
+  letter-spacing: 0.08em;
   color: var(--muted);
-  font-size: var(--fs-small);
+  white-space: nowrap;
 }
+
+/* The name is the keyboard control of its row. The row whose line wears the accent in the
+   chart carries a stroke of it at the page's edge, like a line key. */
 .board .pick {
   appearance: none;
   padding: 0;
@@ -947,19 +1134,77 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   background: none;
   color: inherit;
   font: inherit;
+  line-height: inherit;
   text-align: left;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
   cursor: pointer;
 }
-.board .pick[aria-pressed="true"]::after {
+.board .picked::before {
   content: "";
-  display: inline-block;
-  width: 18px;
-  height: 2px;
-  margin-left: 8px;
-  vertical-align: 0.28em;
-  border-radius: 1px;
+  position: absolute;
+  top: 10px;
+  bottom: 10px;
+  left: -11px;
+  width: 3px;
+  border-radius: 2px;
   background: var(--accent);
+}
+
+/* Opened: today against the target, one line per activity, then the rest of the figures. */
+.board .detail {
+  grid-column: 2 / -1;
+  margin-top: 10px;
+  padding-bottom: 6px;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  cursor: auto;
+}
+.board .day-progress {
+  display: grid;
+  gap: 6px;
+}
+.board .day-progress > div {
+  display: grid;
+  grid-template-columns: 9.6em 1fr;
+  align-items: center;
+  gap: 12px;
+}
+.board .figures {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px 14px;
+  margin: 10px 0 0;
+}
+.board .figures dt {
+  min-width: 5.6em;
+}
+.board .figures dd {
+  margin: 0;
+  color: var(--text);
+}
+.board .to-chart {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: -8px;
+}
+
+@media (min-width: 520px) {
+  .board.ranked li {
+    grid-template-columns: 1.4em 48px minmax(0, 1fr) auto auto;
+    column-gap: 16px;
+  }
+  .board .avatar {
+    width: 48px;
+    height: 48px;
+  }
+  .board .points {
+    font-size: 28px;
+  }
+  .board .detail {
+    grid-column: 3 / -1;
+    max-width: 480px;
+  }
 }
 
 /* Stories: a circle for each athlete who posted on the header's day, then a tile for each
@@ -969,13 +1214,13 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 .story-days {
   display: flex;
   gap: 12px;
-  margin-left: calc(-1 * var(--gap));
-  margin-right: calc(-1 * var(--gap));
-  padding: 8px var(--gap) 10px;
+  margin-left: calc(-1 * var(--edge));
+  margin-right: calc(-1 * var(--edge));
+  padding: 8px var(--edge) 10px;
   list-style: none;
   overflow-x: auto;
   overscroll-behavior-x: contain;
-  scroll-padding: 0 var(--gap);
+  scroll-padding: 0 var(--edge);
   scrollbar-width: thin;
   scrollbar-color: var(--line) transparent;
 }
@@ -1111,9 +1356,15 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   box-shadow: 0 0 0 2px var(--bg);
 }
 
+/* On a phone the golden panel stands upright, so that 15 lines have room to separate. */
 .chart {
   width: 100%;
   aspect-ratio: 1.618;
+}
+@media (max-width: 519px) {
+  .chart {
+    aspect-ratio: 0.86;
+  }
 }
 .chart svg {
   display: block;
@@ -1123,6 +1374,39 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
 }
 .chart-readout b {
   color: var(--text);
+  white-space: nowrap;
+}
+/* Every total on the day being read: two columns of name and number. */
+.chart-all {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+  columns: 2;
+  column-gap: 24px;
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+.chart-all li {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 3px 0;
+  break-inside: avoid;
+}
+.chart-all .who {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.chart-all b {
+  color: var(--text);
+}
+.chart-all .picked,
+.chart-all .picked b {
+  color: var(--accent);
+}
+#chart-section .fold {
+  border-top: 1px solid var(--line);
 }
 
 /* The chart's title and its two-way switch, Points or Days: hairline segments, the chosen
@@ -1152,6 +1436,12 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   font-size: var(--fs-small);
   cursor: pointer;
   -webkit-tap-highlight-color: transparent;
+}
+@media (max-width: 519px) {
+  .chart-head .switcher button {
+    min-width: 64px;
+    padding: 6px 12px;
+  }
 }
 .switcher button + button {
   border-left: 1px solid var(--line-strong);
@@ -1219,8 +1509,8 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   appearance: none;
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 1px solid var(--line-strong);
   border-radius: 50%;
@@ -1390,19 +1680,42 @@ dialog.note-dialog::backdrop {
   gap: 6px var(--gap);
   flex-wrap: wrap;
 }
+.moves {
+  display: grid;
+  gap: 10px;
+}
 .move {
-  padding: 16px 18px 18px;
+  padding: 0 16px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--panel);
   font-size: var(--fs-small);
 }
+.move[open] {
+  padding-bottom: 18px;
+}
 .move > * + * {
   margin-top: 12px;
 }
+.move > summary {
+  min-height: 70px;
+  padding: 10px 0;
+}
+.move > summary + * {
+  margin-top: 4px;
+}
+/* Where the move stands, in one line under its name. The accent when it waits for you. */
+.move-now {
+  display: block;
+  color: var(--muted);
+  line-height: 1.3;
+}
+.move-now.due {
+  color: var(--accent);
+}
 .move h3 {
-  font-size: 22px;
-  line-height: 1.2;
+  font-size: 20px;
+  line-height: 1.25;
   font-weight: 700;
 }
 .move h3 .muted {
@@ -1411,7 +1724,7 @@ dialog.note-dialog::backdrop {
 }
 .move-list {
   list-style: none;
-  margin: 0;
+  margin-bottom: 0;
   padding: 0;
   border-top: 1px solid var(--line);
 }
@@ -1422,6 +1735,13 @@ dialog.note-dialog::backdrop {
   gap: 4px;
   padding: 10px 0;
   border-bottom: 1px solid var(--line);
+}
+.move-list:not([hidden]) + .move-list {
+  margin-top: 0;
+  border-top: 0;
+}
+#duel-stake-label {
+  margin-bottom: 8px;
 }
 .move-when {
   font-size: var(--fs-caption);
@@ -1441,7 +1761,7 @@ dialog.note-dialog::backdrop {
 }
 .move-picks {
   list-style: none;
-  margin: 0;
+  margin-bottom: 0;
   padding: 0;
   border-top: 1px solid var(--line);
 }
@@ -1494,23 +1814,22 @@ dialog.note-dialog::backdrop {
 /* Leaderboard: the big moves feed, one line per move between hairlines. */
 .feed {
   list-style: none;
-  margin: 0;
+  margin-bottom: 0;
   padding: 0;
   border-top: 1px solid var(--line);
   font-size: var(--fs-small);
 }
 .feed li {
-  padding: 10px 0;
+  padding: 8px 0 9px;
   border-bottom: 1px solid var(--line);
-  overflow-wrap: anywhere;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+#feed-more {
+  min-height: 44px;
 }
 .feed .move-when {
   display: block;
-}
-.board .moves {
-  display: block;
-  font-size: var(--fs-caption);
-  color: var(--muted);
 }
 
 /* ---------------------------------------------------------------------------------------
@@ -1530,14 +1849,34 @@ dialog.note-dialog::backdrop {
   transition: width 240ms ease;
 }
 
-/* Check-in: one row per activity. Target as before, then bar and count, then the buttons. */
+/* Check-in: one row per activity. What is done so far, large, of the target; the bar; then
+   the buttons. */
 .progress li {
   display: block;
+  padding: 12px 0;
 }
 .progress-head {
   display: flex;
   align-items: center;
-  gap: 16px;
+  gap: 12px;
+}
+.progress-head .icon {
+  width: 38px;
+  height: 38px;
+}
+.progress-head .progress-count {
+  font-size: var(--fs-body);
+  font-style: italic;
+}
+.progress-head .progress-count b {
+  margin-right: 2px;
+  font-size: 38px;
+  font-style: normal;
+  line-height: 1;
+  letter-spacing: -0.02em;
+}
+.progress:not(.compact) .progress-meter {
+  margin-top: 6px;
 }
 .progress-meter {
   display: flex;
@@ -1563,7 +1902,7 @@ dialog.note-dialog::backdrop {
 }
 
 .progress-controls {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 .progress-controls > * + * {
   margin-top: 12px;
@@ -1575,8 +1914,8 @@ dialog.note-dialog::backdrop {
   gap: 8px;
 }
 .progress-quick .btn {
-  min-height: 52px;
-  padding: 8px 4px;
+  min-height: 46px;
+  padding: 6px 4px;
 }
 .progress-quick .btn.num {
   font-weight: 700;
@@ -1595,6 +1934,9 @@ dialog.note-dialog::backdrop {
 }
 .progress-other-row .btn {
   min-height: 52px;
+}
+#more-open {
+  min-height: 44px;
 }
 .progress-undo .linklike {
   /* A full-height tap target around one short word. */
@@ -1629,8 +1971,12 @@ dialog.note-dialog::backdrop {
   font-size: var(--fs-caption);
   white-space: nowrap;
 }
-.progress-head .progress-points {
+/* At the right of the count: the points, over "x2 today" on a theme day. */
+.progress-earned {
+  display: grid;
   margin-left: auto;
+  line-height: 1.25;
+  text-align: right;
 }
 .progress-name .progress-points {
   display: block;
@@ -1642,16 +1988,9 @@ dialog.note-dialog::backdrop {
   font-size: var(--fs-caption);
   white-space: nowrap;
 }
-.progress-head .progress-double {
-  margin-left: -6px;
-}
 .progress-name .progress-double {
   display: block;
   line-height: 1.2;
-}
-.progress-extra-name {
-  font-size: var(--fs-body);
-  font-weight: 700;
 }
 .bar.none {
   visibility: hidden;
@@ -1739,31 +2078,6 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
   margin-left: auto;
 }
 
-/* Leaderboard: the zone of an athlete who is not on Central, and today's progress. */
-.board .zone {
-  margin-left: 8px;
-  font-size: 13px;
-  font-weight: 400;
-  letter-spacing: 0.1em;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.board.ranked .day-progress {
-  grid-column: 3 / -1;
-}
-.board .day-progress {
-  grid-column: 2 / -1;
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(8.4em, 1fr));
-  gap: 8px 16px;
-  margin-top: 4px;
-  font-size: var(--fs-caption);
-  color: var(--muted);
-}
-.board .day-progress .bar {
-  margin-top: 4px;
-}
-
 @media (min-width: 520px) {
   .wide-only {
     display: inline;
@@ -1792,6 +2106,38 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
   color: var(--text);
   font-style: italic;
 }
+/* The reasons, folded: "Why" (or "Example and why") on a row of its own. */
+.scoring .reasons {
+  border-bottom: 0;
+  font-size: var(--fs-small);
+}
+.scoring .reasons > summary {
+  grid-template-columns: auto 1fr;
+  gap: 0 8px;
+  min-height: 44px;
+  margin-bottom: -8px;
+  color: var(--muted);
+  font-style: italic;
+}
+.scoring .reasons[open] > summary {
+  margin-bottom: 0;
+}
+.scoring .reasons > * + * + * {
+  margin-top: 10px;
+}
+
+/* Jump links under the title: a long page, one tap to any part of it. */
+.jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 18px;
+  font-size: var(--fs-small);
+}
+.jumps a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+}
 
 /* Two panels side by side on wider screens, stacked on a phone. */
 .s-pair {
@@ -1818,7 +2164,7 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
 }
 .bench li {
   display: grid;
-  grid-template-columns: 2.6em 1fr;
+  grid-template-columns: 64px 1fr;   /* 64 px: as wide as "200" */
   gap: 2px 16px;
   align-items: baseline;
   padding: 12px 0;

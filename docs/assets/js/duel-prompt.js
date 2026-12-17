@@ -460,6 +460,10 @@ function reopen() {
   if (CAN_PROMPT && step) {
     show(step);
   } else {
+    const fold = document.getElementById('duel-move');
+    if (fold) {
+      fold.open = true;
+    }
     document.getElementById('duel-incoming')?.scrollIntoView({ block: 'center' });
   }
 }

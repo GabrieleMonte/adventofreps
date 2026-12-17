@@ -29,7 +29,7 @@
       <section id="head" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" id="head-label"></p>
-          <p class="label" id="head-zone" hidden></p>
+          <p class="caption muted" id="head-zone" hidden></p>
         </div>
         <h2 class="display" id="head-title"></h2>
         <p class="day-rule" id="head-rule" hidden></p>
@@ -38,7 +38,10 @@
       </section>
 
       <section id="athletes-section" class="stack-s" hidden>
-        <h2 id="athletes-title">Standings</h2>
+        <div class="board-head">
+          <h2 id="athletes-title">Standings</h2>
+          <span class="caption muted" id="athletes-unit" aria-hidden="true">Points, days</span>
+        </div>
         <p class="small muted" id="athletes-empty" hidden></p>
         <ol class="board" id="athletes"></ol>
       </section>
@@ -68,10 +71,15 @@
         </div>
         <p class="small muted chart-readout" id="chart-readout">&nbsp;</p>
         <div class="chart" id="chart"></div>
-        <p class="caption muted">One line per athlete. Tap a name in the list to follow its line.</p>
+        <p class="caption muted">One line per athlete. Open a row in the standings to follow its
+          line. Touch the chart to read a day.</p>
+        <details class="fold small">
+          <summary><span id="chart-all-title">Every total now</span></summary>
+          <ol class="chart-all" id="chart-all"></ol>
+        </details>
       </section>
 
-      <!-- Stories: filled in by leaderboard.js. -->
+      <!-- Stories of the other days, and today's above the standings: built by leaderboard.js. -->
       <section id="stories-section" class="stack-s" hidden></section>
     </main>
 

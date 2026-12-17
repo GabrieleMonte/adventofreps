@@ -12,7 +12,7 @@ import {
 } from './ui.js';
 
 const REFRESH_MS = 60000;
-const FEED_SHORT = 8;        // recent big moves shown before "Show all"
+const FEED_SHORT = 4;        // recent big moves shown before "Show all"
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 const SEEN_KEY = 'aor_seen_stories';   // localStorage: ["<public_id>:<YYYY-MM-DD>", ...]
@@ -40,7 +40,10 @@ const CHART = {
   nameGap: 17,               // px, least distance between two end labels
   nameOffset: 18,            // px, from the last line end (or the frame) to the labels
   leastNameRoom: 76,         // px, narrowest label column worth keeping inside the frame
-  namesInReadout: 5,         // names listed per score before "+n"
+  // On a phone the plot stands upright and its margins and labels are a little smaller.
+  phone: 480,                // px, chart width below which that applies
+  phoneRatio: 0.86,          // width over height there (site.css has the same); else 1.618
+  phoneFont: 13,
 };
 
 const $ = (id) => document.getElementById(id);
@@ -51,6 +54,7 @@ let board = null;
 // Rows carry no identifier, so two athletes with one name are highlighted together; the
 // viewer's own name is used only when nobody shares it.
 let picked;
+let openRow = null;          // public_id of the athlete whose row is open
 let pinnedDay = null;        // the day a finger left the chart's cursor on
 let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
 let feedAll = false;         // every recent big move is shown, not only the latest
@@ -157,22 +161,35 @@ function avatar(person) {
   }, face);
 }
 
-// "IT" for an athlete who is not on the header's clock, with their own day number when it
-// differs from the header's ("IT · day 3"). Plain small text. Null for everyone else.
-function zoneMark(person) {
+// An athlete's own day number when it differs from the header's: a zone ahead of Central is
+// already on the next day. Null for everyone else.
+function ownDay(person) {
   const b = board;
-  const zone = zoneOf(person.tz);
-  if (zone.tz === zoneOf(b.tz).tz) {
-    return null;
-  }
-
-  const ownDay = Number.isInteger(person.day_number) && person.day_number >= 1
+  return Number.isInteger(person.day_number) && person.day_number >= 1
     && person.day_number <= b.total_days && person.day_number !== b.day_number
-    ? ` · day ${person.day_number}` : '';
-  return el('span', { class: 'zone', title: zoneTime(zone.tz) }, `${zone.tag}${ownDay}`);
+    ? person.day_number : null;
 }
 
-// Today's progress under the targets: "60 of 100 push-ups" over a hairline bar, one per
+// "IT" next to the name of an athlete who is not on the header's clock, where there is room
+// for it (an open row names every zone). Null for everyone else.
+function zoneMark(person) {
+  const zone = zoneOf(person.tz);
+  return zone.tz === zoneOf(board.tz).tz ? null
+    : el('span', { class: 'zone wide-only', title: zoneTime(zone.tz) }, zone.tag);
+}
+
+// The athlete's day in a few words, under the name: "Logged · +633", "Started · +61", "Not
+// yet today", or with their own day when it is not the header's, "Not yet on day 11".
+function todayLine(person) {
+  const day = ownDay(person);
+  const earned = person.score_today > 0 ? ` · +${formatCount(person.score_today)}` : '';
+  const text = person.logged_today ? `Logged${day ? ` day ${day}` : ''}${earned}`
+    : earned ? `Started${day ? ` day ${day}` : ''}${earned}`
+      : day ? `Not yet on day ${day}` : 'Not yet today';
+  return el('span', { class: `today num${person.logged_today ? ' yes' : ''}` }, text);
+}
+
+// Today's progress in an open row: "60 of 100 push-ups" and a hairline bar, one line per
 // activity. Null when the database sends no progress.
 function dayProgress(person) {
   if (!person.progress || typeof person.progress !== 'object') {
@@ -187,19 +204,48 @@ function dayProgress(person) {
   }));
 }
 
-// Highlights `name` in the chart, or clears the highlight when it is already on.
-function togglePick(name) {
-  picked = pickedName() === name ? null : name;
-  markPicked();
+// What an open row adds: today against the target (else the target alone), the streak, the
+// net points from big moves once there are any, the zone, and the way to the athlete's line.
+function rowDetail(person, onADay) {
+  const today = onADay ? dayProgress(person) : null;
+  const moves = Number(person.moves) || 0;
+  const figures = [
+    !today && ['Target', describeShort(person)],
+    ['Streak', plural(person.streak, 'day', 'days')],
+    moves !== 0 && ['Big moves',
+      `${moves > 0 ? '+' : '\u2212'}${formatCount(Math.abs(moves))} points`],
+    onADay && ['Time zone', zoneOf(person.tz).label],
+  ].filter(Boolean);
+
+  return el('div', { class: 'detail', id: `detail-${person.public_id}`, hidden: true },
+    today,
+    el('dl', { class: 'figures num' },
+      figures.flatMap(([term, value]) => [el('dt', {}, term), el('dd', {}, value)])),
+    el('a', { class: 'to-chart', href: '#chart-section' }, 'See the line in the chart'));
+}
+
+// Opens an athlete's row and follows their line in the chart, or closes it again. Closing
+// someone else's row gives the accent back to the viewer's own line; closing one's own
+// switches it off.
+function toggleRow(person) {
+  const closing = openRow === person.public_id;
+  openRow = closing ? null : person.public_id;
+  picked = !closing ? person.name : person.name === storedName() ? null : undefined;
+  markRows();
   renderChart();
 }
 
-function markPicked() {
+function markRows() {
   const name = pickedName();
   for (const row of $('athletes').children) {
-    const on = name !== null && row.dataset.name === name;
-    row.classList.toggle('picked', on);
-    row.querySelector('.pick')?.setAttribute('aria-pressed', String(on));
+    const open = openRow !== null && row.dataset.id === openRow;
+    row.classList.toggle('open', open);
+    row.classList.toggle('picked', name !== null && row.dataset.name === name);
+    row.querySelector('.pick')?.setAttribute('aria-expanded', String(open));
+    const detail = row.querySelector('.detail');
+    if (detail) {
+      detail.hidden = !open;
+    }
   }
 }
 
@@ -210,65 +256,59 @@ function renderAthletes() {
   $('athletes-title').textContent = b.phase === 'before' ? 'Signed up'
     : b.phase === 'after' ? 'Final standings' : 'Standings';
 
+  if ($('athletes-unit')) {
+    $('athletes-unit').hidden = !ranked;
+  }
+
+  // The refresh every minute builds the rows again: the keyboard stays where it was.
+  const focused = document.activeElement?.closest?.('#athletes .pick')?.closest('li').dataset.id;
+
   $('athletes').className = ranked ? 'board ranked' : 'board';
   $('athletes').replaceChildren(...b.athletes.map((person) => {
+    if (!ranked) {
+      return el('li', {}, avatar(person), el('div', { class: 'who' },
+        el('div', { class: 'name' }, person.name),
+        el('div', { class: 'what' }, describeShort(person))));
+    }
+
     // "Today" is the athlete's own day, which may already be over when the header's is not.
     const onADay = b.phase === 'during' && person.day_number >= 1
       && person.day_number <= b.total_days;
 
-    // Points first and large; then, quietly, the days done out of the days so far.
-    const state = el('div', { class: 'state' });
-    if (ranked) {
-      state.append(
-        el('span', { class: 'points' },
-          el('b', { class: 'num' }, formatCount(person.score)),
-          person.score === 1 ? ' point' : ' points'),
-        el('span', { class: 'days num' },
-          `${person.points} of ${plural(possibleDays(person, b.total_days), 'day', 'days')}`),
-        el('span', { class: 'streak num' }, `Streak ${person.streak}`));
-      // Net points from big moves, quietly, once there are any.
-      const moves = Number(person.moves) || 0;
-      if (moves !== 0) {
-        state.append(el('span', { class: 'moves num' },
-          `Big moves ${moves > 0 ? '+' : '\u2212'}${formatCount(Math.abs(moves))}`));
-      }
-    }
-    if (onADay) {
-      state.append(el('span', { class: `today${person.logged_today ? ' yes' : ''}` },
-        person.logged_today ? 'Logged today' : 'Not yet today'));
-      if (person.score_today > 0) {
-        state.append(el('span', { class: 'today num' },
-          `+${formatCount(person.score_today)} today`));
-      }
-    }
-
     // The name is the keyboard control; a tap anywhere else on the row does the same.
-    const name = ranked
-      ? el('button', {
-        class: 'pick', type: 'button', 'aria-pressed': 'false',
-        title: 'Highlight this line in the chart',
-        onclick: () => togglePick(person.name),
-      }, person.name)
-      : person.name;
-
     return el('li', {
+      'data-id': person.public_id,
       'data-name': person.name,
-      onclick: ranked && ((event) => {
-        if (!event.target.closest('button')) {
-          togglePick(person.name);
+      onclick: (event) => {
+        if (!event.target.closest('button, .detail')) {
+          toggleRow(person);
         }
-      }),
+      },
     },
-    ranked && el('span', { class: 'rank num', 'aria-label': `Place ${person.rank}` },
-      `${person.rank}`),
+    el('span', { class: 'rank num', 'aria-label': `Place ${person.rank}` }, `${person.rank}`),
     avatar(person),
     el('div', { class: 'who' },
-      el('div', { class: 'name' }, name, onADay && zoneMark(person)),
-      el('div', { class: 'what' }, describeShort(person))),
-    state,
-    onADay && dayProgress(person));
+      el('div', { class: 'name' },
+        el('button', {
+          class: 'pick', type: 'button', 'aria-expanded': 'false',
+          'aria-controls': `detail-${person.public_id}`, onclick: () => toggleRow(person),
+        }, person.name),
+        onADay && zoneMark(person)),
+      onADay && todayLine(person)),
+    // Points first and large; then, quietly, the days done out of the days so far.
+    el('div', { class: 'state num' },
+      el('span', { class: 'points' }, formatCount(person.score),
+        el('span', { class: 'visually-hidden' }, person.score === 1 ? ' point' : ' points')),
+      el('span', { class: 'days' },
+        `${person.points} of ${plural(possibleDays(person, b.total_days), 'day', 'days')}`)),
+    el('span', { class: 'chevron', 'aria-hidden': 'true' }),
+    rowDetail(person, onADay));
   }));
-  markPicked();
+  markRows();
+  if (focused) {
+    $('athletes').querySelector(`[data-id="${CSS.escape(focused)}"] .pick`)
+      ?.focus({ preventScroll: true });
+  }
 
   const empty = b.athletes.length === 0;
   $('athletes-empty').hidden = !empty;
@@ -557,9 +597,22 @@ function storyParts() {
     }
   }
 
+  // Today's circles have their own place, above the standings.
+  const todaySection = el('section', {
+    id: 'stories-today', class: 'stack-s', 'aria-labelledby': 'stories-today-title',
+    hidden: true,
+  });
+  const standings = $('athletes-section');
+  if (standings) {
+    standings.before(todaySection);
+  } else {
+    section.before(todaySection);
+  }
+
   const parts = {
     section,
-    tray: el('ul', { class: 'story-tray', 'aria-label': 'Today’s stories' }),
+    todaySection,
+    tray: el('ul', { class: 'story-tray', 'aria-labelledby': 'stories-today-title' }),
     none: el('p', { class: 'small muted' }, 'No stories yet today.'),
     daysLabel: el('p', { class: 'label', id: 'story-days-label' }),
     days: el('ul', { class: 'story-days', 'aria-labelledby': 'story-days-label' }),
@@ -567,7 +620,9 @@ function storyParts() {
   parts.daysBlock = el('div', { class: 'stack-s' }, parts.daysLabel, parts.days);
   section.setAttribute('aria-labelledby', 'stories-title');
   section.replaceChildren(el('h2', { id: 'stories-title' }, 'Stories'),
-    parts.tray, parts.none, parts.daysBlock);
+    parts.none, parts.daysBlock);
+  todaySection.replaceChildren(
+    el('p', { class: 'label', id: 'stories-today-title' }, 'Today’s stories'), parts.tray);
   arrowKeys(parts.tray);
   arrowKeys(parts.days);
   storyUi = parts;
@@ -639,7 +694,7 @@ function renderStories() {
   const { days, today } = stories;
 
   ui.tray.replaceChildren(...(today >= 0 ? days[today].items.map(storyCircle) : []));
-  ui.tray.hidden = today < 0;
+  ui.todaySection.hidden = today < 0;
   ui.none.hidden = today >= 0 || board.phase !== 'during';
 
   // Every other day, newest first. During the challenge a zone ahead of Central can already
@@ -652,7 +707,7 @@ function renderStories() {
   ui.days.replaceChildren(...others.map(({ group, index }) => dayTile(group, index)));
   ui.daysBlock.hidden = others.length === 0;
 
-  ui.section.hidden = days.length === 0;
+  ui.section.hidden = others.length === 0;
 }
 
 // ---------------------------------------------------------------------------------------
@@ -726,20 +781,21 @@ function totalText(value) {
 }
 
 // The value axis: its top and the step between labelled ticks. Days grow five at a time
-// up to a perfect 25. Points grow in round steps (..., 250, 500, 1000, ...) with about five
-// labelled ticks, never under 100, so the axis always clears the leader.
+// up to a perfect 25. Points grow in round steps (..., 250, 500, 1000, ...) with at most
+// seven of them up to the first tick above the leader, never under 100, so the axis always
+// clears the leader without leaving much of the panel empty.
 function valueAxis(best, days) {
   if (chartMode === 'days') {
     const top = Math.min(days, Math.max(5, (Math.floor(best / 5) + 1) * 5));
     return { top, step: top <= 5 ? 1 : top <= 10 ? 2 : 5 };
   }
 
-  const wanted = Math.max(best, 100) / 5;
+  const wanted = Math.max(best, 99) / 6.99;
   let step = 1;
   for (let power = 1; step < wanted; power *= 10) {
     step = [1, 2, 2.5, 5, 10].map((f) => f * power).find((s) => s >= wanted) || 10 * power;
   }
-  return { top: Math.max(step * 5, (Math.floor(best / step) + 1) * step), step };
+  return { top: (Math.floor(Math.max(best, 99) / step) + 1) * step, step };
 }
 
 // Athletes with equal totals, highest first: [{ value, day, names }]. `day` is where the
@@ -855,16 +911,21 @@ function renderChart() {
   const box = $('chart');
   const hadFocus = box.contains(document.activeElement);
   const width = box.clientWidth;
-  const height = Math.round(width / 1.618);
+  const phone = width < CHART.phone;
+  const height = Math.round(width / (phone ? CHART.phoneRatio : 1.618));
+  const tickFont = phone ? CHART.phoneFont : CHART.tickFont;
+  const nameFont = phone ? CHART.phoneFont : CHART.nameFont;
+  const labelFont = phone ? CHART.tickFont : CHART.labelFont;
 
   // Labels, measured in the page's own face (tick and name labels share one size). The
   // left margin widens for long tick labels such as "1,250", clear of the axis title.
   const pen = document.createElement('canvas').getContext('2d');
-  pen.font = `${CHART.nameFont}px ${getComputedStyle(box).fontFamily}`;
+  pen.font = `${nameFont}px ${getComputedStyle(box).fontFamily}`;
   const measure = (text) => pen.measureText(text).width;
 
-  const tickRoom = Math.ceil(measure(formatCount(yMax))) + 9 + 30;
-  const margin = { top: 14, right: 12, bottom: 50, left: Math.max(58, tickRoom) };
+  const tickRoom = Math.ceil(measure(formatCount(yMax))) + 9 + (phone ? 22 : 30);
+  const margin = phone ? { top: 8, right: 2, bottom: 42, left: tickRoom }
+    : { top: 14, right: 12, bottom: 50, left: Math.max(58, tickRoom) };
   const plotH = height - margin.top - margin.bottom;
 
   // End labels. While the days still to come leave room, the names are written inside the
@@ -886,14 +947,18 @@ function renderChart() {
   const y = (value) => margin.top + plotH - (value / yMax) * plotH;
 
   const inProgress = (day) => b.phase === 'during' && day >= b.day_number;
+  // Italy is on the next day before the header is: that day is named as theirs.
+  const ahead = (day) => b.phase === 'during' && day > b.day_number;
   const lead = (day) => (day === 0 ? 'At the start'
-    : inProgress(day) ? `Day ${day} so far` : `After day ${day}`);
+    : ahead(day) ? `Day ${day} so far, for those already on it`
+      : inProgress(day) ? `Day ${day} so far` : `After day ${day}`);
 
   const axisTitle = chartMode === 'points' ? 'Points' : 'Days';
   const described = chartMode === 'points' ? 'Points' : 'Days done';
   const root = svg('svg', {
     viewBox: `0 0 ${width} ${height}`, role: 'img', tabindex: 0,
-    'aria-label': `${described} by day, one line per athlete. ${lead(lastDay)}: ${lines
+    'aria-label': `${described} by day, one line per athlete. ${
+      b.phase === 'during' ? 'Now' : 'At the end'}: ${lines
       .map((line) => `${line.name} ${totalText(line.end.value)}`).join(', ')}.`,
   });
   const text = { fill: CHART.ink, 'font-family': 'inherit' };
@@ -909,7 +974,7 @@ function renderChart() {
     if (major) {
       root.append(svg('text', {
         ...text, x: x(day), y: y(0) + 20, 'text-anchor': 'middle',
-        'font-size': CHART.tickFont,
+        'font-size': tickFont,
       }, `${day}`));
     }
   }
@@ -922,7 +987,7 @@ function renderChart() {
     if (major) {
       root.append(svg('text', {
         ...text, x: x(0) - 9, y: y(value) + 5, 'text-anchor': 'end',
-        'font-size': CHART.tickFont,
+        'font-size': tickFont,
       }, formatCount(value)));
     }
   }
@@ -930,12 +995,12 @@ function renderChart() {
 
   root.append(svg('text', {
     ...text, x: margin.left + plotW / 2, y: height - 6, 'text-anchor': 'middle',
-    'font-size': CHART.labelFont,
+    'font-size': labelFont,
   }, 'Day'));
   root.append(svg('text', {
-    ...text, x: 16, y: margin.top + plotH / 2, 'text-anchor': 'middle',
-    'font-size': CHART.labelFont,
-    transform: `rotate(-90 16 ${margin.top + plotH / 2})`,
+    ...text, x: labelFont - 2, y: margin.top + plotH / 2, 'text-anchor': 'middle',
+    'font-size': labelFont,
+    transform: `rotate(-90 ${labelFont - 2} ${margin.top + plotH / 2})`,
   }, axisTitle));
 
   // The lines: straight from day to day, flat across a day that adds nothing.
@@ -957,13 +1022,14 @@ function renderChart() {
   for (const group of ends) {
     group.y = y(group.value);
   }
-  const labels = svg('g', { 'font-size': CHART.nameFont, 'font-family': 'inherit' });
+  const labels = svg('g', { 'font-size': nameFont, 'font-family': 'inherit' });
   const leaders = svg('g', {
     fill: 'none', stroke: CHART.muted, 'stroke-width': 1, 'stroke-opacity': 0.5,
   });
-  // Labels stay clear of the frame: half a line of text inside its top and bottom.
-  const clear = CHART.nameFont / 2 + 2;
-  for (const group of placeLabels(ends, y(yMax) + clear, y(0) - clear, CHART.nameGap)) {
+  // Labels stay clear of the frame: half a line of text inside its top, and above the
+  // ticks at its bottom.
+  const clear = nameFont / 2 + 2;
+  for (const group of placeLabels(ends, y(yMax) + clear, y(0) - clear - 5, CHART.nameGap)) {
     const fromX = x(group.day) + CHART.dot + 3;
     const toX = labelX - 4;
     if (toX - fromX > 10 || Math.abs(group.labelY - group.y) > 3) {
@@ -1009,26 +1075,43 @@ function renderChart() {
   }));
   root.append(labels);
 
-  // The readout under the title: who has how much after the day under the pointer.
+  // Everyone's total after a day, highest first: [{ name, value }].
+  const totals = (day) => lines
+    .map((line) => ({ name: line.name, value: valueAt(line.path, day) }))
+    .filter((one) => one.value !== null)
+    .sort((one, two) => two.value - one.value);
+
+  // The readout under the title, two short lines at most: the day, who leads, and the
+  // highlighted athlete. `day` null: where things stand now.
   const said = (day) => {
-    const nodes = [`${lead(day)}: `];
+    const when = day === null ? (b.phase === 'during' ? 'Now' : 'At the end') : lead(day);
     if (day === 0) {
-      nodes.push(`everyone on ${totalText(0)}.`);
-      return nodes;
+      return [`${when}: everyone on ${totalText(0)}.`];
     }
-    const groups = groupByValue(lines, (line) => {
-      const value = valueAt(line.path, day);
-      return value === null ? null : { value, day };
-    }, mine);
-    groups.forEach((group, index) => {
-      const shown = group.names.slice(0, CHART.namesInReadout);
-      const rest = group.names.length - shown.length;
-      nodes.push(
-        index > 0 ? ' · ' : '',
-        el('b', { class: 'num' }, totalText(group.value)),
-        ` ${shown.join(', ')}${rest ? ` +${rest}` : ''}`);
-    });
+    const all = totals(day ?? lastDay);
+    const first = all.filter((one) => one.value === all[0].value);
+    const nodes = [`${when}: `, first.length > 2 ? `${first.length} athletes`
+      : first.map((one) => one.name).join(' and '), ' ',
+    el('b', { class: 'num' }, totalText(all[0].value))];
+    const own = all.find((one) => one.name === mine);
+    if (own && !first.includes(own)) {
+      nodes.push(` · ${own.name} `, el('b', { class: 'num' }, totalText(own.value)));
+    }
     return nodes;
+  };
+
+  // Every total on the same day, in the list that opens under the chart.
+  const everyone = $('chart-all');
+  const list = (day) => {
+    if (!everyone) {
+      return;
+    }
+    $('chart-all-title').textContent = day === null ? 'Every total now'
+      : day === 0 ? 'Every total at the start' : `Every total, day ${day}`;
+    everyone.replaceChildren(...totals(day ?? lastDay).map((one) => el('li', {
+      class: one.name === mine ? 'picked' : null,
+    }, el('span', { class: 'who' }, one.name),
+    el('b', { class: 'num' }, formatCount(one.value)))));
   };
 
   // Hover, touch or arrow keys: a hairline on the nearest day, a marker on every score
@@ -1064,12 +1147,14 @@ function renderChart() {
       }
     }
     readout.replaceChildren(...said(day));
+    list(day);
   };
   const rest = () => {
     shownDay = null;
     cursor.setAttribute('visibility', 'hidden');
     dots.replaceChildren();
-    readout.replaceChildren(...said(lastDay));
+    readout.replaceChildren(...said(null));
+    list(null);
   };
 
   const hit = svg('rect', {
@@ -1141,7 +1226,7 @@ function renderChart() {
   // finger.
   readout.style.minHeight = '';
   let tallest = 0;
-  for (let day = 0; day <= lastDay; day += 1) {
+  for (const day of [null, ...Array(lastDay + 1).keys()]) {
     readout.replaceChildren(...said(day));
     tallest = Math.max(tallest, readout.offsetHeight);
   }

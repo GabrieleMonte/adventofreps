@@ -64,11 +64,16 @@
 
       <!-- Today is not logged yet -->
       <section id="view-todo" class="stack" hidden>
-        <div class="daymark">
-          <p class="label accent" data-fill="day"></p>
-          <p class="label"><span data-fill="score"></span><br><span data-fill="days"></span></p>
+        <div class="day-head">
+          <div class="daymark">
+            <p class="label accent" data-fill="day"></p>
+            <p class="caption"><span class="accent" data-fill="time-left"></span> left,
+              <span data-fill="zone-time">Central Time</span></p>
+          </div>
+          <h2 class="display" data-fill="hello-today"></h2>
+          <p class="small"><span data-fill="score"></span><br><span class="muted"
+             data-fill="days"></span></p>
         </div>
-        <h2 class="display" data-fill="hello-today"></h2>
         <p class="day-rule" id="todo-rule" data-rule hidden></p>
         <p class="small muted" id="todo-note" hidden></p>
         <p class="small muted" id="todo-bonus" hidden></p>
@@ -84,13 +89,13 @@
             <span id="photo-add-icon"></span><span id="photo-add-text">Add a selfie or photo</span>
           </button>
         </div>
-        <p class="caption muted">Optional. Photos are visible to everyone on the leaderboard.</p>
-
         <p class="notice" id="todo-error" role="alert" hidden></p>
-        <p class="caption muted" id="todo-hint" hidden>Log as you go. The day counts when every
-          target is reached.</p>
-        <p class="small"><span class="accent" data-fill="time-left"></span> left today,
-          <span data-fill="zone-time">Central Time</span>.</p>
+        <div class="stack-s">
+          <p class="caption muted" id="todo-hint" hidden>Log as you go. The day counts when every
+            target is reached.</p>
+          <p class="caption muted">A photo is optional. Everyone can see it on the
+            leaderboard.</p>
+        </div>
 
         <!-- Work outside today's commitment: it scores, but never completes the day -->
         <div id="todo-extra-section" class="stack-s" hidden>
@@ -104,7 +109,7 @@
       <section id="view-done" class="stack" hidden>
         <div class="daymark">
           <p class="label accent" data-fill="day-done"></p>
-          <p class="label" data-fill="days-done"></p>
+          <p class="caption muted" data-fill="days-done"></p>
         </div>
         <h2 class="display pop" data-fill="done-title"></h2>
         <p class="summary" id="done-bonus-earned" hidden></p>
@@ -132,15 +137,17 @@
           <p class="caption muted" style="margin-top:8px">Optional. Photos are visible to everyone
             on the leaderboard.</p>
         </div>
-        <div id="done-note-row" class="stack-s" hidden>
-          <p class="day-note" id="done-note" hidden></p>
-          <p class="small"><button class="linklike" id="note-open" type="button"
-                     aria-haspopup="dialog">Add a note</button></p>
-        </div>
-        <div id="done-song-row" class="stack-s" hidden>
-          <div id="done-song"></div>
-          <p class="small"><button class="linklike" id="song-open" type="button"
-                     aria-haspopup="dialog">Add a song</button></p>
+        <div class="day-extras">
+          <div id="done-note-row" hidden>
+            <p class="day-note" id="done-note" hidden></p>
+            <button class="btn small ghost" id="note-open" type="button"
+                    aria-haspopup="dialog">Add a note</button>
+          </div>
+          <div id="done-song-row" hidden>
+            <div id="done-song"></div>
+            <button class="btn small ghost" id="song-open" type="button"
+                    aria-haspopup="dialog">Add a song</button>
+          </div>
         </div>
         <p class="notice" id="done-error" role="alert" hidden></p>
 
@@ -165,8 +172,12 @@
         </div>
         <p class="small muted" id="moves-target"></p>
 
-        <article class="move" aria-labelledby="heist-title">
-          <h3 id="heist-title">Heist <span class="muted">&middot; once each</span></h3>
+        <div class="moves">
+        <details class="move" id="heist-move">
+          <summary><div>
+            <h3 id="heist-title">Heist <span class="muted">&middot; once each</span></h3>
+            <span class="move-now" id="heist-now"></span>
+          </div></summary>
           <p id="heist-text"></p>
           <div id="heist-meter" class="stack-s" hidden>
             <p class="num" id="heist-count"></p>
@@ -178,10 +189,13 @@
           <ul class="move-picks" id="heist-targets" aria-label="Athletes ranked above you" hidden></ul>
           <ul class="move-list" id="heist-suffered" aria-label="Heists on you" hidden></ul>
           <p class="notice" id="heist-error" role="alert" hidden></p>
-        </article>
+        </details>
 
-        <article class="move" aria-labelledby="duel-title">
-          <h3 id="duel-title">Duels <span class="muted">&middot; both must accept</span></h3>
+        <details class="move" id="duel-move">
+          <summary><div>
+            <h3 id="duel-title">Duels <span class="muted">&middot; both must accept</span></h3>
+            <span class="move-now" id="duel-now"></span>
+          </div></summary>
           <p class="muted" id="duel-text"></p>
           <ul class="move-list" id="duel-incoming" aria-label="Challenges to answer" hidden></ul>
           <ul class="move-list" id="duel-upcoming" aria-label="Your next duels" hidden></ul>
@@ -211,10 +225,13 @@
             <p><button class="linklike small" id="duel-close" type="button">Cancel</button></p>
           </form>
           <ul class="move-list" id="duel-past" aria-label="Past duels" hidden></ul>
-        </article>
+        </details>
 
-        <article class="move" aria-labelledby="wager-title">
-          <h3 id="wager-title">Final wager <span class="muted">&middot; December 31</span></h3>
+        <details class="move" id="wager-move">
+          <summary><div>
+            <h3 id="wager-title">Final wager <span class="muted">&middot; December 31</span></h3>
+            <span class="move-now" id="wager-now"></span>
+          </div></summary>
           <p id="wager-text"></p>
           <div id="wager-meter" class="stack-s" hidden>
             <p class="num" id="wager-count"></p>
@@ -240,7 +257,8 @@
             <p><button class="linklike small" id="wager-close" type="button" hidden>Cancel</button></p>
           </form>
           <p class="notice" id="wager-list-error" role="alert" hidden></p>
-        </article>
+        </details>
+        </div>
       </section>
 
       <!-- The 25 days -->
@@ -248,6 +266,10 @@
         <p class="label">Your 25 days</p>
         <div class="calendar" id="calendar" role="list"></div>
       </section>
+
+      <!-- Settings: commitment, time zone, log-in code, log out -->
+      <div class="settings" id="settings" hidden>
+      <p class="label">Settings</p>
 
       <!-- Change commitment -->
       <section id="change-section" class="stack" hidden>
@@ -301,8 +323,9 @@
         </form>
 
         <p class="small muted" id="pin-saved" hidden>Code saved.</p>
-        <p><button class="linklike small muted" id="log-out" type="button">Log out of this device</button></p>
+        <p><button class="linklike" id="log-out" type="button">Log out of this device</button></p>
       </section>
+      </div>
     </main>
 
     <footer class="foot">

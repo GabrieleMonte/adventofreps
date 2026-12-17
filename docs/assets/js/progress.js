@@ -1,4 +1,4 @@
-// Today's progress on the check-in page: per activity, the count, a hairline bar, the
+// Today's progress on the check-in page: per activity, the count of the target, a bar, the
 // points it has earned today, the quick-add buttons, an "Other amount" field and "Undo".
 // An activity outside the commitment is a row without a target: extra work, which scores.
 
@@ -62,10 +62,11 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
     const fill = el('span', {});
     const points = el('span', { class: 'progress-points num' });
     const double = el('span', { class: 'progress-double', hidden: true }, 'x2 today');
-    const meter = el('div', { class: 'progress-meter' },
-      compact && el('span', { class: 'progress-name' }, activity.name, points, double),
-      el('div', { class: `bar${extra ? ' none' : ''}`, 'aria-hidden': 'true' }, fill),
-      count);
+    const bar = el('div', { class: `bar${extra ? ' none' : ''}`, 'aria-hidden': 'true' }, fill);
+    const meter = compact
+      ? el('div', { class: 'progress-meter' },
+        el('span', { class: 'progress-name' }, activity.name, points, double), bar, count)
+      : el('div', { class: 'progress-meter', hidden: extra }, bar);
 
     // "Other amount": a small number field. A negative number corrects a mistake.
     const input = el('input', {
@@ -124,18 +125,16 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
     const controls = el('div', { class: 'progress-controls' },
       el('div', { class: 'progress-quick' }, quick, otherOpen), other, error, undo);
 
+    // "20 of 30 push-ups": the count carries the target and, in a row with a head, the unit.
     const head = compact ? null : el('div', { class: 'progress-head' },
-      el('span', { html: ICONS[part.key] }).firstChild,
-      extra ? el('span', { class: 'progress-extra-name' }, activity.name)
-        : [el('span', { class: 'value' }, formatValue(part.value)),
-          el('span', { class: 'unit' }, part.unit)],
-      points, double);
+      el('span', { html: ICONS[part.key] }).firstChild, count,
+      el('span', { class: 'progress-earned' }, points, double));
     const item = el('li', {}, head, meter, controls);
     list.append(item);
 
     rows.set(part.key, {
-      activity, target: part.value, item, count, fill, points, double, controls, error, undo,
-      undoText,
+      activity, target: part.value, unit: compact ? '' : ` ${part.unit}`, item, count, fill,
+      points, double, controls, error, undo, undoText,
       buttons: [...quick, otherOpen, addOther, undoButton],
     });
   }
@@ -151,7 +150,7 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
       if (row.count.dataset.total !== total) {
         row.count.dataset.total = total;
         row.count.replaceChildren(el('b', {}, total), row.target === null
-          ? ` ${unitFor(row.activity, done)}` : ` of ${formatValue(row.target)}`);
+          ? ` ${unitFor(row.activity, done)}` : ` of ${formatValue(row.target)}${row.unit}`);
       }
       if (row.target !== null) {
         row.count.classList.toggle('reached', done >= row.target);

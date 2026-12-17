@@ -95,7 +95,7 @@ function show(view) {
   }
   if (view === 'nolink') {
     for (const id of ['moves-section', 'calendar-section', 'change-section', 'tz-section',
-      'pin-section', 'duel-top']) {
+      'pin-section', 'settings', 'duel-top']) {
       if ($(id)) {
         $(id).hidden = true;
       }
@@ -171,6 +171,9 @@ function render({ celebrate = false } = {}) {
 
   // The log-in code can be set or changed by anyone who is logged in.
   $('pin-section').hidden = false;
+  if ($('settings')) {
+    $('settings').hidden = false;
+  }
   $('pin-open').textContent = s.has_pin ? 'Change my 6-digit code' : 'Set my 6-digit code';
 
   if (celebrate) {
