@@ -656,14 +656,17 @@ def _move_event_line(event: Any, yesterday: str) -> str:
 
 def move_lines(person: dict, roster: dict) -> list[str]:
     """The morning lines about the big moves of the athlete, in this order, each only when
-    it applies: the moves of their previous day, today's duel, the challenges to answer, and
-    on December 29 and 30 a reminder to set the final wager to those who have none.
+    it applies: the moves of their previous day, today's duel, the challenges to answer, the
+    Matchmaker's proposals to answer, and on December 29 and 30 a reminder to set the final
+    wager to those who have none.
 
     'Yesterday Lane pulled a heist on you: 800 points.'
     'Today you duel Gab for 200 points: beat your own target day by more than they beat
     theirs.'
     'Gab challenged you to a duel on December 15 for 200 points. Accept or decline on the
     check-in page by the end of December 14.'
+    'The Matchmaker proposes a duel between you and Gab on December 19 for 300 points. Gab
+    said yes. Accept or decline on the check-in page by the end of December 18.'
     'Set your final wager by the end of December 30.'
     """
     clock = local_clock(person)
@@ -681,6 +684,15 @@ def move_lines(person: dict, roster: dict) -> list[str]:
             f'{challenge.other} challenged you to a duel on {_month_day(challenge.day)} for '
             f'{_points(challenge.stake)}. Accept or decline on the check-in page by the end '
             f'of {_month_day(challenge.answer_by)}.'
+        )
+
+    for proposal in moves.proposals:
+        duel = proposal.duel
+        said_yes = f'{duel.other} said yes. ' if proposal.other_accepted else ''
+        lines.append(
+            f'The Matchmaker proposes a duel between you and {duel.other} on '
+            f'{_month_day(duel.day)} for {_points(duel.stake)}. {said_yes}Accept or decline on '
+            f'the check-in page by the end of {_month_day(duel.answer_by)}.'
         )
 
     reminder_days = {_shift(roster['end_date'], -n) for n in WAGER_REMINDER_DAYS_BEFORE_END}

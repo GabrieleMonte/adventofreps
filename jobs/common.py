@@ -20,8 +20,8 @@ each athlete's own day as `today_rule`, null on an ordinary day (see today_rule_
 
 The big moves (heists, duels and the final wager) move points between athletes, so a score
 can go below zero. The roster carries what each athlete's emails say about them: the moves
-of their previous day, today's duel, the challenges to answer, whether a wager is set, and
-the wager's result (see moves_of).
+of their previous day, today's duel, the challenges and the Matchmaker's proposals to
+answer, whether a wager is set, and the wager's result (see moves_of).
 """
 
 from __future__ import annotations
@@ -498,6 +498,14 @@ class Duel:
 
 
 @dataclass(frozen=True)
+class Proposal:
+    """A duel proposed by the Matchmaker that the athlete has not answered."""
+
+    duel: Duel
+    other_accepted: bool    # the other athlete has already said yes
+
+
+@dataclass(frozen=True)
 class WagerResult:
     """The final wager, once the athlete's December 31 is over."""
 
@@ -514,6 +522,7 @@ class Moves:
     incoming: tuple[Duel, ...]
     has_wager: bool | None  # None when the roster does not say
     wager_result: WagerResult | None
+    proposals: tuple[Proposal, ...] = ()
 
 
 def _field_text(value: Any, field: str) -> str:
@@ -575,6 +584,7 @@ def moves_of(person: dict) -> Moves:
                        [{kind: 'duel', other, stake, outcome: 'won' | 'lost' | 'tie', day}]
       today_duel       {other, stake, day} or null
       incoming_duels   [{other, day, stake, answer_by}]
+      duel_proposals   [{other, day, stake, answer_by, other_accepted}]
       has_wager        true or false
       wager_result     {won, amount} or null
     Raises ValueError naming the field ('incoming_duels[0].stake') for a wrong type, an
@@ -620,6 +630,19 @@ def moves_of(person: dict) -> Moves:
         for index, item in enumerate(_field_list(person, 'incoming_duels'))
     )
 
+    proposals = []
+
+    for index, item in enumerate(_field_list(person, 'duel_proposals')):
+        field = f'duel_proposals[{index}]'
+
+        if not isinstance(item.get('other_accepted'), bool):
+            raise ValueError(f"participant field '{field}.other_accepted' must be true or false")
+
+        proposals.append(Proposal(
+            duel=_duel(item, field, challenge=True),
+            other_accepted=item['other_accepted'],
+        ))
+
     has_wager = person.get('has_wager')
 
     if has_wager is not None and not isinstance(has_wager, bool):
@@ -645,6 +668,7 @@ def moves_of(person: dict) -> Moves:
         incoming=incoming,
         has_wager=has_wager,
         wager_result=result,
+        proposals=tuple(proposals),
     )
 
 

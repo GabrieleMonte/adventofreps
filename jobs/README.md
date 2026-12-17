@@ -94,7 +94,9 @@ What `due` prepares for one athlete, in their own time zone:
 - Big moves. The roster carries, per athlete and all optional: `yesterday_moves` (heists
   made or suffered during their previous day, and the result of their duel of that day, or
   of the day before when an opponent far to the west decided it after their 7:00 AM),
-  `today_duel`, `incoming_duels` (challenges to answer), `has_wager` and `wager_result`
+  `today_duel`, `incoming_duels` (challenges to answer), `duel_proposals` (duels proposed
+  by the Matchmaker and not answered yet; `other_accepted` says whether the other athlete
+  has said yes), `has_wager` and `wager_result`
   (once their December 31 is over). A wrong type, empty name, bad date or count is refused
   like a bad score, naming the field (`incoming_duels[0].stake`). A score can be negative
   (a lost duel), and that is accepted.
@@ -103,7 +105,9 @@ What `due` prepares for one athlete, in their own time zone:
   "Your heist on JC took 800 points.", "You won yesterday's duel with Gab: 200 points."
   (lost, or a tie), "Today you duel Gab for 200 points: beat your own target day by more
   than they beat theirs.", "Gab challenged you to a duel on December 15 for 200 points.
-  Accept or decline on the check-in page by the end of December 14.", and on December 29
+  Accept or decline on the check-in page by the end of December 14.", "The Matchmaker
+  proposes a duel between you and Gab on December 19 for 300 points. Gab said yes. Accept or
+  decline on the check-in page by the end of December 18.", and on December 29
   and 30, to those without one, "Set your final wager by the end of December 30."
 - The final-score email gives the points and the place ("1,083 points, 3rd of 10", or "tied
   for 3rd of 10" when another athlete has the same rank), then the days ("21 of 25 days"),

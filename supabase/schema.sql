@@ -224,6 +224,46 @@ create table if not exists public.duels (
 create index if not exists duels_challenger_idx on public.duels (challenger_id, day);
 create index if not exists duels_opponent_idx on public.duels (opponent_id, day);
 
+-- Proposals of the Matchmaker (source 'matchmaker') are duels that nobody asked for: the
+-- columns challenger and opponent are only the two sides. Both must say yes (the two
+-- yes_at), and only then is the status 'accepted'. declined_by is the side that said no.
+-- 'closed': another duel of one of the two was agreed first for that day. side_chance is
+-- the estimated chance of the challenger side, kept to share out the easy duels; internal.
+alter table public.duels add column if not exists source text not null default 'athlete';
+alter table public.duels add column if not exists challenger_yes_at timestamptz;
+alter table public.duels add column if not exists opponent_yes_at timestamptz;
+alter table public.duels add column if not exists declined_by uuid;
+alter table public.duels add column if not exists side_chance numeric(4, 3);
+alter table public.duels drop constraint if exists duels_source_check;
+alter table public.duels add constraint duels_source_check
+  check (source in ('athlete', 'matchmaker'));
+alter table public.duels drop constraint if exists duels_status_check;
+alter table public.duels add constraint duels_status_check
+  check (status in ('pending', 'accepted', 'declined', 'cancelled', 'closed'));
+alter table public.duels drop constraint if exists duels_both_yes_check;
+alter table public.duels add constraint duels_both_yes_check
+  check (source <> 'matchmaker' or status <> 'accepted'
+         or (challenger_yes_at is not null and opponent_yes_at is not null));
+
+-- The rounds of the Matchmaker: one row per duel day. This is the only place where the days
+-- and the stake are set. A round opens at the start of day - 2 (Central) and is made once,
+-- by the first visit or email job after that (aor_open_round), which fills in the rest.
+create table if not exists public.matchmaker_rounds (
+  day      date primary key,                    -- the duel day
+  stake    integer not null default 300 check (stake in (100, 200, 300)),
+  made_at  timestamptz,                         -- null until the round is made
+  athletes integer,                             -- how many could be paired
+  pairs    integer,                             -- how many proposals were made
+  sat_out  uuid,                                -- who was left over, with an odd number
+  tried_at timestamptz,                         -- last failed try, and why it failed
+  problem  text
+);
+
+insert into public.matchmaker_rounds (day)
+values ('2026-12-19'), ('2026-12-21'), ('2026-12-23'), ('2026-12-26'), ('2026-12-28'),
+       ('2026-12-30')
+on conflict (day) do nothing;
+
 -- The final wager: one row per athlete, set or changed until the end of December 30 on the
 -- athlete's own clock. goal is in work points for December 31; amount is the wager in points.
 create table if not exists public.wagers (
@@ -251,17 +291,18 @@ alter table public.day_rules     enable row level security;
 alter table public.heists        enable row level security;
 alter table public.duels         enable row level security;
 alter table public.wagers        enable row level security;
+alter table public.matchmaker_rounds enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
               public.daily_content, public.email_log, public.login_attempts,
               public.timezones, public.progress, public.day_rules, public.heists,
-              public.duels, public.wagers
+              public.duels, public.wagers, public.matchmaker_rounds
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
              public.daily_content, public.email_log, public.login_attempts,
              public.timezones, public.progress, public.day_rules, public.heists,
-             public.duels, public.wagers
+             public.duels, public.wagers, public.matchmaker_rounds
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -633,21 +674,27 @@ as $$
   select greatest(round(coalesce(p_score, 0) / 10.0), 0)::integer
 $$;
 
--- A duel's status as the pages show it: a pending challenge becomes 'expired' once the
--- opponent's day before the duel day is over (the answer window closes at the end of D - 1
--- on the opponent's own clock).
-create or replace function public.aor_duel_status(p_status text, p_opponent uuid, p_day date)
+-- A duel's status as the pages show it: a pending one becomes 'expired' once the answer
+-- window of a side that has not answered is over (the end of D - 1 on their own clock). Only
+-- the opponent answers a challenge; both sides answer a proposal of the Matchmaker.
+drop function if exists public.aor_duel_status(text, uuid, date);
+
+create or replace function public.aor_duel_status(p_duel duels)
 returns text
 language sql stable security definer set search_path = public
 as $$
   select case
-    when p_status = 'pending' and aor_now() >= aor_day_end(p_opponent, p_day - 1) then 'expired'
-    else p_status
+    when p_duel.status = 'pending' and aor_now() >= least(
+      case when p_duel.opponent_yes_at is null
+        then aor_day_end(p_duel.opponent_id, p_duel.day - 1) end,
+      case when p_duel.source = 'matchmaker' and p_duel.challenger_yes_at is null
+        then aor_day_end(p_duel.challenger_id, p_duel.day - 1) end) then 'expired'
+    else p_duel.status
   end
 $$;
 
--- True when the athlete already has a pending (unexpired) or accepted duel on p_day: one
--- duel per person per day.
+-- True when the athlete already has a pending (unexpired) challenge or an accepted duel on
+-- p_day: one duel per person per day. An open proposal of the Matchmaker blocks nothing.
 create or replace function public.aor_duel_busy(p_id uuid, p_day date)
 returns boolean
 language sql stable security definer set search_path = public
@@ -655,7 +702,8 @@ as $$
   select exists (
     select 1 from duels d
     where d.day = p_day and p_id in (d.challenger_id, d.opponent_id)
-      and aor_duel_status(d.status, d.opponent_id, d.day) in ('pending', 'accepted'))
+      and (d.status = 'accepted'
+           or d.source = 'athlete' and aor_duel_status(d) = 'pending'))
 $$;
 
 -- The result of an accepted duel. is_over: the duel day is over for both athletes. Each
@@ -848,6 +896,278 @@ as $$
   where t.today >= f.start_date
 $$;
 
+-- -------------------------------------------------------------------------------------
+-- The Matchmaker: duels proposed to pairs of athletes on the days of matchmaker_rounds. A
+-- fixed formula, the same for everyone: nobody picks the pairs.
+-- -------------------------------------------------------------------------------------
+
+-- The pairs for a duel on p_day, at p_stake points. Everyone who has ever logged work can be
+-- paired, unless they already have a duel that day or their answer window is over. Reads
+-- only; the same data always gives the same pairs.
+--
+-- The chance of each side, from their last 7 finished days: the factor (work / target) of
+-- every day of one is compared with that of every day of the other, close factors counting
+-- as close to even, recent days counting more (0.85 per day back), and the result pulled
+-- towards even as if there were 2 more days at 50%.
+--
+-- The value of a pair = the chance that both say yes x (the overtakes to expect on today's
+-- standings, counting everyone the two would pass or let by, + 3 x how even it is, from 0
+-- to 1), less 3 x (the edge of one side x how much luckier that side was in earlier duels),
+-- less 100 for each earlier meeting. "Says yes" is the share of earlier proposals the
+-- athlete accepted, starting from 1.
+--
+-- Of all the ways to pair everyone, the one with the highest total wins. With an odd number
+-- one athlete sits out (opponent null), never one who sat out more often than another. The
+-- search is exact, so a round has room for 20 athletes (0.06 s on a laptop for 20).
+create or replace function public.aor_match_pairs(p_day date, p_stake integer)
+returns table (side uuid, opponent uuid, side_chance numeric, value integer)
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  c_room   constant integer := 20;
+  c_start  constant timestamptz := clock_timestamp();
+  v_ids    uuid[];          -- the athletes, numbered from 0 in this order
+  v_count  integer;         -- their number, plus the empty seat when it is odd
+  v_lows   integer[];       -- every possible pair, as two bits,
+  v_highs  integer[];
+  v_values integer[];       -- its value x 1000
+  v_chance numeric[];       -- and the chance of its first side
+  v_masks  integer[];       -- sets of athletes still to pair,
+  v_totals integer[];       -- the best total of the pairs made so far for each,
+  v_paths  bigint[];        -- and those pairs: 5 bits for the second side of each
+  v_mask   integer;
+  v_at     integer;
+  i        integer;
+  j        integer;
+begin
+  select array_agg(x.id order by x.created_at, x.id) into v_ids
+  from (
+    select q.id, q.created_at
+    from participants q
+    where exists (select 1 from progress g where g.participant_id = q.id
+                    and (g.miles > 0 or g.pushups > 0 or g.situps > 0))
+      and not aor_duel_busy(q.id, p_day)
+      and aor_now() < aor_day_end(q.id, p_day - 1)
+    order by (select count(*) from matchmaker_rounds r where r.sat_out = q.id) desc,
+             q.created_at, q.id
+    limit c_room
+  ) x;
+
+  if coalesce(cardinality(v_ids), 0) < 2 then
+    return;
+  end if;
+
+  v_count := cardinality(v_ids) + cardinality(v_ids) % 2;
+
+  with scores as materialized (
+    select q.id, aor_score(q.id) as score from participants q
+  ), past as materialized (
+    select d.*, aor_duel_status(d) as now_status from duels d
+    where d.source = 'matchmaker'
+  ), people as materialized (
+    select (u.n - 1)::integer as n, u.id, s.score,
+           (h.yes + 1.0) / (h.asked + 1.0) as says_yes,
+           h.luck,
+           (select count(*) from matchmaker_rounds r where r.sat_out = u.id) as sat_out
+    from unnest(v_ids) with ordinality as u (id, n)
+    join scores s on s.id = u.id
+    cross join lateral (
+      select count(*) filter (where m.yes) as yes,
+             count(*) filter (where m.yes or m.declined_by = u.id
+                              or m.now_status = 'expired') as asked,
+             coalesce(sum(2 * m.chance - 1) filter (where m.status = 'accepted'), 0) as luck
+      from (
+        select d.status, d.now_status, d.declined_by,
+               case when d.challenger_id = u.id then d.challenger_yes_at
+                    else d.opponent_yes_at end is not null as yes,
+               case when d.challenger_id = u.id then d.side_chance
+                    else 1 - d.side_chance end as chance
+        from past d where u.id in (d.challenger_id, d.opponent_id)
+      ) m
+    ) h
+  ), factors as materialized (
+    -- 0.25 is added so that a day off has a logarithm: it counts as far below any day done.
+    select p.n, power(0.85, t.today - 1 - g.day::date)::float8 as weight,
+           ln(0.25 + aor_work_on(p.id, g.day::date)::float8
+              / greatest(aor_target_day(p.id, g.day::date), 1)) as level
+    from people p
+    join participants q on q.id = p.id
+    cross join config f
+    cross join lateral (select aor_local_today(p.id) as today) t
+    cross join lateral generate_series(
+      greatest(coalesce(q.first_day, f.start_date), f.start_date, t.today - 7)::timestamp,
+      (t.today - 1)::timestamp, interval '1 day') as g (day)
+  ), days as (
+    select n, count(*) as days from factors group by n
+  ), chances as materialized (
+    select a.n as i, b.n as j,
+           (sum(a.weight * b.weight / (1 + exp((b.level - a.level) / 0.15)))
+             / sum(a.weight * b.weight) * least(min(da.days), min(db.days)) + 2 * 0.5)
+             / (least(min(da.days), min(db.days)) + 2) as chance
+    from factors a
+    join factors b on a.n < b.n
+    join days da on da.n = a.n
+    join days db on db.n = b.n
+    group by a.n, b.n
+  ), overtakes as (
+    -- For each pair, who changes order with whom if the first side wins, and if it loses.
+    select x.n as i, y.n as j,
+           count(*) filter (where s.id not in (x.id, y.id)
+                              and s.score > x.score and s.score < x.score + p_stake)
+           + count(*) filter (where s.id not in (x.id, y.id)
+                                and s.score < y.score and s.score > y.score - p_stake)
+           + count(*) filter (where s.id = y.id and s.score > x.score
+                                and s.score < x.score + 2 * p_stake) as if_won,
+           count(*) filter (where s.id not in (x.id, y.id)
+                              and s.score > y.score and s.score < y.score + p_stake)
+           + count(*) filter (where s.id not in (x.id, y.id)
+                                and s.score < x.score and s.score > x.score - p_stake)
+           + count(*) filter (where s.id = y.id and s.score < x.score
+                                and s.score > x.score - 2 * p_stake) as if_lost
+    from people x
+    join people y on x.n < y.n
+    cross join scores s
+    group by x.n, y.n
+  ), options as (
+    select x.n as i, y.n as j, round(coalesce(c.chance, 0.5)::numeric, 3) as chance,
+           x.says_yes * y.says_yes * (
+             coalesce(c.chance, 0.5) * o.if_won + (1 - coalesce(c.chance, 0.5)) * o.if_lost
+             + 3 * (1 - abs(2 * coalesce(c.chance, 0.5) - 1)))
+           - 3 * (2 * coalesce(c.chance, 0.5) - 1) * (x.luck - y.luck)
+           - 100 * (
+             select count(*) from duels d
+             where d.status not in ('cancelled', 'closed')
+               and ((d.challenger_id = x.id and d.opponent_id = y.id)
+                    or (d.challenger_id = y.id and d.opponent_id = x.id))) as value
+    from people x
+    join people y on x.n < y.n
+    join overtakes o on o.i = x.n and o.j = y.n
+    left join chances c on c.i = x.n and c.j = y.n
+    union all
+    -- The empty seat, which has the last number.
+    select x.n, v_count - 1, null, -100 * x.sat_out
+    from people x where cardinality(v_ids) % 2 = 1
+  )
+  select array_agg(1 << o.i order by o.i, o.j), array_agg(1 << o.j order by o.i, o.j),
+         array_agg(round(1000 * o.value)::integer order by o.i, o.j),
+         array_agg(o.chance order by o.i, o.j)
+  into v_lows, v_highs, v_values, v_chance
+  from options o;
+
+  -- The lowest athlete still to pair gets each possible partner in turn. Of all the ways to
+  -- reach the same set of athletes left, only the best is kept.
+  v_masks := array[(1 << v_count) - 1];
+  v_totals := array[0];
+  v_paths := array[0];
+
+  for step in 1 .. v_count / 2 loop
+    if clock_timestamp() > c_start + interval '1 second' then
+      raise exception 'matchmaker_too_slow';
+    end if;
+
+    select array_agg(b.mask), array_agg(b.total), array_agg(b.path)
+    into v_masks, v_totals, v_paths
+    from (
+      select distinct on (a.mask) a.mask, a.total, a.path
+      from (
+        select m.mask - w.low - w.high as mask, m.total + w.value as total,
+               m.path * 32 + w.high_at as path
+        from unnest(v_masks, v_totals, v_paths) as m (mask, total, path)
+        join (
+          select o.low, o.high, o.value, 32 - position(b'1' in o.high::bit(32)) as high_at
+          from unnest(v_lows, v_highs, v_values) as o (low, high, value)
+        ) w on w.low = (m.mask & -m.mask) and (m.mask & w.high) <> 0
+      ) a
+      order by a.mask, a.total desc, a.path
+    ) b;
+  end loop;
+
+  -- Read the winning pairs back.
+  v_mask := (1 << v_count) - 1;
+
+  for step in 1 .. v_count / 2 loop
+    i := 0;
+
+    while v_mask & (1 << i) = 0 loop
+      i := i + 1;
+    end loop;
+
+    j := (v_paths[1] >> (5 * (v_count / 2 - step))) & 31;
+    v_mask := v_mask - (1 << i) - (1 << j);
+
+    select o.n into v_at
+    from unnest(v_lows, v_highs) with ordinality as o (low, high, n)
+    where o.low = 1 << i and o.high = 1 << j;
+
+    side := v_ids[i + 1];
+    opponent := v_ids[j + 1];          -- null for the empty seat
+    side_chance := v_chance[v_at];
+    value := v_values[v_at];
+    return next;
+  end loop;
+end
+$$;
+
+-- Makes the round that is open now, if it has not been made yet: there is no scheduler, so
+-- the pages and the email jobs call this (get_me, job_roster). A round opens at the start of
+-- day - 2 and can be made until the end of day - 1, Central; after that it never is. The
+-- lock on its row lets one call make it while the others wait. It never raises: a failure is
+-- written to the round and tried again after 10 minutes.
+create or replace function public.aor_open_round()
+returns void
+language plpgsql security definer set search_path = public set lock_timeout = '500ms'
+as $$
+declare
+  v_today date := aor_today();
+  v_day   date;
+  v_round matchmaker_rounds;
+begin
+  select r.day into v_day
+  from matchmaker_rounds r
+  where r.made_at is null and v_today between r.day - 2 and r.day - 1
+    and (r.tried_at is null or r.tried_at < aor_now() - interval '10 minutes')
+  order by r.day limit 1;
+
+  if v_day is null then
+    return;
+  end if;
+
+  begin
+    select * into v_round from matchmaker_rounds r
+    where r.day = v_day and r.made_at is null for update;
+
+    if v_round.day is null then
+      return;                                   -- made by another call in the meantime
+    end if;
+
+    -- Everyone, so that no duel of that day is agreed while the pairs are being made.
+    perform aor_lock_athletes((select array_agg(q.id) from participants q));
+
+    with made as materialized (
+      select * from aor_match_pairs(v_day, v_round.stake)
+    ), added as (
+      insert into duels (challenger_id, opponent_id, day, stake, source, side_chance,
+                         created_at)
+      select m.side, m.opponent, v_day, v_round.stake, 'matchmaker', m.side_chance, aor_now()
+      from made m where m.opponent is not null
+    )
+    update matchmaker_rounds r
+    set made_at = aor_now(), tried_at = null, problem = null,
+        athletes = (select count(m.side) + count(m.opponent) from made m),
+        pairs = (select count(m.opponent) from made m),
+        sat_out = (select m.side from made m where m.opponent is null)
+    where r.day = v_day;
+  exception
+    when lock_not_available then
+      null;                                     -- busy: the next call makes it
+    when others then
+      update matchmaker_rounds set tried_at = aor_now(), problem = sqlerrm where day = v_day;
+  end;
+exception when others then
+  null;                                         -- for example a read-only transaction
+end
+$$;
+
 -- The big moves of one athlete, as the check-in page reads them (merged into
 -- aor_participant_state). On the athlete's own clock:
 --   public_id          the athlete's own public id
@@ -860,13 +1180,21 @@ $$;
 --                       yet among 'log', 'photo', 'work' (or ['closed'] outside the
 --                       challenge), targets: [{public_id, name, score, take, hit_today}]
 --                       (the athletes ranked above, only when ready)}
---   duels              every duel of the athlete except the challenges still to answer:
+--   duels              every duel of the athlete except the challenges still to answer and
+--                       the open proposals:
 --                       {id, role, opponent: {name, public_id}, day, day_number, stake,
 --                       status (pending, accepted, declined, cancelled, expired), answer_by,
+--                       source (athlete, matchmaker), said_yes (proposals only: the athlete
+--                       had accepted), closed (another duel was agreed for that day),
 --                       result: null, or once over {outcome: won|lost|tie, my_factor,
---                       their_factor, my_work, my_target, their_work, their_target}}
+--                       their_factor, my_work, my_target, their_work, their_target}}.
+--                       Nobody challenged anyone in a proposal: role is 'opponent' for both.
+--                       One that the other side declined, or that was closed, is 'cancelled'.
 --   incoming_duels     pending challenges to answer: {id, challenger: {name, public_id},
 --                       day, day_number, stake, answer_by}
+--   duel_proposals     open proposals of the Matchmaker: {id, opponent: {name, public_id},
+--                       day, day_number, stake, answer_by, accepted (the athlete said yes
+--                       and the other has not answered), other_accepted}
 --   duel_days          the days the athlete can challenge someone for: [{day, day_number}]
 --   wager              {goal, amount (null without a wager), min_goal, max_amount, deadline,
 --                       open (can still be set), locked, work (December 31 work points, once
@@ -961,11 +1289,21 @@ begin
     'duels', coalesce((
       select jsonb_agg(jsonb_build_object(
         'id', d.id,
-        'role', case when d.challenger_id = p_id then 'challenger' else 'opponent' end,
+        'role', case when d.challenger_id = p_id and d.source = 'athlete'
+                     then 'challenger' else 'opponent' end,
         'opponent', jsonb_build_object('name', q.display_name, 'public_id', q.public_id),
         'day', d.day, 'day_number', d.day - v_cfg.start_date + 1, 'stake', d.stake,
-        'status', aor_duel_status(d.status, d.opponent_id, d.day),
+        'status', case
+          when d.status = 'closed'
+            or d.source = 'matchmaker' and d.status = 'declined' and d.declined_by <> p_id
+            then 'cancelled'
+          else aor_duel_status(d) end,
         'answer_by', d.day - 1,
+        'source', d.source,
+        'said_yes', case when d.source = 'matchmaker' then
+          case when d.challenger_id = p_id then d.challenger_yes_at else d.opponent_yes_at end
+            is not null end,
+        'closed', d.status = 'closed',
         'result', case when o.is_over then jsonb_build_object(
           'outcome', case when o.winner_id = p_id then 'won'
                           when o.winner_id is null then 'tie' else 'lost' end,
@@ -989,8 +1327,8 @@ begin
         on q.id = case when d.challenger_id = p_id then d.opponent_id else d.challenger_id end
       left join lateral aor_duel_outcome(d.id) o on true
       where p_id in (d.challenger_id, d.opponent_id)
-        and not (d.opponent_id = p_id
-                 and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending')
+        and not ((d.opponent_id = p_id or d.source = 'matchmaker')
+                 and aor_duel_status(d) = 'pending')
     ), '[]'::jsonb),
     'incoming_duels', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -1000,8 +1338,24 @@ begin
         'answer_by', d.day - 1)
         order by d.day, d.created_at)
       from duels d join participants q on q.id = d.challenger_id
-      where d.opponent_id = p_id
-        and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending'
+      where d.opponent_id = p_id and d.source = 'athlete' and aor_duel_status(d) = 'pending'
+    ), '[]'::jsonb),
+    'duel_proposals', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', d.id,
+        'opponent', jsonb_build_object('name', q.display_name, 'public_id', q.public_id),
+        'day', d.day, 'day_number', d.day - v_cfg.start_date + 1, 'stake', d.stake,
+        'answer_by', d.day - 1,
+        'accepted', case when d.challenger_id = p_id then d.challenger_yes_at
+                         else d.opponent_yes_at end is not null,
+        'other_accepted', case when d.challenger_id = p_id then d.opponent_yes_at
+                               else d.challenger_yes_at end is not null)
+        order by d.day, d.created_at)
+      from duels d
+      join participants q
+        on q.id = case when d.challenger_id = p_id then d.opponent_id else d.challenger_id end
+      where p_id in (d.challenger_id, d.opponent_id) and d.source = 'matchmaker'
+        and aor_duel_status(d) = 'pending'
     ), '[]'::jsonb),
     'duel_days', coalesce((
       select jsonb_agg(jsonb_build_object(
@@ -1232,6 +1586,8 @@ begin
   if v_id is null then
     raise exception 'unknown_token';
   end if;
+
+  perform aor_open_round();
 
   return aor_participant_state(v_id);
 end
@@ -1780,7 +2136,8 @@ $$;
 
 -- Challenge an athlete to a duel on day p_day for a stake of 100, 200 or 300 points. The day
 -- is at least two days after the challenger's own current day and no later than the last
--- day. Neither athlete may already have a pending or accepted duel on that day.
+-- day. Neither athlete may already have a pending challenge or an accepted duel on that day;
+-- an open proposal of the Matchmaker does not count.
 -- Errors: challenge_over, unknown_athlete (no such athlete, or oneself), bad_stake, bad_day,
 -- busy_day.
 create or replace function public.challenge_duel(
@@ -1838,16 +2195,23 @@ begin
 end
 $$;
 
--- Accept (p_accept true) or decline a challenge. Only the opponent can answer, until the end
--- of the day before the duel day on their own clock.
--- Errors: unknown_duel (no such duel, or not theirs to answer), not_pending, too_late.
+-- Accept (p_accept true) or decline a challenge, or a proposal of the Matchmaker. Only the
+-- opponent can answer a challenge. Either side answers a proposal, once; it is accepted when
+-- both have said yes, and a no from either ends it. The window closes at the end of the day
+-- before the duel day on their own clock.
+-- When a duel is agreed, whatever else was still open for one of the two on that day is
+-- closed: one duel per person per day.
+-- Errors: unknown_duel (no such duel, or not theirs to answer), not_pending, too_late,
+-- busy_day.
 create or replace function public.respond_duel(p_token text, p_duel uuid, p_accept boolean)
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_p    participants;
-  v_duel duels;
+  v_p      participants;
+  v_duel   duels;
+  v_pair   uuid[];
+  v_agreed boolean;
 begin
   select * into v_p from participants where token = p_token;
 
@@ -1855,31 +2219,77 @@ begin
     raise exception 'unknown_token';
   end if;
 
-  select * into v_duel from duels where id = p_duel for update;
+  select * into v_duel from duels where id = p_duel;
 
-  if v_duel.id is null or v_duel.opponent_id <> v_p.id then
+  if v_duel.id is null
+     or not (v_duel.opponent_id = v_p.id
+             or v_duel.source = 'matchmaker' and v_duel.challenger_id = v_p.id) then
     raise exception 'unknown_duel';
   end if;
 
-  if v_duel.status <> 'pending' then
+  -- Both athletes first and the duel next, so that two answers for one day take turns.
+  v_pair := array[v_duel.challenger_id, v_duel.opponent_id];
+  perform aor_lock_athletes(v_pair);
+  select * into v_duel from duels where id = p_duel for update;
+
+  if v_duel.id is null then
+    raise exception 'unknown_duel';
+  end if;
+
+  if v_duel.status <> 'pending'
+     or (v_duel.challenger_id = v_p.id and v_duel.challenger_yes_at is not null)
+     or (v_duel.opponent_id = v_p.id and v_duel.opponent_yes_at is not null) then
     raise exception 'not_pending';
   end if;
 
-  if aor_now() >= aor_day_end(v_p.id, v_duel.day - 1) then
+  if aor_duel_status(v_duel) = 'expired' then
     raise exception 'too_late';
   end if;
 
+  if not coalesce(p_accept, false) then
+    update duels
+    set status = 'declined', declined_by = v_p.id, responded_at = aor_now()
+    where id = v_duel.id;
+
+    return aor_participant_state(v_p.id);
+  end if;
+
+  if exists (select 1 from duels d
+             where d.day = v_duel.day and d.status = 'accepted'
+               and (d.challenger_id = any (v_pair) or d.opponent_id = any (v_pair))) then
+    raise exception 'busy_day';
+  end if;
+
+  v_agreed := v_duel.source = 'athlete' or v_duel.challenger_yes_at is not null
+              or v_duel.opponent_yes_at is not null;
+
   update duels
-  set status = case when coalesce(p_accept, false) then 'accepted' else 'declined' end,
-      responded_at = aor_now()
+  set challenger_yes_at = case when source = 'matchmaker' and challenger_id = v_p.id
+                               then aor_now() else challenger_yes_at end,
+      opponent_yes_at = case when source = 'matchmaker' and opponent_id = v_p.id
+                             then aor_now() else opponent_yes_at end,
+      status = case when v_agreed then 'accepted' else status end,
+      responded_at = case when v_agreed then aor_now() end
   where id = v_duel.id;
+
+  -- In the order of their ids, so that two answers closing the same duels do not block
+  -- each other.
+  if v_agreed then
+    update duels set status = 'closed', responded_at = aor_now()
+    where id in (
+      select d.id from duels d
+      where d.day = v_duel.day and d.id <> v_duel.id and aor_duel_status(d) = 'pending'
+        and (d.challenger_id = any (v_pair) or d.opponent_id = any (v_pair))
+      order by d.id for update);
+  end if;
 
   return aor_participant_state(v_p.id);
 end
 $$;
 
--- Take back a challenge that has not been answered yet. Only the challenger can.
--- Errors: unknown_duel, not_pending (answered, cancelled or expired).
+-- Take back a challenge that has not been answered yet. Only the challenger can; nobody can
+-- take back a proposal of the Matchmaker.
+-- Errors: unknown_duel, not_pending (answered, cancelled, closed or expired).
 create or replace function public.cancel_duel(p_token text, p_duel uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -1896,11 +2306,11 @@ begin
 
   select * into v_duel from duels where id = p_duel for update;
 
-  if v_duel.id is null or v_duel.challenger_id <> v_p.id then
+  if v_duel.id is null or v_duel.challenger_id <> v_p.id or v_duel.source <> 'athlete' then
     raise exception 'unknown_duel';
   end if;
 
-  if aor_duel_status(v_duel.status, v_duel.opponent_id, v_duel.day) <> 'pending' then
+  if aor_duel_status(v_duel) <> 'pending' then
     raise exception 'not_pending';
   end if;
 
@@ -2221,6 +2631,8 @@ $$;
 --     7:00 AM of the previous day (an opponent far to the west), so that it is told once.
 --   today_duel: {other, stake, day} for an accepted duel on their current day, or null.
 --   incoming_duels: [{other, day, stake, answer_by}], the challenges still to answer.
+--   duel_proposals: [{other, day, stake, answer_by, other_accepted}], the proposals of the
+--     Matchmaker still to answer.
 --   has_wager: whether a final wager is set.
 --   wager_result: {won, amount, goal} once their December 31 is over, otherwise null.
 -- contents maps each date in use (the athletes' local days and the Central day) to its
@@ -2238,6 +2650,8 @@ begin
   select * into v_cfg from config;
 
   v_today := aor_today();
+
+  perform aor_open_round();
 
   select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at), '[]')
   into v_people
@@ -2323,9 +2737,25 @@ begin
                       'other', q.display_name, 'day', d.day, 'stake', d.stake,
                       'answer_by', d.day - 1) order by d.day, d.created_at)
              from duels d join participants q on q.id = d.challenger_id
-             where d.opponent_id = p.id
-               and aor_duel_status(d.status, d.opponent_id, d.day) = 'pending'
+             where d.opponent_id = p.id and d.source = 'athlete'
+               and aor_duel_status(d) = 'pending'
            ), '[]'::jsonb) as incoming_duels,
+           coalesce((
+             select jsonb_agg(jsonb_build_object(
+                      'other', q.display_name, 'day', d.day, 'stake', d.stake,
+                      'answer_by', d.day - 1,
+                      'other_accepted', case when d.challenger_id = p.id
+                        then d.opponent_yes_at else d.challenger_yes_at end is not null)
+                      order by d.day, d.created_at)
+             from duels d
+             join participants q
+               on q.id = case when d.challenger_id = p.id then d.opponent_id
+                              else d.challenger_id end
+             where p.id in (d.challenger_id, d.opponent_id) and d.source = 'matchmaker'
+               and case when d.challenger_id = p.id then d.challenger_yes_at
+                        else d.opponent_yes_at end is null
+               and aor_duel_status(d) = 'pending'
+           ), '[]'::jsonb) as duel_proposals,
            exists (select 1 from wagers w where w.participant_id = p.id) as has_wager,
            (
              select jsonb_build_object('won', o.won, 'amount', o.amount, 'goal', o.goal)
@@ -2470,11 +2900,12 @@ revoke all on function
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text),
   public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
-  public.aor_heist_take(integer), public.aor_duel_status(text, uuid, date),
+  public.aor_heist_take(integer), public.aor_duel_status(duels),
   public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
   public.aor_factor(integer, integer), public.aor_wager_outcome(uuid),
   public.aor_move_points(uuid), public.aor_moves_state(uuid),
-  public.aor_lock_athletes(uuid[]),
+  public.aor_lock_athletes(uuid[]), public.aor_match_pairs(date, integer),
+  public.aor_open_round(),
   public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
   public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
   public.set_wager(text, integer, integer), public.clear_wager(text)

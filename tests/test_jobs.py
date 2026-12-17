@@ -2015,6 +2015,8 @@ HEIST_MADE = {'kind': 'heist_made', 'other': 'JC', 'amount': 800, 'day': '2026-1
 DUEL_WON = {'kind': 'duel', 'other': 'Gab', 'stake': 200, 'outcome': 'won', 'day': '2026-12-14'}
 TODAY_DUEL = {'other': 'Gab', 'stake': 200, 'day': TODAY}
 CHALLENGE = {'other': 'Gab', 'day': '2026-12-17', 'stake': 200, 'answer_by': '2026-12-16'}
+PROPOSAL = {'other': 'Gab', 'day': '2026-12-19', 'stake': 300, 'answer_by': '2026-12-18',
+            'other_accepted': False}
 
 LINE_SUFFERED = 'Yesterday Lane pulled a heist on you: 800 points.'
 LINE_MADE = 'Your heist on JC took 800 points.'
@@ -2023,6 +2025,9 @@ LINE_TODAY = ('Today you duel Gab for 200 points: beat your own target day by mo
               'beat theirs.')
 LINE_CHALLENGE = ('Gab challenged you to a duel on December 17 for 200 points. Accept or '
                   'decline on the check-in page by the end of December 16.')
+LINE_PROPOSAL = ('The Matchmaker proposes a duel between you and Gab on December 19 for 300 '
+                 'points. Accept or decline on the check-in page by the end of December 18.')
+LINE_PROPOSAL_YES = LINE_PROPOSAL.replace('points. ', 'points. Gab said yes. ')
 LINE_WAGER = 'Set your final wager by the end of December 30.'
 
 
@@ -2070,6 +2075,10 @@ BAD_MOVES = [
     ('incoming_duels', {'incoming_duels': 'Gab'}),
     ('incoming_duels[0].answer_by', {'incoming_duels': [dict(CHALLENGE, answer_by=None)]}),
     ('incoming_duels[0].day', {'incoming_duels': [dict(CHALLENGE, day=20261217)]}),
+    ('duel_proposals', {'duel_proposals': 'Gab'}),
+    ('duel_proposals[0].other_accepted', {'duel_proposals': [dict(PROPOSAL, other_accepted=1)]}),
+    ('duel_proposals[0].stake', {'duel_proposals': [dict(PROPOSAL, stake='300')]}),
+    ('duel_proposals[1].other', {'duel_proposals': [PROPOSAL, dict(PROPOSAL, other='')]}),
     ('has_wager', {'has_wager': 'yes'}),
     ('wager_result', {'wager_result': 1200}),
     ('wager_result.won', {'wager_result': {'won': 1, 'amount': 1200}}),
@@ -2121,6 +2130,22 @@ def test_morning_lines_for_every_move_follow_the_paragraph_in_order():
         assert '!' not in line and '—' not in line
 
     assert len(email.html) < HTML_LIMITS['morning']
+
+
+@pytest.mark.parametrize('accepted, line', [(False, LINE_PROPOSAL), (True, LINE_PROPOSAL_YES)])
+def test_morning_line_for_a_proposal_of_the_matchmaker(accepted, line):
+    somebody = person(1, incoming_duels=[CHALLENGE],
+                      duel_proposals=[dict(PROPOSAL, other_accepted=accepted)])
+
+    assert common.moves_of(somebody).proposals == (
+        common.Proposal(common.Duel('Gab', '2026-12-19', 300, '2026-12-18'), accepted),)
+
+    email = morning_of(somebody)
+
+    # After the challenges, and never worded as one.
+    assert paragraphs(email)[3:5] == [LINE_CHALLENGE, line]
+    assert email.text.count('challenged you') == 1
+    assert '!' not in line and '—' not in line
 
 
 def test_morning_without_moves_has_no_move_line():
@@ -2190,6 +2215,7 @@ def test_the_longest_morning_with_every_move_line_stays_within_the_limits():
                       today_duel=dict(TODAY_DUEL, other='E' * 30),
                       incoming_duels=[dict(CHALLENGE, other='F' * 30),
                                       dict(CHALLENGE, other='G' * 30, day='2026-12-18')],
+                      duel_proposals=[dict(PROPOSAL, other='H' * 30, other_accepted=True)],
                       has_wager=False,
                       **in_zone('Europe/Rome', hour=7, today='2026-12-29', day_number=23))
     email = morning_of(somebody, content=dict(longest, gif_url=GIF_URL))

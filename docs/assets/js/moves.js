@@ -66,7 +66,8 @@ async function act(call, errorId, button = null) {
     return true;
   } catch (error) {
     showText(errorId, error.message);
-    if (['challenge_over', 'not_started', 'wager_locked', 'too_late'].includes(error.code)) {
+    if (['challenge_over', 'not_started', 'wager_locked', 'too_late', 'not_pending']
+      .includes(error.code)) {
       ctx.reload();
     }
     return false;
@@ -208,6 +209,8 @@ function duelItem(d, s) {
 
   if (d.result) {
     line = resultText(d);
+  } else if (d.accepted) {
+    line = `You said yes. Waiting for ${other}.`;      // an open proposal of the Matchmaker
   } else if (d.status === 'pending') {
     line = `Waiting for ${other} to answer, by the end of ${day(d.answer_by)}.`;
     action = el('button', {
@@ -224,6 +227,10 @@ function duelItem(d, s) {
     line = 'Accepted.';
   } else if (d.status === 'declined') {
     line = d.role === 'challenger' ? `${other} declined.` : 'You declined.';
+  } else if (d.closed) {
+    line = 'Off: one of you has another duel that day.';
+  } else if (d.source === 'matchmaker' && (d.status === 'cancelled' || d.said_yes)) {
+    line = 'This duel is off.';
   } else if (d.status === 'cancelled') {
     line = 'Cancelled.';
   } else if (d.status === 'expired') {
@@ -233,25 +240,37 @@ function duelItem(d, s) {
   return el('li', {}, head, el('span', { class: 'move-line' }, line), action);
 }
 
+// What the athlete has to answer: the challenges, then the proposals of the Matchmaker.
+function duelsToAnswer(s) {
+  return [...(s.incoming_duels || []), ...(s.duel_proposals || []).filter((d) => !d.accepted)];
+}
+
+function incomingText(d) {
+  const when = `${formatDate(d.day)} for `;
+  return d.challenger ? `${d.challenger.name} challenges you to a duel on ${when}`
+    : `The Matchmaker: you against ${d.opponent.name} on ${when}`;
+}
+
 function renderDuels(s) {
   const during = s.phase === 'during';
-  const incoming = s.incoming_duels || [];
+  const incoming = duelsToAnswer(s);
   const duels = s.duels || [];
   const live = (d) => !d.result && ['pending', 'accepted'].includes(d.status);
-  const upcoming = duels.filter(live);
+  const upcoming = [...duels.filter(live), ...(s.duel_proposals || []).filter((d) => d.accepted)];
   const past = duels.filter((d) => !live(d)).reverse();
 
   $('duel-text').textContent = during || s.phase === 'before'
     ? 'Pick a day at least two days ahead and a stake. On the day, whoever beats their own '
-      + 'target day by the bigger factor wins the stake from the other.'
+      + 'target day by the bigger factor wins the stake from the other. The Matchmaker also '
+      + 'proposes duels.'
     : '';
   $('duel-text').hidden = !$('duel-text').textContent;
 
   $('duel-incoming').hidden = incoming.length === 0;
   $('duel-incoming').replaceChildren(...incoming.map((d) => el('li', {},
     el('span', { class: 'move-line' },
-      `${d.challenger.name} challenges you to a duel on ${formatDate(d.day)} for `,
-      el('b', {}, formatPoints(d.stake)), '.'),
+      incomingText(d), el('b', {}, formatPoints(d.stake)), '.',
+      d.other_accepted ? ` ${d.opponent.name} said yes.` : ''),
     el('span', { class: 'move-line muted' }, `Answer by the end of ${day(d.answer_by)}.`),
     el('span', { class: 'move-actions' },
       el('button', {
@@ -498,10 +517,11 @@ function heistNow(s) {
 }
 
 function duelNow(s) {
-  const waiting = (s.incoming_duels || []).length;
+  const toAnswer = duelsToAnswer(s);
+  const waiting = toAnswer.length;
   if (waiting) {
-    return { text: waiting === 1 ? '1 challenge to answer' : `${waiting} challenges to answer`,
-      due: true };
+    const kind = toAnswer.every((d) => d.challenger) ? 'challenge' : 'duel';
+    return { text: `${waiting} ${waiting === 1 ? kind : `${kind}s`} to answer`, due: true };
   }
   const agreed = s.duels.filter((d) => d.status === 'accepted' && !d.result);
   const today = agreed.find((d) => d.day === s.today);
@@ -516,7 +536,8 @@ function duelNow(s) {
   if (s.phase === 'after') {
     return { text: 'Over' };
   }
-  const sent = s.duels.filter((d) => d.status === 'pending').length;
+  const sent = s.duels.some((d) => d.status === 'pending')
+    || (s.duel_proposals || []).some((d) => d.accepted);
   return { text: sent ? 'Waiting for an answer' : 'None planned' };
 }
 

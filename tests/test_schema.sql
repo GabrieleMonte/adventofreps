@@ -2596,6 +2596,370 @@ begin
 end
 $$;
 
+-- =====================================================================================
+-- The Matchmaker: rounds made once by the first visit, both sides must accept, one agreed
+-- duel per person per day, and nothing public before that
+-- =====================================================================================
+truncate public.participants cascade;
+update public.matchmaker_rounds
+set made_at = null, athletes = null, pairs = null, sat_out = null, tried_at = null, problem = null;
+
+set role anon;
+select pg_temp.expect_error('select * from public.matchmaker_rounds',
+                            'permission denied for table matchmaker_rounds');
+select pg_temp.expect_error($q$select * from public.aor_match_pairs('2026-12-19', 300)$q$,
+                            'permission denied for function aor_match_pairs');
+select pg_temp.expect_error('select public.aor_open_round()',
+                            'permission denied for function aor_open_round');
+reset role;
+
+do $$
+begin
+  assert (select array_agg(day order by day) from matchmaker_rounds)
+    = array['2026-12-19', '2026-12-21', '2026-12-23', '2026-12-26', '2026-12-28',
+            '2026-12-30']::date[], 'the six days, none of them December 24, 25 or 31';
+  assert (select bool_and(stake = 300) from matchmaker_rounds), 'always 300 points';
+end
+$$;
+
+-- Seven athletes with work (Ren in Italy, Pia on the Pacific coast), one who never logged
+-- and one who only took back what was logged.
+select pg_temp.set_clock('2026-12-07 12:00');
+select sign_up('amy@example.com', 'Amy', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('ben@example.com', 'Ben', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('cal@example.com', 'Cal', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('dot@example.com', 'Dot', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('eli@example.com', 'Eli', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('ren@example.com', 'Ren', 1, null, null, null, 'Europe/Rome') is null;
+select sign_up('pia@example.com', 'Pia', 1, null, null, null, 'America/Los_Angeles') is null;
+select sign_up('nil@example.com', 'Nil', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('zed@example.com', 'Zed', 1, null, null, null, 'America/Chicago') is null;
+
+insert into public.progress (participant_id, day, miles)
+select p.id, d.day::date, w.miles
+from (values ('amy', 1.0), ('ben', 1.1), ('cal', 1.2), ('dot', 2.0), ('eli', 2.1), ('ren', 1.0),
+             ('pia', 4.0), ('zed', 0.0)) as w (name, miles)
+join public.participants p on p.email = w.name || '@example.com'
+cross join generate_series(timestamp '2026-12-10', timestamp '2026-12-16', '1 day') as d (day);
+
+-- The open proposal of an athlete for a day: {id, opponent, accepted, ...}, or null.
+create or replace function pg_temp.proposal_of(p_email text, p_day date) returns jsonb
+language sql as $$
+  select x from jsonb_array_elements(
+    public.aor_participant_state((select id from public.participants where email = p_email))
+      ->'duel_proposals') x
+  where (x->>'day')::date = p_day
+$$;
+
+-- A proposal made by hand, to test the answers on a known pair.
+create or replace function pg_temp.propose(p_side text, p_opponent text, p_day date) returns uuid
+language sql as $$
+  insert into public.duels (challenger_id, opponent_id, day, stake, source, side_chance,
+                            created_at)
+  select a.id, b.id, p_day, 300, 'matchmaker', 0.5, public.aor_now()
+  from public.participants a, public.participants b
+  where a.email = p_side and b.email = p_opponent
+  returning id
+$$;
+
+-- One minute before the round of December 19 opens, and one second after.
+select pg_temp.set_clock('2026-12-16 23:59');
+
+do $$
+declare
+  r jsonb;
+  m matchmaker_rounds;
+begin
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  perform job_roster();
+  assert not exists (select 1 from duels), 'nothing before the round opens';
+
+  -- The same pairs whoever asks, and how often: no chance is involved.
+  assert (select jsonb_agg(to_jsonb(x)) from aor_match_pairs('2026-12-19', 300) x)
+       = (select jsonb_agg(to_jsonb(x)) from aor_match_pairs('2026-12-19', 300) x), 'the same';
+  assert (select count(side) + count(opponent) from aor_match_pairs('2026-12-19', 300)) = 7,
+    'everyone with work is there once, and nobody else';
+
+  perform pg_temp.set_clock('2026-12-17 00:00:01');
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  select * into m from matchmaker_rounds where day = '2026-12-19';
+  assert m.made_at is not null and m.athletes = 7 and m.pairs = 3 and m.sat_out is not null
+    and m.problem is null, 'the first visit makes the round';
+  assert (select count(*) from duels) = 3
+    and (select bool_and(source = 'matchmaker' and status = 'pending' and stake = 300
+                         and day = '2026-12-19') from duels), 'three proposals';
+  assert (select count(distinct w.id) from duels d
+          cross join unnest(array[d.challenger_id, d.opponent_id]) as w (id)) = 6,
+    'six different people';
+  assert not exists (
+    select 1 from duels d join participants q on q.id in (d.challenger_id, d.opponent_id)
+    where q.email in ('nil@example.com', 'zed@example.com')), 'only people who logged work';
+
+  perform get_me(pg_temp.token_of('ben@example.com'));
+  r := job_roster();
+  assert (select count(*) from duels) = 3, 'made once';
+  assert (select count(*) from matchmaker_rounds where made_at is not null) = 1,
+    'the later rounds are not open yet';
+
+  -- The emails: a proposal to answer, not a challenge.
+  assert (select count(*) from jsonb_array_elements(r->'participants') p
+          where jsonb_array_length(p->'duel_proposals') = 1
+            and p->'incoming_duels' = '[]'::jsonb) = 6, 'six athletes have one to answer';
+  assert (select p->'duel_proposals'->0 from jsonb_array_elements(r->'participants') p
+          where jsonb_array_length(p->'duel_proposals') = 1 limit 1)
+    @> '{"day": "2026-12-19", "stake": 300, "answer_by": "2026-12-18",
+         "other_accepted": false}'::jsonb, 'what the email says';
+
+  -- The public never sees it.
+  assert leaderboard()->'moves' = '[]'::jsonb and leaderboard()::text not like '%atchmaker%',
+    'not on the leaderboard';
+end
+$$;
+
+-- A read-only call, a failure and a round that is past its time never get in the way.
+update public.matchmaker_rounds set made_at = null where day = '2026-12-19';
+delete from public.duels;
+begin read only;
+select get_me(pg_temp.token_of('amy@example.com')) is null;
+commit;
+
+begin;
+create or replace function public.aor_match_pairs(p_day date, p_stake integer)
+returns table (side uuid, opponent uuid, side_chance numeric, value integer)
+language plpgsql stable as $$ begin raise exception 'broken'; end $$;
+
+do $$
+begin
+  assert get_me(pg_temp.token_of('amy@example.com'))->>'name' = 'Amy', 'the page still works';
+  assert jsonb_array_length(job_roster()->'participants') = 9, 'and so do the emails';
+  assert (select made_at is null and problem = 'broken' and tried_at is not null
+          from matchmaker_rounds where day = '2026-12-19'), 'the reason is kept';
+  assert log_progress(pg_temp.token_of('amy@example.com'), 'miles', 1)->>'name' = 'Amy',
+    'and logging';
+end
+$$;
+rollback;
+
+do $$
+begin
+  -- A failed round is tried again after 10 minutes, not before.
+  update matchmaker_rounds set tried_at = aor_now() where day = '2026-12-19';
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  assert not exists (select 1 from duels), 'not straight away';
+  perform pg_temp.set_clock('2026-12-17 00:11');
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  assert (select count(*) from duels) = 3, 'ten minutes later';
+
+  -- Never on the duel day or after it.
+  delete from duels;
+  update matchmaker_rounds set made_at = null where day = '2026-12-19';
+  perform pg_temp.set_clock('2026-12-19 00:00:01');
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  assert (select made_at is null from matchmaker_rounds where day = '2026-12-19')
+    and not exists (select 1 from duels where day = '2026-12-19'), 'too late for December 19';
+  assert (select made_at is not null from matchmaker_rounds where day = '2026-12-21'),
+    'the round of December 21 is open by then';
+
+  -- A round with nobody to pair is recorded all the same.
+  delete from duels;
+  update matchmaker_rounds set made_at = null, pairs = null where day = '2026-12-21';
+  insert into duels (challenger_id, opponent_id, day, stake, status)
+  select a.id, b.id, '2026-12-21', 100, s.status
+  from (values ('amy', 'ben', 'accepted'), ('cal', 'dot', 'pending'), ('eli', 'ren', 'pending'))
+         as s (one, two, status)
+  join participants a on a.email = s.one || '@example.com'
+  join participants b on b.email = s.two || '@example.com';
+  perform get_me(pg_temp.token_of('amy@example.com'));
+  assert (select made_at is not null and pairs = 0 and athletes = 0 from matchmaker_rounds
+          where day = '2026-12-21'), 'Pia alone has nobody to meet';
+  assert (select count(*) from duels where source = 'matchmaker') = 0, 'and no proposal';
+end
+$$;
+
+-- ---- Answers ----
+select pg_temp.set_clock('2026-12-17 12:00');
+delete from public.duels;
+update public.matchmaker_rounds set made_at = public.aor_now();
+
+do $$
+declare
+  ta text := pg_temp.token_of('amy@example.com');
+  tb text := pg_temp.token_of('ben@example.com');
+  tc text := pg_temp.token_of('cal@example.com');
+  td text := pg_temp.token_of('dot@example.com');
+  m  uuid;
+  n  uuid;
+  c  uuid;
+  s  jsonb;
+begin
+  -- Amy says yes: not agreed yet, and nobody else can see or touch it.
+  m := pg_temp.propose('amy@example.com', 'ben@example.com', '2026-12-19');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tc, m),
+                               'unknown_duel');
+  perform pg_temp.expect_error(format('select cancel_duel(%L, %L)', ta, m), 'unknown_duel');
+  s := respond_duel(ta, m, true);
+  assert (select status from duels where id = m) = 'pending', 'one yes is not enough';
+  assert s->'duel_proposals'->0 @> '{"accepted": true, "other_accepted": false,
+    "opponent": {"name": "Ben"}}'::jsonb and s->'duels' = '[]'::jsonb, 'Amy waits for Ben';
+  assert pg_temp.proposal_of('ben@example.com', '2026-12-19') @> '{"accepted": false,
+    "other_accepted": true, "opponent": {"name": "Amy"}}'::jsonb, 'Ben reads that Amy said yes';
+  assert pg_temp.in_roster(job_roster(), 'amy@example.com')->'duel_proposals' = '[]'::jsonb
+    and (pg_temp.in_roster(job_roster(), 'ben@example.com')
+         ->'duel_proposals'->0->>'other_accepted')::boolean, 'and so does the email';
+  assert leaderboard()->'moves' = '[]'::jsonb, 'still not public';
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, false)', ta, m),
+                               'not_pending');
+
+  -- An open proposal, even one already accepted, does not stop a challenge for that day.
+  assert s->'duel_days' @> '[{"day": "2026-12-19"}]'::jsonb, 'the day is still free';
+  s := challenge_duel(ta, pg_temp.pid_of('cal@example.com'), '2026-12-19', 100);
+  c := pg_temp.duel_id('amy@example.com', 'cal@example.com', '2026-12-19');
+
+  -- Ben says yes: agreed, public, and what was open for the two on that day is closed.
+  n := pg_temp.propose('dot@example.com', 'ben@example.com', '2026-12-19');
+  s := respond_duel(tb, m, true);
+  assert pg_temp.duel_in(s, 'Amy', '2026-12-19') @> '{"status": "accepted", "role": "opponent",
+    "source": "matchmaker", "said_yes": true, "closed": false}'::jsonb, 'agreed';
+  assert (select array_agg(status order by status) from duels where id in (c, n))
+    = array['closed', 'closed'], 'the challenge to Cal and the other proposal are closed';
+  assert pg_temp.duel_in(get_me(ta), 'Cal', '2026-12-19') @> '{"status": "cancelled",
+    "closed": true, "role": "challenger", "source": "athlete", "said_yes": null}'::jsonb,
+    'as the pages read it';
+  assert get_me(tc)->'incoming_duels' = '[]'::jsonb and get_me(td)->'duel_proposals' = '[]'::jsonb,
+    'nothing left to answer';
+  assert jsonb_array_length(leaderboard()->'moves') = 1
+    and leaderboard()->'moves'->0->>'kind' = 'duel', 'the agreed duel is public';
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tc, c), 'not_pending');
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-19', 100)$q$, tc,
+           pg_temp.pid_of('ben@example.com')), 'busy_day');
+
+  -- A proposal left open by accident cannot give anyone a second duel that day.
+  n := pg_temp.propose('cal@example.com', 'ben@example.com', '2026-12-19');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tc, n), 'busy_day');
+  delete from duels where id = n;
+
+  -- A no from either side ends it. Only the one who said it reads "declined".
+  m := pg_temp.propose('cal@example.com', 'dot@example.com', '2026-12-21');
+  perform respond_duel(td, m, true);
+  s := respond_duel(tc, m, false);
+  assert pg_temp.duel_in(s, 'Dot', '2026-12-21') @> '{"status": "declined",
+    "role": "opponent", "said_yes": false}'::jsonb, 'Cal declined';
+  assert pg_temp.duel_in(get_me(td), 'Cal', '2026-12-21') @> '{"status": "cancelled",
+    "said_yes": true, "closed": false}'::jsonb and get_me(td)::text not like '%declined%',
+    'Dot only learns that it is off';
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', td, m), 'not_pending');
+  assert jsonb_array_length(leaderboard()->'moves') = 1, 'a no is never public';
+
+  -- A challenge that is accepted closes the proposal for the same day, without a word of it
+  -- in the challenge itself.
+  m := pg_temp.propose('cal@example.com', 'dot@example.com', '2026-12-23');
+  perform respond_duel(td, m, true);
+  perform challenge_duel(ta, pg_temp.pid_of('cal@example.com'), '2026-12-23', 200);
+  s := respond_duel(tc, pg_temp.duel_id('amy@example.com', 'cal@example.com', '2026-12-23'),
+                    true);
+  assert s->'duel_proposals' = '[]'::jsonb
+    and pg_temp.duel_in(s, 'Amy', '2026-12-23')->>'status' = 'accepted'
+    and pg_temp.duel_in(get_me(td), 'Cal', '2026-12-23') @> '{"status": "cancelled",
+      "closed": true, "said_yes": true}'::jsonb, 'the first duel agreed counts';
+end
+$$;
+
+-- Each side has until the end of December 18 on their own clock: 17:00 Central for Ren, 2:00
+-- on December 19 for Pia.
+do $$
+declare
+  tr text := pg_temp.token_of('ren@example.com');
+  tp text := pg_temp.token_of('pia@example.com');
+  te text := pg_temp.token_of('eli@example.com');
+  a  uuid := pg_temp.propose('ren@example.com', 'pia@example.com', '2026-12-19');
+  b  uuid;
+begin
+  perform respond_duel(tr, a, true);
+  perform pg_temp.set_clock('2026-12-19 01:59');
+  assert pg_temp.proposal_of('ren@example.com', '2026-12-19')->>'accepted' = 'true',
+    'Ren answered in time, and Pia still can';
+  perform pg_temp.set_clock('2026-12-19 02:00:01');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', tp, a), 'too_late');
+  assert pg_temp.duel_in(get_me(tr), 'Pia', '2026-12-19') @> '{"status": "expired",
+    "said_yes": true}'::jsonb and pg_temp.duel_in(get_me(tp), 'Ren', '2026-12-19')
+      @> '{"status": "expired", "said_yes": false}'::jsonb, 'it ran out';
+
+  -- Once the first side has missed it, the other cannot say yes to nothing.
+  b := pg_temp.propose('ren@example.com', 'eli@example.com', '2026-12-21');
+  perform pg_temp.set_clock('2026-12-20 17:00:01');
+  perform pg_temp.expect_error(format('select respond_duel(%L, %L, true)', te, b), 'too_late');
+end
+$$;
+
+-- The duel of Amy and Ben moves 300 points like any other.
+do $$
+declare
+  v_amy integer := aor_score((select id from participants where email = 'amy@example.com'));
+begin
+  perform pg_temp.set_clock('2026-12-20 12:00');
+  insert into progress (participant_id, day, miles)
+  select id, '2026-12-19', 2 from participants where email = 'amy@example.com';
+  assert pg_temp.duel_in(get_me(pg_temp.token_of('amy@example.com')), 'Ben', '2026-12-19')
+    ->'result'->>'outcome' = 'won', 'Amy won';
+  assert aor_score((select id from participants where email = 'amy@example.com'))
+    = aor_day_score(1, 0, 0) * 7 + aor_day_score(2, 0, 0) + 300, 'work plus the stake';
+end
+$$;
+
+-- ---- The pairs over several rounds: no repeats, and nobody sits out twice before the others ----
+delete from public.duels;
+delete from public.progress where day > '2026-12-16';
+update public.matchmaker_rounds set made_at = null, sat_out = null, pairs = null;
+
+do $$
+declare
+  v_day date;
+begin
+  for v_day in select day from matchmaker_rounds order by day loop
+    perform pg_temp.set_clock((v_day - 2)::timestamp + interval '9 hours');
+    perform get_me(pg_temp.token_of('amy@example.com'));
+    update duels set status = 'accepted', challenger_yes_at = aor_now(),
+                     opponent_yes_at = aor_now(), responded_at = aor_now()
+    where day = v_day;
+  end loop;
+
+  assert (select count(*) from duels) = 18, 'three duels in each of the six rounds';
+  assert (select count(distinct (least(challenger_id, opponent_id),
+                                 greatest(challenger_id, opponent_id))) from duels) = 18,
+    'no two people meet twice';
+  assert (select count(distinct sat_out) from matchmaker_rounds) = 6,
+    'a different person sits out each time';
+end
+$$;
+
+-- The search finds the best total: with four athletes and two ways to even things out, the
+-- even pairs win over the lopsided ones.
+delete from public.duels;
+delete from public.progress
+where participant_id in (select id from public.participants
+                         where email not in ('amy@example.com', 'cal@example.com',
+                                             'pia@example.com', 'dot@example.com'));
+update public.progress set miles = 1 where participant_id in (
+  select id from public.participants where email in ('amy@example.com', 'cal@example.com'));
+update public.progress set miles = 4 where participant_id in (
+  select id from public.participants where email in ('pia@example.com', 'dot@example.com'));
+update public.matchmaker_rounds set made_at = null, sat_out = null;
+select pg_temp.set_clock('2026-12-17 09:00');
+
+do $$
+begin
+  assert (select array_agg(a.display_name || ' ' || b.display_name order by a.display_name)
+          from aor_match_pairs('2026-12-19', 300) m
+          join participants a on a.id = m.side join participants b on b.id = m.opponent)
+    = array['Amy Cal', 'Dot Pia'], 'like with like';
+  assert (select bool_and(side_chance = 0.5) from aor_match_pairs('2026-12-19', 300)),
+    'even odds';
+end
+$$;
+
+update public.matchmaker_rounds
+set made_at = null, athletes = null, pairs = null, sat_out = null, tried_at = null, problem = null;
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 truncate public.daily_content;

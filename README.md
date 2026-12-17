@@ -24,6 +24,16 @@ December 31. They never change days, streaks or bonuses; see `docs/scoring.html`
 A duel challenge opens full screen on the check-in page and the leaderboard until it is
 answered, and the check-in page shows a card on the day of a duel (`duel-prompt.js`).
 
+The Matchmaker proposes 300-point duels for December 19, 21, 23, 26, 28 and 30 to everyone who
+has ever logged work; a proposal is on only if both accept by the end of the day before. The
+days and the stake are the rows of `matchmaker_rounds` and the pairs come from a fixed formula
+(`aor_match_pairs`, explained above the function): even odds from the last 7 days, the most
+places changed at that stake, everyone paired, no repeats. Nothing is scheduled: the first
+visit (`get_me`) or email job after the start of the day two days before makes the round, once
+(`aor_open_round`). `select * from matchmaker_rounds` shows what was made and any problem;
+`select * from aor_match_pairs('2026-12-21', 300)` previews pairs without making them. An
+unanswered or declined proposal is visible only to its two people.
+
 Live site: https://gabrielemontefalcone.com/adventofreps/
 
 ## How it fits together

@@ -1,8 +1,9 @@
-// Duels, where nobody can miss them. On top of the page: each challenge to answer, the
-// answers to the athlete's own challenges (told once) and the first look at a duel day. At
-// the top of the check-in page: a banner while a challenge waits, a card on the day of a
-// duel and a quiet line the day before. The list under "Big moves" (moves.js) stays as it
-// is. Both pages load this module on their own and work the same without it.
+// Duels, where nobody can miss them. On top of the page: each challenge and each proposal of
+// the Matchmaker to answer, what became of the athlete's own challenges and of the proposals
+// they accepted (told once) and the first look at a duel day. At the top of the check-in
+// page: a banner while an answer is due, a card on the day of a duel and a quiet line the
+// day before. The list under "Big moves" (moves.js) stays as it is. Both pages load this
+// module on their own and work the same without it.
 
 import { api, storedToken } from './api.js';
 import { todayFactor } from './moves.js';
@@ -18,7 +19,7 @@ const TOLD_MAX = 200;        // most entries kept
 const LATER_KEY = 'aor_duel_later';   // sessionStorage: when "Decide later" was last tapped
 
 // The codes that mean a challenge can no longer be answered.
-const CLOSED_CODES = ['not_pending', 'too_late', 'unknown_duel'];
+const CLOSED_CODES = ['not_pending', 'too_late', 'unknown_duel', 'busy_day'];
 
 const TYPING = 'textarea, select, input:not([type="checkbox"]):not([type="radio"])'
   + ':not([type="range"]):not([type="button"]):not([type="submit"])';
@@ -93,9 +94,19 @@ function dayAfter(iso) {
   return date.toISOString().slice(0, 10);
 }
 
-// The challenges still to answer, soonest first.
-function challenges(s) {
-  return (s.incoming_duels || []).filter((d) => !answered.has(d.id) && d.answer_by >= s.today);
+// What is still to answer: the challenges, then the proposals of the Matchmaker, each
+// soonest first. A challenge names its challenger, a proposal its opponent.
+function toAnswer(s) {
+  return [...(s.incoming_duels || []), ...(s.duel_proposals || []).filter((d) => !d.accepted)]
+    .filter((d) => !answered.has(d.id) && d.answer_by >= s.today);
+}
+
+function isProposal(duel) {
+  return !duel.challenger;
+}
+
+function otherName(duel) {
+  return (duel.challenger || duel.opponent).name;
 }
 
 // The accepted duel on this day, if any: there is one a day at most.
@@ -104,12 +115,21 @@ function duelOn(s, day) {
     || null;
 }
 
-// Answers to the athlete's own challenges that this device has not told yet. A duel that is
-// on today has its own step.
+// An accepted proposal that came to nothing: the other side said no or did not answer, or
+// another duel was agreed for that day. A challenge can only end in the last way.
+function isOff(d) {
+  return d.source === 'matchmaker'
+    ? d.said_yes && ['cancelled', 'expired'].includes(d.status) : Boolean(d.closed);
+}
+
+// Answers to the athlete's own challenges, and the end of the proposals they accepted, that
+// this device has not told yet. A duel that is on today has its own step.
 function news(s) {
-  return (s.duels || []).filter((d) => d.role === 'challenger' && !told.has(`answer:${d.id}`)
+  return (s.duels || []).filter((d) => !told.has(`answer:${d.id}`)
+    && (d.role === 'challenger' || d.source === 'matchmaker')
     && ((d.status === 'accepted' && d.day > s.today)
-      || (d.status === 'declined' && d.day >= s.today)));
+      || (d.status === 'declined' && d.role === 'challenger' && d.day >= s.today)
+      || (isOff(d) && d.day >= s.today)));
 }
 
 // The next step to show, or null.
@@ -118,7 +138,7 @@ function nextStep() {
   if (!s) {
     return null;
   }
-  const duel = challenges(s).find((d) => !later.has(d.id));
+  const duel = toAnswer(s).find((d) => !later.has(d.id));
   if (duel) {
     return { kind: 'ask', duel };
   }
@@ -198,7 +218,8 @@ function factList(rows) {
 // "Done", or the way to the next step when there is one.
 function onward() {
   const next = nextStep();
-  const text = next && next.kind === 'ask' ? 'Next challenge' : next ? 'Next' : 'Done';
+  const isChallenge = next && next.kind === 'ask' && !isProposal(next.duel);
+  const text = isChallenge ? 'Next challenge' : next ? 'Next' : 'Done';
   return stepButton({ class: 'btn block' }, text, () => {
     const step = nextStep();
     if (step) {
@@ -219,24 +240,29 @@ function show(step) {
   }
 }
 
-// A challenge to answer. One tap on either button answers it.
+// A challenge or a proposal to answer. One tap on either button answers it.
 function showChallenge(step) {
   const s = ctx.state();
   const d = step.duel;
-  const waiting = challenges(s).length;
+  const proposed = isProposal(d);
+  const waiting = toAnswer(s).length;
   const isTomorrow = d.day === dayAfter(s.today);
 
   present(step, {
-    label: 'Duel challenge',
+    label: proposed ? 'The Matchmaker' : 'Duel challenge',
     note: waiting > 1 ? `${waiting} to answer` : '',
-    title: `${d.challenger.name} challenges you to a duel.`,
-    facts: factList([
+    title: proposed ? `${s.name}, you against ${otherName(d)} ${onDay(d, s)}.`
+      : `${otherName(d)} challenges you to a duel.`,
+    facts: [proposed && d.other_accepted
+      && el('p', { class: 'duel-yes' }, `${otherName(d)} said yes.`),
+    factList([
       ['Day', isTomorrow ? `Tomorrow, ${formatDate(d.day, false)}` : formatDate(d.day)],
       ['Stake', el('b', {}, formatPoints(d.stake))],
       ['Answer by', d.answer_by === s.today ? 'The end of today'
         : `The end of ${formatDate(d.answer_by)}`],
-    ]),
-    text: el('p', {}, 'Whoever beats their own daily target by the bigger factor that day takes '
+    ])],
+    text: el('p', {}, proposed ? bothMustAccept(d) : '',
+      'Whoever beats their own daily target by the bigger factor that day takes '
       + `${formatPoints(d.stake)} from the other.`),
     actions: [
       el('p', { class: 'notice', id: 'duel-prompt-error', role: 'alert', hidden: true }),
@@ -249,6 +275,16 @@ function showChallenge(step) {
       stepButton({ class: 'linklike small duel-later' }, 'Decide later', leave),
     ],
   });
+}
+
+// "on Saturday", or "tomorrow".
+function onDay(d, s) {
+  return d.day === dayAfter(s.today) ? 'tomorrow' : `on ${formatDate(d.day).split(',')[0]}`;
+}
+
+function bothMustAccept(d) {
+  return d.other_accepted ? 'The Matchmaker proposes this duel. If you accept too, it is on. '
+    : 'The Matchmaker proposes this duel. It is on only if you both accept. ';
 }
 
 async function answer(duel, accept, button) {
@@ -294,7 +330,8 @@ async function answer(duel, accept, button) {
   } else if (closed) {
     // A first try that got through without its reply counts as answered.
     const now = knownDuel(duel.id);
-    if (now && now.status === (accept ? 'accepted' : 'declined')) {
+    if ((now && now.status === (accept ? 'accepted' : 'declined'))
+      || (accept && isWaiting(duel.id))) {
       showAnswered(duel, accept);
     } else {
       showClosed(duel, problem.message);
@@ -311,14 +348,29 @@ async function answer(duel, accept, button) {
 }
 
 function showAnswered(duel, accept) {
-  const { name } = duel.challenger;
+  const name = otherName(duel);
+  if (isProposal(duel) && accept && isWaiting(duel.id)) {
+    present({ kind: 'said', duel }, {
+      label: 'You said yes',
+      title: `You are in. Waiting for ${name}.`,
+      text: el('p', {}, `If ${name} says yes too, you duel on ${formatDate(duel.day)} for `
+        + `${formatPoints(duel.stake)}. You will be told here.`),
+      actions: [onward()],
+    });
+    return;
+  }
+  if (isProposal(duel)) {
+    // Said here and now: not told again as news.
+    rememberTold([`answer:${duel.id}`]);
+  }
   present({ kind: 'said', duel }, {
     label: accept ? 'Duel accepted' : 'Duel declined',
     title: accept ? 'It is on.' : 'You declined.',
     text: el('p', {}, accept
       ? `You duel ${name} on ${formatDate(duel.day)} for ${formatPoints(duel.stake)}. Your `
         + 'check-in page will remind you on the day.'
-      : `There is no duel and no points move. ${name} will see your answer.`),
+      : 'There is no duel and no points move.'
+        + (isProposal(duel) ? '' : ` ${name} will see your answer.`)),
     actions: [onward()],
   });
 }
@@ -327,43 +379,87 @@ function knownDuel(id) {
   return ((ctx.state() || {}).duels || []).find((d) => d.id === id) || null;
 }
 
+// True while a proposal the athlete accepted waits for the other side.
+function isWaiting(id) {
+  return ((ctx.state() || {}).duel_proposals || []).some((d) => d.id === id && d.accepted);
+}
+
+function offText(d) {
+  return d.closed ? `One of you has another duel on ${formatDate(d.day)}. No points move.`
+    : `You do not duel on ${formatDate(d.day)} and no points move.`;
+}
+
 // A challenge that was settled elsewhere or ran out, in the words of its present status.
 function showClosed(duel, fallback) {
-  const { name } = duel.challenger;
+  const name = otherName(duel);
+  const proposed = isProposal(duel);
   const now = knownDuel(duel.id);
   const status = now ? now.status : '';
-  let title = 'This challenge is closed.';
+  let title = proposed ? 'This duel is closed.' : 'This challenge is closed.';
   let text = fallback || 'It can no longer be answered.';
 
   if (status === 'accepted' || status === 'declined') {
     title = 'Already answered.';
-    text = `You have already ${status} this challenge from ${name}.`;
+    text = proposed ? `You have already ${status} this duel with ${name}.`
+      : `You have already ${status} this challenge from ${name}.`;
+  } else if (proposed && isWaiting(duel.id)) {
+    title = 'Already answered.';
+    text = `You said yes. Waiting for ${name}.`;
+  } else if (status === 'cancelled' && (proposed || now.closed)) {
+    title = `Your duel with ${name} is off.`;
+    text = offText(now);
   } else if (status === 'cancelled') {
     title = `${name} took it back.`;
     text = 'The challenge was cancelled. There is nothing to answer.';
   } else if (status === 'expired') {
     title = 'Too late to answer.';
-    text = `The challenge closed at the end of ${formatDate(duel.answer_by)}. No points move.`;
+    text = `${proposed ? 'This duel' : 'The challenge'} closed at the end of `
+      + `${formatDate(duel.answer_by)}. No points move.`;
+  }
+  if (proposed && !isWaiting(duel.id)) {
+    rememberTold([`answer:${duel.id}`]);
   }
   present({ kind: 'said', duel }, {
-    label: 'Duel challenge', title, text: el('p', {}, text), actions: [onward()],
+    label: proposed ? 'The Matchmaker' : 'Duel challenge',
+    title,
+    text: el('p', {}, text),
+    actions: [onward()],
   });
 }
 
-// What became of the athlete's own challenges, told once.
+// What became of one duel: a headline and a sentence.
+function newsOf(d) {
+  if (isOff(d)) {
+    return { title: `Your duel with ${d.opponent.name} is off.`, text: offText(d) };
+  }
+  if (d.status === 'declined') {
+    return { title: `${d.opponent.name} declined.`,
+      text: `There is no duel on ${formatDate(d.day)} and no points move.` };
+  }
+  const when = `${formatDate(d.day)} for ${formatPoints(d.stake)}.`;
+  return d.source === 'matchmaker'
+    ? { title: 'It is on.', text: `${d.opponent.name} said yes too. You duel on ${when}` }
+    : { title: `${d.opponent.name} accepted.`, text: `You duel on ${when}` };
+}
+
+// What became of the athlete's own challenges and of the proposals they accepted, told once.
 function showNews(step) {
   rememberTold(step.duels.map((d) => `answer:${d.id}`));
-  const outcome = (d) => (d.status === 'accepted'
-    ? `You duel on ${formatDate(d.day)} for ${formatPoints(d.stake)}.`
-    : `There is no duel on ${formatDate(d.day)} and no points move.`);
   const one = step.duels.length === 1 ? step.duels[0] : null;
+  const proposed = step.duels.filter((d) => d.source === 'matchmaker').length;
+  let label = one ? 'Your challenge' : 'Your challenges';
+  if (proposed > 0) {
+    label = proposed === step.duels.length ? 'The Matchmaker' : 'Your duels';
+  }
 
   present(step, {
-    label: one ? 'Your challenge' : 'Your challenges',
-    title: one ? `${one.opponent.name} ${one.status}.` : 'You have answers.',
-    text: one ? el('p', {}, outcome(one))
+    label,
+    title: one ? newsOf(one).title : proposed > 0 ? 'You have news.' : 'You have answers.',
+    text: one ? el('p', {}, newsOf(one).text)
       : el('ul', { class: 'move-list' }, step.duels.map((d) => el('li', {},
-        el('b', {}, `${d.opponent.name} ${d.status}.`), el('span', {}, outcome(d))))),
+        el('b', {}, d.source === 'matchmaker' && !isOff(d)
+          ? `${d.opponent.name}: it is on.` : newsOf(d).title),
+        el('span', {}, newsOf(d).text)))),
     actions: [onward()],
   });
 }
@@ -391,9 +487,10 @@ function whatToDo(d) {
     + 'Everything you log today counts.';
 }
 
-// "Decide later": nothing opens by itself for the rest of this visit but a new challenge.
+// "Decide later": nothing opens by itself for the rest of this visit but a new challenge or
+// proposal.
 function putOffAll() {
-  for (const d of challenges(ctx.state())) {
+  for (const d of toAnswer(ctx.state())) {
     later.add(d.id);
   }
   hushed = true;
@@ -468,13 +565,24 @@ function reopen() {
   }
 }
 
-function bannerOf(waiting) {
+function bannerText(waiting) {
   const [first] = waiting;
-  return el('section', { class: 'duel-banner', 'aria-label': 'Duel challenge' },
-    el('p', {}, waiting.length === 1
-      ? `${first.challenger.name} challenges you to a duel on ${formatDate(first.day, false)} `
-        + `for ${formatPoints(first.stake)}.`
-      : `${plural(waiting.length, 'duel challenge', 'duel challenges')} waiting for your answer.`),
+  if (waiting.length > 1) {
+    const challenged = !waiting.some(isProposal);
+    return `${challenged ? plural(waiting.length, 'duel challenge', 'duel challenges')
+      : plural(waiting.length, 'duel', 'duels')} waiting for your answer.`;
+  }
+  const when = `on ${formatDate(first.day, false)} for ${formatPoints(first.stake)}.`;
+  return isProposal(first)
+    ? `The Matchmaker: you against ${otherName(first)} ${when}`
+      + `${first.other_accepted ? ` ${otherName(first)} said yes.` : ''}`
+    : `${otherName(first)} challenges you to a duel ${when}`;
+}
+
+function bannerOf(waiting) {
+  return el('section', { class: 'duel-banner',
+    'aria-label': waiting.some(isProposal) ? 'Duels to answer' : 'Duel challenge' },
+    el('p', {}, bannerText(waiting)),
     el('button', { class: 'btn small', type: 'button', onclick: reopen }, 'Answer'));
 }
 
@@ -495,7 +603,7 @@ function renderTop() {
   if (!top || !s) {
     return;
   }
-  const waiting = challenges(s);
+  const waiting = toAnswer(s);
   const during = s.phase === 'during';
   const today = during ? duelOn(s, s.today) : null;
   const tomorrow = duelOn(s, dayAfter(s.today));
@@ -524,7 +632,7 @@ function update() {
 
   // The challenge on screen was answered elsewhere, taken back or ran out meanwhile.
   if (view && view.kind === 'ask' && !answering
-    && !challenges(ctx.state()).some((d) => d.id === view.duel.id)) {
+    && !toAnswer(ctx.state()).some((d) => d.id === view.duel.id)) {
     showClosed(view.duel);
     return;
   }
@@ -559,8 +667,8 @@ export function setupDuelPrompt(options) {
   return { update };
 }
 
-// The leaderboard, on a device that knows its athlete: challenges to answer and answers to
-// their own, nothing else. Every failure is silent. `refresh` redraws the leaderboard.
+// The leaderboard, on a device that knows its athlete: what is to answer and what came of
+// their own duels, nothing else. Every failure is silent. `refresh` redraws the leaderboard.
 export function promptOnLeaderboard({ refresh }) {
   let me = null;
   // "Decide later" on the check-in page a moment ago holds here too.

@@ -2648,6 +2648,11 @@ dialog.duel-prompt::backdrop {
 }
 #duel-prompt-text {
   margin-top: var(--gap);
+  overflow-wrap: anywhere;
+}
+.duel-yes {
+  margin-bottom: 14px;
+  color: var(--accent);
 }
 .duel-facts {
   margin: 0 0 var(--gap);
