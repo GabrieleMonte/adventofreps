@@ -183,6 +183,22 @@ create table if not exists public.progress (
   primary key (participant_id, day)
 );
 
+-- Every change logged to progress, in order: what it changed and when, so that a duel can be
+-- followed tap by tap. amount is the change made (the total never drops below 0), total the
+-- activity's total for the day after it. Kept from December 18, 2026; earlier days only have
+-- their totals.
+create table if not exists public.progress_log (
+  id             bigint generated always as identity primary key,
+  participant_id uuid not null references public.participants (id) on delete cascade,
+  day            date not null,                               -- the athlete's own day
+  at             timestamptz not null,                        -- aor_now() at the change
+  activity       text not null check (activity in ('miles', 'pushups', 'situps')),
+  amount         numeric(6, 1) not null,
+  total          numeric(6, 1) not null
+);
+
+create index if not exists progress_log_day_idx on public.progress_log (participant_id, day, at);
+
 -- A public, non-secret id for each athlete, so that the pages can name a heist target or a
 -- duel opponent (display names can repeat). Never a token or an email. Existing rows get
 -- one when the column is added.
@@ -310,17 +326,18 @@ alter table public.heists        enable row level security;
 alter table public.duels         enable row level security;
 alter table public.wagers        enable row level security;
 alter table public.matchmaker_rounds enable row level security;
+alter table public.progress_log  enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
               public.daily_content, public.email_log, public.login_attempts,
               public.timezones, public.progress, public.day_rules, public.heists,
-              public.duels, public.wagers, public.matchmaker_rounds
+              public.duels, public.wagers, public.matchmaker_rounds, public.progress_log
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
              public.daily_content, public.email_log, public.login_attempts,
              public.timezones, public.progress, public.day_rules, public.heists,
-             public.duels, public.wagers, public.matchmaker_rounds
+             public.duels, public.wagers, public.matchmaker_rounds, public.progress_log
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -1824,6 +1841,7 @@ declare
   v_scale     integer;       -- smallest step is 1 / v_scale
   v_max_step  integer;       -- largest single amount, in miles or reps
   v_max_total integer;       -- largest total for one day
+  v_before    numeric;       -- the activity's total before this change
   v_total     numeric;
   v_inserted  integer := 0;
 begin
@@ -1876,11 +1894,12 @@ begin
   where participant_id = v_p.id and day = v_today
   for update;
 
-  v_total := greatest(p_amount + case p_activity
+  v_before := case p_activity
     when 'miles' then v_done.miles
     when 'pushups' then v_done.pushups
     else v_done.situps
-  end, 0);
+  end;
+  v_total := greatest(p_amount + v_before, 0);
 
   if v_total > v_max_total then
     raise exception 'bad_amount';
@@ -1893,6 +1912,11 @@ begin
       updated_at = now()
   where participant_id = v_p.id and day = v_today
   returning * into v_done;
+
+  if v_total <> v_before then
+    insert into progress_log (participant_id, day, at, activity, amount, total)
+    values (v_p.id, v_today, aor_now(), p_activity, v_total - v_before, v_total);
+  end if;
 
   if (v_cur.miles is null or v_done.miles >= v_cur.miles)
      and (v_cur.pushups is null or v_done.pushups >= v_cur.pushups)
