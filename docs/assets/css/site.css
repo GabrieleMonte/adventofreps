@@ -1387,11 +1387,26 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   font-size: var(--fs-caption);
 }
 .chart-all li {
+  break-inside: avoid;
+}
+/* Each name picks the line it follows. */
+.chart-all button {
+  appearance: none;
   display: flex;
   justify-content: space-between;
   gap: 8px;
+  width: 100%;
   padding: 3px 0;
-  break-inside: avoid;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.chart-all button:hover .who {
+  color: var(--text);
 }
 .chart-all .who {
   overflow: hidden;

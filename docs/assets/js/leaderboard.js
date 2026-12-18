@@ -245,6 +245,18 @@ function toggleRow(person) {
   renderChart();
 }
 
+// A line or a name chosen on the chart: that athlete's line is highlighted, and a row left
+// open for somebody else closes.
+function pickOnChart(name) {
+  picked = name;
+  const open = board.athletes.find((person) => person.public_id === openRow);
+  if (open && open.name !== name) {
+    openRow = null;
+  }
+  markRows();
+  renderChart();
+}
+
 function markRows() {
   const name = pickedName();
   for (const row of $('athletes').children) {
@@ -782,6 +794,22 @@ function valueAt(path, day) {
   return path[Math.min(day - path[0].day, path.length - 1)].value;
 }
 
+// The distance in px from (px, py) to the nearest stretch of a drawn line, `points` being
+// its corners [[x, y], ...].
+function distanceTo(points, px, py) {
+  let least = Infinity;
+  for (let index = 1; index < points.length; index += 1) {
+    const [ax, ay] = points[index - 1];
+    const [bx, by] = points[index];
+    const dx = bx - ax;
+    const dy = by - ay;
+    const along = dx || dy ? ((px - ax) * dx + (py - ay) * dy) / (dx * dx + dy * dy) : 0;
+    const t = Math.max(0, Math.min(1, along));
+    least = Math.min(least, Math.hypot(px - ax - t * dx, py - ay - t * dy));
+  }
+  return least;
+}
+
 // "1,083 points", "3 days": a total in the chart's measure.
 function totalText(value) {
   return chartMode === 'points' ? formatPoints(value) : plural(value, 'day', 'days');
@@ -1036,7 +1064,8 @@ function renderChart() {
   // Labels stay clear of the frame: half a line of text inside its top, and above the
   // ticks at its bottom.
   const clear = nameFont / 2 + 2;
-  for (const group of placeLabels(ends, y(yMax) + clear, y(0) - clear - 5, CHART.nameGap)) {
+  const placed = placeLabels(ends, y(yMax) + clear, y(0) - clear - 5, CHART.nameGap);
+  for (const group of placed) {
     const fromX = x(group.day) + CHART.dot + 3;
     const toX = labelX - 4;
     if (toX - fromX > 10 || Math.abs(group.labelY - group.y) > 3) {
@@ -1117,9 +1146,57 @@ function renderChart() {
       : day === 0 ? 'Every total at the start' : `Every total, day ${day}`;
     everyone.replaceChildren(...totals(day ?? lastDay).map((one) => el('li', {
       class: one.name === mine ? 'picked' : null,
+    }, el('button', {
+      type: 'button', 'aria-pressed': String(one.name === mine),
+      onclick: () => {
+        pickOnChart(one.name);
+        [...everyone.querySelectorAll('button')]
+          .find((button) => button.firstChild.textContent === one.name)?.focus();
+      },
     }, el('span', { class: 'who' }, one.name),
-    el('b', { class: 'num' }, formatCount(one.value)))));
+    el('b', { class: 'num' }, formatCount(one.value))))));
   };
+
+  // A tap on a line or on a name at the line ends highlights that athlete. Where several
+  // lines (or names in one label) meet, each tap moves on to the next of them.
+  const corners = lines.filter((line) => line.path.length > 1).map((line) => ({
+    name: line.name, points: line.path.map((p) => [x(p.day), y(p.value)]),
+  }));
+  const pickable = (event, slack) => {
+    const bounds = root.getBoundingClientRect();
+    const px = ((event.clientX - bounds.left) / bounds.width) * width;
+    const py = ((event.clientY - bounds.top) / bounds.height) * height;
+    const label = placed.find((group) => px >= labelX - 6
+      && px <= labelX + measure(group.label) + 6 && Math.abs(py - group.labelY) <= 9);
+    if (label) {
+      return label.names;
+    }
+    const near = corners
+      .map((line) => ({ name: line.name, gap: distanceTo(line.points, px, py) }))
+      .filter((one) => one.gap <= slack);
+    const least = Math.min(...near.map((one) => one.gap));
+    return near.filter((one) => one.gap <= least + 1.5).map((one) => one.name);
+  };
+  let touched = false;
+  root.addEventListener('pointerdown', (event) => {
+    touched = event.pointerType !== 'mouse';
+  });
+  root.addEventListener('click', (event) => {
+    const names = pickable(event, touched ? 18 : 10);
+    if (!names.length || (names.length === 1 && names[0] === mine)) {
+      return;
+    }
+    const next = names[(names.indexOf(mine) + 1) % names.length];
+    pinnedDay = touched ? dayAt(event) : null;
+    pickOnChart(next);
+  });
+  root.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'mouse') {
+      const names = pickable(event, 10);
+      root.style.cursor = names.length && !(names.length === 1 && names[0] === mine)
+        ? 'pointer' : '';
+    }
+  });
 
   // Hover, touch or arrow keys: a hairline on the nearest day, a marker on every score
   // reached that day, and the readout.
