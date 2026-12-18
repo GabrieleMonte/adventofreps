@@ -706,6 +706,15 @@ export function prime() {
   if (isMuted() || !Context) {
     return;
   }
+  // Play along with whatever the phone is already playing instead of stopping it (Safari
+  // 16.4 and later; an 'ambient' sound also follows the silent switch).
+  try {
+    if (navigator.audioSession) {
+      navigator.audioSession.type = 'ambient';
+    }
+  } catch (error) {
+    // Older browsers: the default session.
+  }
   if (!audio) {
     const context = new Context();
     const out = context.createGain();
@@ -733,6 +742,18 @@ function sleepAudio() {
     audio.context.suspend().catch(() => {});
   }
 }
+
+// Leaving the page puts the sound to sleep at once, so that coming back to it never wakes it.
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) {
+    clearTimeout(idleTimer);
+    sleepAudio();
+  }
+});
+window.addEventListener('pagehide', () => {
+  clearTimeout(idleTimer);
+  sleepAudio();
+});
 
 function soundOn() {
   return Boolean(audio) && !isMuted();

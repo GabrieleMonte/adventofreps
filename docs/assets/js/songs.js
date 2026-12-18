@@ -220,6 +220,15 @@ export function playSong(key, song, hooks = {}) {
   const player = media();
   stopSong();
 
+  // A song someone taps to hear plays like any music (pixel Gab sets 'ambient' for himself).
+  try {
+    if (navigator.audioSession && navigator.audioSession.type !== 'auto') {
+      navigator.audioSession.type = 'auto';
+    }
+  } catch (error) {
+    // Older browsers: the default session.
+  }
+
   const start = clampStart(song.start_sec);
   now = { key, song, start, end: start + SNIPPET_SEC, hooks, started: false };
   const playing = now;

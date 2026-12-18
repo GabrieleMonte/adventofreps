@@ -628,7 +628,7 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 
   const before = state;
   const list = listFor(key);
-  if (!before.checked_in_today) {
+  if (!before.checked_in_today && completesDay(before, key, amount)) {
     primeGab();
   }
   for (const id of listIds()) {
@@ -675,6 +675,15 @@ async function addProgress(key, amount, { isUndo = false } = {}) {
 // once he has gone the note and song steps follow. Gab comes first because the note dialog
 // is modal and raises the phone keyboard, which would cover him.
 // ---------------------------------------------------------------------------------------
+
+// Whether adding `amount` of `key` brings every activity of today's target to its target.
+// Only that tap wakes Gab's sound: on an iPhone, waking it can pause the music of other apps.
+function completesDay(s, key, amount) {
+  const work = s.work_today || s.progress || {};
+  const parts = chosen(s.commitment || {});
+  return parts.length > 0 && parts.every((part) => (Number(work[part.key]) || 0)
+    + (part.key === key ? amount : 0) >= part.value);
+}
 
 // Inside the tap that may complete the day, so that his sound is allowed to play.
 function primeGab() {
