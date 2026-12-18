@@ -311,9 +311,16 @@ function renderDone() {
       + `${s.points} of ${plural(s.possible_days, 'day', 'days')}.`
     : `Tomorrow: ${describe(s.next_commitment || s.commitment)}.`);
 
+  // Today's photo can be changed until the day is over: a new one replaces it everywhere.
   const hasPhoto = Boolean(s.photo_path);
   $('done-photo').hidden = !hasPhoto;
-  $('done-photo-add').hidden = hasPhoto;
+  $('done-photo-add').hidden = false;
+  if ($('photo-late-text')) {                 // a page cached from before has neither
+    $('photo-late-text').textContent = hasPhoto ? 'Change the photo' : 'Add a selfie or photo';
+    $('photo-late-help').hidden = hasPhoto;
+  } else {
+    $('done-photo-add').hidden = hasPhoto;
+  }
   if (hasPhoto) {
     $('done-photo').src = photoUrl(s.photo_path);
   }
@@ -831,7 +838,7 @@ $('note-text').addEventListener('keydown', (event) => {
 // Opened by itself, the dialog is followed by the song step; after both, the keyboard focus
 // is left next to the photo button, so a photo is one step away.
 function focusAfterAsking() {
-  const next = $('done-photo-add').hidden ? $('note-open') : $('photo-late');
+  const next = state?.photo_path ? $('note-open') : $('photo-late');
   if (!next.closest('[hidden]')) {
     next.focus({ preventScroll: true });
   }
