@@ -189,19 +189,29 @@ function todayLine(person) {
   return el('span', { class: `today num${person.logged_today ? ' yes' : ''}` }, text);
 }
 
-// Today's progress in an open row: "60 of 100 push-ups" and a hairline bar, one line per
-// activity. Null when the database sends no progress.
+// Today's work in an open row: "60 of 100 push-ups" and a hairline bar for each activity of
+// the target, then "6 miles, extra" for work outside the target, which scores as well. Null
+// when the database sends no progress.
 function dayProgress(person) {
   if (!person.progress || typeof person.progress !== 'object') {
     return null;
   }
-  return el('div', { class: 'day-progress' }, chosen(person).map((part) => {
-    const done = person.progress[part.key];
+  const work = person.work_today && typeof person.work_today === 'object'
+    ? person.work_today : person.progress;
+  const targets = chosen(person).map((part) => {
+    const done = work[part.key] ?? person.progress[part.key];
     return el('div', {},
       el('span', { class: 'num' }, describeProgress(part, done)),
       el('div', { class: 'bar', 'aria-hidden': 'true' },
         el('span', { style: `width: ${barWidth(done, part.value)}` })));
-  }));
+  });
+  const extras = ACTIVITIES
+    .filter((a) => (person[a.key] === null || person[a.key] === undefined)
+      && Number(work[a.key]) > 0)
+    .map((a) => el('div', {},
+      el('span', { class: 'num' },
+        `${formatAmount(work[a.key])} ${unitFor(a, work[a.key])}, extra`)));
+  return el('div', { class: 'day-progress' }, ...targets, ...extras);
 }
 
 // What an open row adds: today against the target (else the target alone), the streak, the
