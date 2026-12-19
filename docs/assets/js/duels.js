@@ -1,6 +1,7 @@
 // Duels page: every duel, followed tap by tap. One card per accepted duel of the chosen duel
 // day: both sides' factor so far (their points of the day over the points of their target
-// day; the higher wins), a race chart through the day, and the play by play, newest first.
+// day; the higher wins) and a race chart through the day. Pointing at a step of the chart
+// (or tapping it) writes that one move beside it.
 // The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
 // Times are on the viewer's clock when it is one of the five zones, else Central.
 
@@ -25,8 +26,7 @@ let data = null;              // the last duel_tracker() answer
 let fetchedAt = 0;            // Date.now() when it came, to move its clock on
 let chosenDay = null;         // the duel day the viewer picked, or null for the default
 let episodes = [];            // the radio episodes (radio_list()), for the finished duels
-const openLists = new Set();  // ids of the duels whose play by play is open
-const closedLists = new Set(); // ids of live duels whose play by play was closed
+const shownMoves = new Map(); // duel id -> the key of the move its chart is showing
 
 // The database clock now, in ms.
 function now() {
@@ -94,7 +94,8 @@ function moves(duel) {
       last.work = event.work;
       continue;
     }
-    list.push({ at, side: event.side, changes: [change(event)], work: event.work });
+    list.push({ at, side: event.side, changes: [change(event)], work: event.work,
+      key: `${event.side}:${at}` });
   }
 
   const work = [0, 0];
@@ -260,6 +261,7 @@ function raceChart(duel, list, width) {
     let d = `M${x(start)} ${y(0)}`;
     for (const move of list.filter((one) => one.side === index)) {
       d += ` L${x(move.at)} ${y(f)} L${x(move.at)} ${y(move.factor)}`;
+      move.from = f;
       f = move.factor;
     }
     // The total as it stands, should a change have escaped the play by play.
@@ -278,17 +280,147 @@ function raceChart(duel, list, width) {
       cx: x(end), cy: y(f), r: 4, fill: colour, stroke: SURFACE, 'stroke-width': 2,
     }));
   });
-  return root;
+
+  const steps = list.filter((move) => move.from !== undefined && move.at <= tNow);
+  return withMoves(duel, root, steps, { width, height, margin, x, y });
 }
 
-function moveItem(duel, move) {
-  const side = duel.sides[move.side];
-  return el('li', { 'data-side': move.side },
-    el('span', { class: 'num duel-at' }, when(move.at, duel.day)),
-    el('span', { class: 'duel-what' },
-      el('b', {}, side.name), ` ${move.changes.join(', ')}`,
-      move.note ? el('span', { class: 'duel-note' }, `, ${move.note}`) : null),
-    el('span', { class: 'num duel-after' }, times(move.factor)));
+// ---------------------------------------------------------------------------------------
+// The move under the pointer: one at a time, written beside its step in the plot
+// ---------------------------------------------------------------------------------------
+
+const REACH = { mouse: 24, touch: 34 };   // how far from a step it still counts, in CSS px
+
+function withMoves(duel, root, steps, frame) {
+  const { width, height, margin, x, y } = frame;
+  const mark = svg('g', { class: 'duel-mark', 'pointer-events': 'none' });
+  root.append(mark);
+  const note = el('div', { class: 'duel-tip', 'aria-live': 'polite', hidden: true });
+  const box = el('div', { class: 'duel-chart' }, root, note);
+  if (!steps.length) {
+    return box;
+  }
+  box.tabIndex = 0;
+  box.setAttribute('aria-label', 'Race chart. Use the arrow keys to read the moves.');
+
+  function show(move) {
+    if (!move) {
+      shownMoves.delete(duel.id);
+      mark.replaceChildren();
+      note.hidden = true;
+      return;
+    }
+    shownMoves.set(duel.id, move.key);
+    const side = duel.sides[move.side];
+    const colour = move.side === 0 ? ACCENT : INK;
+    const px = x(move.at);
+    const py = y(move.factor);
+    mark.replaceChildren(
+      svg('line', { x1: px, x2: px, y1: y(move.from), y2: py, stroke: colour,
+        'stroke-width': 4, 'stroke-linecap': 'round' }),
+      svg('circle', { cx: px, cy: py, r: 5, fill: SURFACE, stroke: colour,
+        'stroke-width': 2 }));
+
+    note.dataset.side = move.side;
+    note.replaceChildren(
+      el('span', {}, el('b', {}, side.name), ' ',
+        el('span', { class: 'caption muted num' }, when(move.at, duel.day))),
+      el('span', {}, `${move.changes.join(', ')} `,
+        el('span', { class: 'caption muted' }, `→ ${times(move.factor)}`
+          + (move.note ? `, ${move.note}` : ''))));
+    note.hidden = false;
+
+    // Beside the step, on the side with more room, and above it in the lower half of the
+    // plot, below it in the upper half; never out of the plot.
+    const scale = box.clientWidth / width || 1;
+    const gap = 10;
+    const plot = {
+      left: margin.left * scale, right: (width - margin.right) * scale,
+      top: margin.top * scale, bottom: (height - margin.bottom) * scale,
+    };
+    const at = { x: px * scale, y: py * scale };
+    note.style.maxWidth = `${Math.min(250, (plot.right - plot.left) * 0.62)}px`;
+    const w = note.offsetWidth;
+    const h = note.offsetHeight;
+    const right = at.x < (plot.left + plot.right) / 2;
+    const below = at.y < (plot.top + plot.bottom) / 2;
+    const left = right ? at.x + gap : at.x - gap - w;
+    const top = below ? at.y + gap : at.y - gap - h;
+    note.style.left = `${Math.max(plot.left, Math.min(plot.right - w, left))}px`;
+    note.style.top = `${Math.max(plot.top, Math.min(plot.bottom - h, top))}px`;
+  }
+
+  // The step nearest the pointer, if it is within reach.
+  function nearest(event, reach) {
+    const rect = root.getBoundingClientRect();
+    const scale = rect.width / width || 1;
+    const vx = (event.clientX - rect.left) / scale;
+    const vy = (event.clientY - rect.top) / scale;
+    let best = null;
+    let bestDistance = Infinity;
+    for (const move of steps) {
+      const top = Math.min(y(move.from), y(move.factor));
+      const bottom = Math.max(y(move.from), y(move.factor));
+      const dx = vx - x(move.at);
+      const dy = vy < top ? top - vy : vy > bottom ? vy - bottom : 0;
+      const distance = Math.hypot(dx, dy);
+      if (distance < bestDistance) {
+        best = move;
+        bestDistance = distance;
+      }
+    }
+    return bestDistance * scale <= reach ? best : null;
+  }
+
+  let pointer = 'mouse';
+  root.addEventListener('pointerdown', (event) => {
+    pointer = event.pointerType;
+  });
+  root.addEventListener('pointermove', (event) => {
+    if (event.pointerType === 'mouse') {
+      const move = nearest(event, REACH.mouse);
+      root.style.cursor = move ? 'pointer' : '';
+      show(move);
+    }
+  });
+  root.addEventListener('pointerleave', (event) => {
+    if (event.pointerType === 'mouse') {
+      show(null);
+    }
+  });
+  // A tap shows the move under it; tapping it again, or away from every step, hides it.
+  root.addEventListener('click', (event) => {
+    if (pointer === 'mouse') {
+      return;
+    }
+    const move = nearest(event, REACH.touch);
+    show(move && move.key !== shownMoves.get(duel.id) ? move : null);
+  });
+  box.addEventListener('keydown', (event) => {
+    const order = [...steps].sort((a, b) => a.at - b.at);
+    const index = order.findIndex((move) => move.key === shownMoves.get(duel.id));
+    if (event.key === 'ArrowRight' || event.key === 'ArrowLeft') {
+      const step = event.key === 'ArrowRight' ? 1 : -1;
+      const next = index < 0 ? (step > 0 ? 0 : order.length - 1)
+        : Math.max(0, Math.min(order.length - 1, index + step));
+      show(order[next]);
+      event.preventDefault();
+    } else if (event.key === 'Escape') {
+      show(null);
+    }
+  });
+  box.addEventListener('focusout', () => {
+    if (pointer === 'mouse' && !box.matches(':hover')) {
+      show(null);
+    }
+  });
+
+  // Shown before the page was drawn again (every minute): show it again once in the page.
+  const kept = steps.find((move) => move.key === shownMoves.get(duel.id));
+  if (kept) {
+    requestAnimationFrame(() => show(kept));
+  }
+  return box;
 }
 
 function card(duel, width) {
@@ -317,25 +449,9 @@ function card(duel, width) {
 
   if (duel.started && duel.events === null) {
     parts.push(el('p', { class: 'caption muted' },
-      'The play by play is kept for duels from December 19.'));
+      'The race chart is kept for duels from December 19.'));
   } else if (duel.started) {
     parts.push(raceChart(duel, list, width));
-    const open = live ? !closedLists.has(duel.id) : openLists.has(duel.id);
-    const fold = el('details', { class: 'fold duel-fold', open },
-      el('summary', { class: 'small' },
-        list.length ? `Play by play · ${list.length} ${list.length === 1 ? 'move' : 'moves'}`
-          : 'Play by play · nothing yet'),
-      list.length ? el('ol', { class: 'duel-plays' },
-        ...[...list].reverse().map((move) => moveItem(duel, move)))
-        : el('p', { class: 'caption muted' }, 'Every rep logged by either side shows up here.'));
-    fold.addEventListener('toggle', () => {
-      if (live) {
-        (fold.open ? closedLists.delete(duel.id) : closedLists.add(duel.id));
-      } else {
-        (fold.open ? openLists.add(duel.id) : openLists.delete(duel.id));
-      }
-    });
-    parts.push(fold);
   }
   return el('li', { class: `duel-match${live ? ' live' : ''}`, 'data-id': duel.id }, ...parts);
 }

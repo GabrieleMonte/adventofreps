@@ -2912,7 +2912,7 @@ dialog.duel-prompt::backdrop {
 /* ---------------------------------------------------------------------------------------
    Duels page: every duel, tap by tap (duels.js). One card per duel between hairlines:
    each side's factor as a number and a bar (the challenger in the accent, the opponent in
-   the text colour and dashed in the race chart), the race chart, then the play by play.
+   the text colour and dashed in the race chart), then the race chart.
    --------------------------------------------------------------------------------------- */
 .duel-days {
   max-width: 100%;
@@ -3005,37 +3005,38 @@ dialog.duel-prompt::backdrop {
   height: auto;
   overflow: visible;
 }
-.duel-fold {
-  border-bottom: 0;
+/* The chart and the one move written beside its step (pointed at, tapped, or reached with
+   the arrow keys). */
+.duel-chart {
+  position: relative;
+  margin-bottom: 10px;
 }
-.duel-plays {
-  list-style: none;
-  margin: 0 0 10px;
-  padding: 0;
+.duel-chart:focus-visible {
+  outline-offset: 4px;
+}
+.duel-tip {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px 5px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: rgba(12, 14, 17, 0.94);
   font-size: var(--fs-small);
-}
-.duel-plays li {
-  display: grid;
-  grid-template-columns: 4.9em minmax(0, 1fr) auto;
-  align-items: baseline;
-  gap: 12px;
-  padding: 5px 0;
-  border-top: 1px solid var(--line);
-  line-height: 1.35;
-}
-.duel-at,
-.duel-note {
-  color: var(--muted);
-  font-size: var(--fs-caption);
-}
-.duel-at {
-  line-height: 1.2;
-}
-.duel-what {
+  line-height: 1.3;
   overflow-wrap: break-word;
+  pointer-events: none;
+}
+.duel-tip[hidden] {
+  display: none;
+}
+.duel-tip .caption {
+  font-size: var(--fs-caption);
+  white-space: nowrap;
 }
 /* The side's colour next to its name. */
-.duel-what b::before {
+.duel-tip b::before {
   content: "";
   display: inline-block;
   width: 8px;
@@ -3044,7 +3045,7 @@ dialog.duel-prompt::backdrop {
   border-radius: 50%;
   background: var(--accent);
 }
-.duel-plays li[data-side="1"] .duel-what b::before {
+.duel-tip[data-side="1"] b::before {
   background: var(--text);
 }
 
