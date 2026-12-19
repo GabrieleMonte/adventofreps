@@ -82,12 +82,14 @@ $$;
 --    timeline_complete (false when the duel day began before progress_log was kept),
 --    sides: [challenger, opponent], each
 --      {side, name, public_id, tz, zone (Eastern, Central, ...), day_ends (their midnight),
---       target_amounts {miles, pushups, situps} (null when not in their target),
+--       target_kind ('daily_target', or 'usual_day' when their usual day before the duel
+--       is worth more and so is their duel target: aor_duel_target),
+--       target_amounts {miles, pushups, situps} of that target (null when not in it),
 --       totals {miles, pushups, situps} (what they logged on the duel day),
 --       target_points, work_points, percent (100 * work / target, one decimal),
 --       completed (the day was logged complete), completed_at (their clock) , note, song
---       {title, artist} or null, score_now, rank_now, streak_now, points_swing (+ or - the
---       stake, 0 on a tie or before the end),
+--       {title, artist} or null, score_now, rank_now, streak_now, points_swing (the stake for
+--       the winner; 0 for the loser, who keeps their points, on a tie and before the end),
 --       recent: their 3 days before the duel day, [{day, work_points, completed}]},
 --    events: every logged change on the duel day, in order,
 --      [{side, at, clock (on that athlete's clock), activity, amount, total}]}.
@@ -140,8 +142,14 @@ begin
                              when 'America/Los_Angeles' then 'Pacific'
                              when 'Europe/Rome' then 'Italy' else z.tz end,
            'day_ends', aor_day_end(p.id, v_duel.day),
-           'target_amounts', jsonb_build_object(
-             'miles', m.miles, 'pushups', m.pushups, 'situps', m.situps),
+           'target_kind', case when v.target > aor_target_day(p.id, v_duel.day)
+                               then 'usual_day' else 'daily_target' end,
+           'target_amounts', case when v.target > aor_target_day(p.id, v_duel.day) then (
+               select jsonb_build_object('miles', u.miles, 'pushups', u.pushups,
+                                         'situps', u.situps)
+               from aor_wager_goals(p.id, v_duel.day, 1) u)
+             else jsonb_build_object('miles', m.miles, 'pushups', m.pushups,
+                                     'situps', m.situps) end,
            'totals', jsonb_build_object(
              'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
              'situps', coalesce(g.situps, 0)),
@@ -155,9 +163,7 @@ begin
            'score_now', (v_scores->(p.id::text)->>'score')::integer,
            'rank_now', (v_scores->(p.id::text)->>'rank')::integer,
            'streak_now', aor_streak(p.id),
-           'points_swing', case when v_out.winner_id is null then 0
-                                when v_out.winner_id = p.id then v_duel.stake
-                                else -v_duel.stake end,
+           'points_swing', case when v_out.winner_id = p.id then v_duel.stake else 0 end,
            'recent', coalesce((
              select jsonb_agg(jsonb_build_object(
                       'day', d.day::date, 'work_points', aor_work_on(p.id, d.day::date),

@@ -18,7 +18,7 @@ project's .env file, and never logged. Packet times are on each athlete's own cl
 
 The packet is enriched here with the play by play: every logged change (and, for a day that
 began before every log was kept, the athletes' own account from jobs/radio/timelines/), in
-order, with each side's work points and percent of their target day after it, and who leads.
+order, with each side's work points and percent of their duel target after it, and who leads.
 """
 
 from __future__ import annotations

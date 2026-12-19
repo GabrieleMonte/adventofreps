@@ -670,9 +670,10 @@ as $$
 $$;
 
 -- -------------------------------------------------------------------------------------
--- Big moves: heists, duels and the final wager. Heists and duels are measured against the
--- athlete's own target day, with plain work points (no theme doubling, no bonus); the wager
--- is in plain miles and reps, against what the athlete logs on average.
+-- Big moves: heists, duels and the final wager. Heists are measured against the athlete's
+-- own target day, duels against the more of that and their usual day (aor_duel_target), both
+-- with plain work points (no theme doubling, no bonus); the wager is in plain miles and
+-- reps, against what the athlete logs on average.
 -- -------------------------------------------------------------------------------------
 
 -- Target day: what the athlete's daily target in effect on p_day is worth in points, by the
@@ -699,6 +700,27 @@ as $$
   select coalesce((
     select aor_day_score(g.miles, g.pushups, g.situps)
     from progress g where g.participant_id = p_id and g.day = p_day), 0)
+$$;
+
+-- Duel target: what a duel on p_day measures the athlete against, in points: the more of
+-- their target day (aor_target_day) and their usual day before p_day, by the plain table.
+-- The usual day is the final wager's (aor_wager_goals with p_times 1): for each activity the
+-- average per day over the challenge days before p_day with any work logged, rounded (miles
+-- to 0.1, reps to 1). Days with nothing logged are left out, so missing days does not lower
+-- it. Duels before December 19, 2026 kept the target day alone.
+create or replace function public.aor_duel_target(p_id uuid, p_day date)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select case when p_day < date '2026-12-19' then aor_target_day(p_id, p_day)
+    else greatest(aor_target_day(p_id, p_day), coalesce((
+      select aor_day_score(coalesce(round(sum(g.miles) / count(*), 1), 0),
+                           coalesce(round(sum(g.pushups)::numeric / count(*)), 0)::integer,
+                           coalesce(round(sum(g.situps)::numeric / count(*)), 0)::integer)
+      from progress g cross join config f
+      where g.participant_id = p_id and g.day >= f.start_date and g.day < p_day
+        and g.day <= f.end_date and (g.miles > 0 or g.pushups > 0 or g.situps > 0)
+      having count(*) > 0), 0)) end
 $$;
 
 -- What a heist takes from a victim with this score: 10%, rounded to the nearest point
@@ -743,9 +765,10 @@ as $$
 $$;
 
 -- The result of an accepted duel. is_over: the duel day is over for both athletes. Each
--- athlete's factor is work / target on the duel day; the higher factor wins (compared
--- exactly, by cross-multiplying), an exact tie has no winner. winner_id and loser_id are
--- null until the duel is over and on a tie. No row for a duel that is not accepted.
+-- athlete's factor is work / duel target (aor_duel_target) on the duel day; the higher
+-- factor wins (compared exactly, by cross-multiplying), an exact tie has no winner.
+-- winner_id and loser_id are null until the duel is over and on a tie. No row for a duel
+-- that is not accepted.
 create or replace function public.aor_duel_outcome(p_duel uuid)
 returns table (
   is_over boolean, challenger_work integer, challenger_target integer,
@@ -765,9 +788,9 @@ as $$
     select aor_now() >= greatest(aor_day_end(d.challenger_id, d.day),
                                  aor_day_end(d.opponent_id, d.day)) as is_over,
            aor_work_on(d.challenger_id, d.day) as cw,
-           aor_target_day(d.challenger_id, d.day) as ct,
+           aor_duel_target(d.challenger_id, d.day) as ct,
            aor_work_on(d.opponent_id, d.day) as ow,
-           aor_target_day(d.opponent_id, d.day) as ot
+           aor_duel_target(d.opponent_id, d.day) as ot
   ) o
   where d.id = p_duel and d.status = 'accepted'
 $$;
@@ -782,7 +805,8 @@ $$;
 
 -- Every transfer of points from a heist or a duel that concerns the athlete, on the day it
 -- happened (the same day for both athletes): a heist on the thief's day (+ for the thief,
--- - for the victim), a duel on its day once it is over (+ or - the stake; nothing on a tie).
+-- - for the victim), a duel on its day once it is over (+ the stake for the winner; the
+-- loser keeps their points, and a tie moves nothing).
 create or replace function public.aor_transfers(p_id uuid)
 returns table (day date, kind text, points integer)
 language sql stable security definer set search_path = public
@@ -791,9 +815,9 @@ as $$
   union all
   select h.day, 'heist', -h.amount from heists h where h.victim_id = p_id
   union all
-  select d.day, 'duel', case when o.winner_id = p_id then d.stake else -d.stake end
+  select d.day, 'duel', d.stake
   from duels d cross join lateral aor_duel_outcome(d.id) o
-  where p_id in (d.challenger_id, d.opponent_id) and o.winner_id is not null
+  where p_id in (d.challenger_id, d.opponent_id) and o.winner_id = p_id
 $$;
 
 -- p_times usual days, in amounts. A usual day is what the athlete really logs: for each
@@ -1032,7 +1056,7 @@ $$;
 -- paired, unless they already have a duel that day or their answer window is over. Reads
 -- only; the same data always gives the same pairs.
 --
--- The chance of each side, from their last 7 finished days: the factor (work / target) of
+-- The chance of each side, from their last 7 finished days: the factor (work / duel target) of
 -- every day of one is compared with that of every day of the other, close factors counting
 -- as close to even, recent days counting more (0.85 per day back), and the result pulled
 -- towards even as if there were 2 more days at 50%.
@@ -1116,7 +1140,7 @@ begin
     -- 0.25 is added so that a day off has a logarithm: it counts as far below any day done.
     select p.n, power(0.85, t.today - 1 - g.day::date)::float8 as weight,
            ln(0.25 + aor_work_on(p.id, g.day::date)::float8
-              / greatest(aor_target_day(p.id, g.day::date), 1)) as level
+              / greatest(aor_duel_target(p.id, g.day::date), 1)) as level
     from people p
     join participants q on q.id = p.id
     cross join config f
@@ -1137,20 +1161,13 @@ begin
     join days db on db.n = b.n
     group by a.n, b.n
   ), overtakes as (
-    -- For each pair, who changes order with whom if the first side wins, and if it loses.
+    -- For each pair, whom the winner passes if the first side wins, and if it loses: only
+    -- the winner moves, up by the stake (the other side included).
     select x.n as i, y.n as j,
-           count(*) filter (where s.id not in (x.id, y.id)
-                              and s.score > x.score and s.score < x.score + p_stake)
-           + count(*) filter (where s.id not in (x.id, y.id)
-                                and s.score < y.score and s.score > y.score - p_stake)
-           + count(*) filter (where s.id = y.id and s.score > x.score
-                                and s.score < x.score + 2 * p_stake) as if_won,
-           count(*) filter (where s.id not in (x.id, y.id)
-                              and s.score > y.score and s.score < y.score + p_stake)
-           + count(*) filter (where s.id not in (x.id, y.id)
-                                and s.score < x.score and s.score > x.score - p_stake)
-           + count(*) filter (where s.id = y.id and s.score < x.score
-                                and s.score > x.score - 2 * p_stake) as if_lost
+           count(*) filter (where s.id <> x.id
+                              and s.score > x.score and s.score < x.score + p_stake) as if_won,
+           count(*) filter (where s.id <> y.id
+                              and s.score > y.score and s.score < y.score + p_stake) as if_lost
     from people x
     join people y on x.n < y.n
     cross join scores s
@@ -1299,6 +1316,7 @@ $$;
 -- aor_participant_state). On the athlete's own clock:
 --   public_id          the athlete's own public id
 --   target_day         today's target day (the commitment in effect today, plain table)
+--   duel_target        what a duel today measures the athlete against (aor_duel_target)
 --   work_points_today  today's work points (plain table, no theme, no bonus)
 --   moves_points       net points from big moves so far
 --   heist              {used, claimed: {name, public_id, day, day_number, amount} or null,
@@ -1393,6 +1411,7 @@ begin
   return jsonb_build_object(
     'public_id', v_p.public_id,
     'target_day', v_target,
+    'duel_target', aor_duel_target(p_id, v_today),
     'work_points_today', v_work,
     'moves_points', (select coalesce(sum(m.points), 0) from aor_move_points(p_id) m)::integer,
     'heist', jsonb_build_object(
@@ -2813,12 +2832,12 @@ begin
 end
 $$;
 
--- The duels, followed tap by tap, for the Duels page (public, like the leaderboard). Every accepted duel,
--- newest day first:
+-- The duels, followed tap by tap, for the Duels page (public, like the leaderboard). Every
+-- accepted duel, newest day first:
 --   {id, day, day_number, stake, source, started, over, winner_id (the winner's public_id,
 --    null until the duel is over and on a tie),
 --    sides: [challenger, opponent], each {name, public_id, tz, starts, ends (their duel day),
---      target (the points of their target day), work (their points of that day so far),
+--      target (their duel target, aor_duel_target), work (their points of that day so far),
 --      done {miles, pushups, situps}: their totals of that day so far},
 --    events: every change to either side's progress on the duel day, in order,
 --      [{at, side (0 challenger, 1 opponent), activity, amount, work (that side's points
@@ -2847,7 +2866,7 @@ as $$
                    'name', p.display_name, 'public_id', p.public_id,
                    'tz', aor_zone(p.id, d.day),
                    'starts', aor_day_end(p.id, d.day - 1), 'ends', aor_day_end(p.id, d.day),
-                   'target', aor_target_day(p.id, d.day), 'work', aor_work_on(p.id, d.day),
+                   'target', aor_duel_target(p.id, d.day), 'work', aor_work_on(p.id, d.day),
                    'done', jsonb_build_object('miles', coalesce(g.miles, 0),
                      'pushups', coalesce(g.pushups, 0), 'situps', coalesce(g.situps, 0)))
                    order by v.side) as sides,
@@ -3188,7 +3207,7 @@ revoke all on function
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text),
   public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
-  public.aor_heist_take(integer), public.aor_duel_status(duels),
+  public.aor_duel_target(uuid, date), public.aor_heist_take(integer), public.aor_duel_status(duels),
   public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
   public.aor_factor(integer, integer), public.aor_transfers(uuid),
   public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),

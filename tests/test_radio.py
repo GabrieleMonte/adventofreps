@@ -26,7 +26,7 @@ PACKET = {
          'totals': {'miles': 1.0, 'pushups': 50, 'situps': 0},
          'target_points': 174, 'work_points': 174, 'percent': 100.0, 'completed': True,
          'completed_at': '7:05 AM', 'note': 'Easy.', 'song': None, 'score_now': 2700,
-         'rank_now': 5, 'streak_now': 9, 'points_swing': -300, 'recent': []},
+         'rank_now': 5, 'streak_now': 9, 'points_swing': 0, 'recent': []},
         {'side': 1, 'name': 'Bea Lynn', 'tz': 'America/Los_Angeles', 'zone': 'Pacific',
          'target_amounts': {'miles': None, 'pushups': None, 'situps': 100},
          'totals': {'miles': 0.0, 'pushups': 0, 'situps': 200},

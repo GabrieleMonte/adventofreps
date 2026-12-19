@@ -1449,7 +1449,7 @@ def test_a_large_score_is_accepted():
 
 
 def test_a_negative_score_is_accepted():
-    # Big moves take points away: a lost duel can leave an athlete below zero.
+    # Big moves take points away: a heist or a lost wager can leave an athlete below zero.
     roster = make_roster([person(1, points=1, score=-150, rank=2), person(2, score=40)])
 
     assert common.validate_roster(roster) is roster
@@ -2046,8 +2046,8 @@ PROPOSAL = {'other': 'Gab', 'day': '2026-12-19', 'stake': 300, 'answer_by': '202
 LINE_SUFFERED = 'Yesterday Lane pulled a heist on you: 800 points.'
 LINE_MADE = 'Your heist on JC took 800 points.'
 LINE_WON = "You won yesterday's duel with Gab: 200 points."
-LINE_TODAY = ('Today you duel Gab for 200 points: beat your own target day by more than they '
-              'beat theirs.')
+LINE_TODAY = ('Today you duel Gab for 200 points: beat your usual day or daily target, '
+              'whichever is more, by a bigger factor than they do.')
 LINE_CHALLENGE = ('Gab challenged you to a duel on December 17 for 200 points. Accept or '
                   'decline on the check-in page by the end of December 16.')
 LINE_PROPOSAL = ('The Matchmaker proposes a duel between you and Gab on December 19 for 300 '
@@ -2207,7 +2207,8 @@ def test_morning_without_moves_has_no_move_line():
 
 
 @pytest.mark.parametrize('event, line', [
-    (dict(DUEL_WON, outcome='lost'), "You lost yesterday's duel with Gab: 200 points."),
+    (dict(DUEL_WON, outcome='lost'), "You lost yesterday's duel with Gab. Your points stay as "
+     'they were.'),
     (dict(DUEL_WON, outcome='tie'), "Yesterday's duel with Gab was a tie: no points moved."),
     (dict(DUEL_WON, day='2026-12-13'), 'You won your duel with Gab on December 13: 200 points.'),
     (dict(DUEL_WON, day='2026-12-13', outcome='tie'),

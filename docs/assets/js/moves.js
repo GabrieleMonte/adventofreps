@@ -1,7 +1,8 @@
-// Check-in page: the big moves (heist, duels, final wager). Heists and duels are measured
-// against the athlete's own target day with plain work points: what was logged, without
-// bonuses or theme doubling. The wager is in plain miles and reps. The database checks every
-// rule; this file only shows the state and asks.
+// Check-in page: the big moves (heist, duels, final wager). Heists are measured against the
+// athlete's own target day, duels against their duel target (the more of that and their
+// usual day), with plain work points: what was logged, without bonuses or theme doubling.
+// The wager is in plain miles and reps. The database checks every rule; this file only shows
+// the state and asks.
 
 import { api } from './api.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
@@ -40,9 +41,11 @@ function factor(value) {
   return Number(value).toFixed(2);
 }
 
-// Today's work against the athlete's own target day, as a factor (also in duel-prompt.js).
+// Today's work against the athlete's duel target, as a factor (also in duel-prompt.js). An
+// older database sends no duel target: the target day then.
 export function todayFactor(s) {
-  return factor(s.target_day > 0 ? s.work_points_today / s.target_day : 0);
+  const target = s.duel_target ?? s.target_day;
+  return factor(target > 0 ? s.work_points_today / target : 0);
 }
 
 // "1 more work point", "161 more work points".
@@ -198,8 +201,11 @@ function resultText(d) {
   if (r.outcome === 'tie') {
     return `A tie at ${factor(r.my_factor)} each. No points moved.`;
   }
-  const verb = r.outcome === 'won' ? 'You won' : 'You lost';
-  return `${verb} ${formatPoints(d.stake)}: ${factor(r.my_factor)} against `
+  if (r.outcome === 'lost') {
+    return `You lost, ${factor(r.my_factor)} against ${factor(r.their_factor)}. `
+      + 'Your points stay.';
+  }
+  return `You won ${formatPoints(d.stake)}: ${factor(r.my_factor)} against `
     + `${factor(r.their_factor)}.`;
 }
 
@@ -223,7 +229,7 @@ function duelItem(d, s) {
         event.currentTarget),
     }, 'Cancel the challenge');
   } else if (d.status === 'accepted' && d.day === s.today) {
-    line = `Today. Beat your target day by more than ${other} beats theirs. `
+    line = `Today. Beat your duel target by more than ${other} beats theirs. `
       + `You are at ${todayFactor(s)} times yours.`;
   } else if (d.status === 'accepted' && d.day < s.today) {
     line = `Waiting for ${other}'s day to end.`;
@@ -269,8 +275,9 @@ function renderDuels(s) {
   const past = duels.filter((d) => !live(d)).reverse();
 
   $('duel-text').textContent = during || s.phase === 'before'
-    ? 'Pick a day at least two days ahead and a stake. On the day, whoever beats their own '
-      + 'target day by the bigger factor wins the stake from the other. The Matchmaker also '
+    ? 'Pick a day at least two days ahead and a stake. On the day, whoever beats their duel '
+      + 'target by the bigger factor wins the stake, and the loser keeps their points. Your duel '
+      + 'target is your usual day or your target day, whichever is more. The Matchmaker also '
       + 'proposes duels.'
     : '';
   $('duel-text').hidden = !$('duel-text').textContent;
@@ -680,9 +687,11 @@ export function renderMoves() {
     return;
   }
 
+  const usual = s.duel_target > s.target_day
+    ? ` In a duel your usual day counts, as it is more: ${formatPoints(s.duel_target)}.` : '';
   $('moves-target').textContent = s.phase === 'during'
-    ? `Your target day today: ${formatPoints(s.target_day)}. Work points are what you log, `
-      + 'without bonuses or theme days.'
+    ? `Your target day today: ${formatPoints(s.target_day)}.${usual} Work points are what you `
+      + 'log, without bonuses or theme days.'
     : '';
   $('moves-target').hidden = !$('moves-target').textContent;
 

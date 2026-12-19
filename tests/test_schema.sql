@@ -2019,15 +2019,15 @@ begin
   assert d->'result' = '{"outcome": "lost", "my_factor": 1.00, "their_factor": 1.69,
                          "my_work": 191, "my_target": 191, "their_work": 100,
                          "their_target": 59}'::jsonb, 'Kit beat her target day by more';
-  assert (s->>'moves_points')::int = 70 - 300
-    and (s->>'score')::int = (select sum(work + bonus) from aor_daily(hal_id)) + 70 - 300,
-    'score = work and bonuses + heist - duel';
+  assert (s->>'moves_points')::int = 70
+    and (s->>'score')::int = (select sum(work + bonus) from aor_daily(hal_id)) + 70,
+    'score = work and bonuses + heist: the loser of a duel keeps their points';
   assert pg_temp.duel_in(get_me(pg_temp.token_of('kit@example.com')), 'Hal',
                          '2026-12-12')->'result'->>'outcome' = 'won', 'Kit won';
   assert (select x from jsonb_array_elements(pg_temp.board_row(l, 'Hal')->'daily_scores') x
           where (x->>'day_number')::int = 6)
-    = '{"day_number": 6, "score": -109, "bonus": 0, "moves": -300}'::jsonb,
-    'the duel moves the line on its day: 191 - 300';
+    = '{"day_number": 6, "score": 191, "bonus": 0, "moves": 0}'::jsonb,
+    'a lost duel leaves the line where it was';
   select x into m from jsonb_array_elements(l->'moves') x where x->>'kind' = 'duel';
   assert (m->>'over')::boolean and m->>'winner' = 'Kit'
     and (m->>'winner_id')::uuid = pg_temp.pid_of('kit@example.com')
@@ -2141,7 +2141,7 @@ declare
 begin
   assert pg_temp.duel_in(s, 'Jon', '2026-12-15')->'result'->>'outcome' = 'lost'
     and (pg_temp.duel_in(s, 'Jon', '2026-12-15')->'result'->>'my_work')::int = 191
-    and (s->>'moves_points')::int = 70 - 300 - 100, 'Jon (1.68) beat Hal (1.00) for 100';
+    and (s->>'moves_points')::int = 70, 'Jon (1.68) beat Hal (1.00) for 100; Hal keeps his';
 end
 $$;
 
@@ -2373,17 +2373,17 @@ declare
   l   jsonb := leaderboard();
   p   record;
   v_before integer := (select sum(work + bonus) from aor_daily(hal) where day < '2026-12-31')
-                      + 70 - 300 - 100;       -- Hal's points at the end of December 30
+                      + 70;          -- Hal's points at the end of December 30
   v_won    integer := floor(0.15 * v_before);
 begin
   s := get_me(pg_temp.token_of('hal@example.com'));
   assert s->'wager'->'result' = jsonb_build_object('won', true, 'reached', true, 'photo', true,
     'work', aor_day_score(10.2, 90, 180)), 'Hal won';
   assert v_won > 0 and (s->'wager'->>'amount')::int = v_won
-    and (s->>'moves_points')::int = 70 - 300 - 100 + v_won
+    and (s->>'moves_points')::int = 70 + v_won
     and (s->>'score')::int = v_before + aor_day_score(10.2, 90, 180) + v_won,
     'score = December 30 + the work of December 31 + 15% of December 30';
-  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = -330 + v_won
+  assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = 70 + v_won
     and (pg_temp.board_row(l, 'Hal')->>'score')::int = (s->>'score')::int
     and aor_rank(hal) = (pg_temp.board_row(l, 'Hal')->>'rank')::int, 'the same everywhere';
   assert (select (x->>'moves')::int from jsonb_array_elements(
@@ -2655,10 +2655,11 @@ begin
   perform pg_temp.set_clock('2026-12-31 02:00');
   perform pg_temp.expect_error(
     format('select set_wager(%L, 4)', pg_temp.token_of('bea@example.com')), 'wager_locked');
-  assert aor_wager_base(ada) = 2700 and aor_wager_base(cam) = 2800
-    and aor_wager_base(bea) = 2900 + 109 + 300, 'the late duels count, for all three';
-  assert (select amount from aor_wager_outcome(ada)) = floor(0.255 * 2700)
-    and (select amount from aor_wager_outcome(cam)) = 420
+  assert aor_wager_base(ada) = 2900 and aor_wager_base(cam) = 2900
+    and aor_wager_base(bea) = 2900 + 109 + 300,
+    'the late duels count, for all three: Bea wins both, Ada and Cam keep their points';
+  assert (select amount from aor_wager_outcome(ada)) = floor(0.255 * 2900)
+    and (select amount from aor_wager_outcome(cam)) = 435
     and (select amount from aor_wager_outcome(bea)) = floor(0.1875 * 3309), 'and so the amounts';
   assert (get_me(pg_temp.token_of('ada@example.com'))->'wager'->>'settled')::boolean,
     'from here on nothing dated December 30 can change';
@@ -2699,16 +2700,16 @@ begin
          ((select id from participants where email = 'eve@example.com'), '2026-12-31', 'z.jpg')
   on conflict (participant_id, day) do update set photo_path = excluded.photo_path;
   perform pg_temp.add_photo('ada@example.com', '2026-12-31');
-  assert aor_wager_base(ada) = 2700, 'the heist of December 31 leaves the base alone';
+  assert aor_wager_base(ada) = 2900, 'the heist of December 31 leaves the base alone';
   v_pending := aor_score(cam);
 
   perform pg_temp.set_clock('2026-12-31 17:00');               -- midnight in Italy
   assert (select is_over and photo and not reached and not won from aor_wager_outcome(cam))
-    and aor_score(cam) = v_pending - 420, 'Cam loses the same share Cam could have won';
+    and aor_score(cam) = v_pending - 435, 'Cam loses the same share Cam could have won';
 
   perform pg_temp.set_clock('2027-01-01 02:00');
   l := leaderboard();
-  assert (select won and amount = 688 from aor_wager_outcome(ada)), 'Ada wins';
+  assert (select won and amount = 739 from aor_wager_outcome(ada)), 'Ada wins';
   assert (select goals->>'pushups' = '300' and photo and not reached and not won
           from aor_wager_outcome(bea)), 'Bea is one push-up short';
   assert (select not photo and not won and reached from aor_wager_outcome(dot)),
@@ -3422,6 +3423,40 @@ begin
   d := v->'duels'->1;
   assert d->'events' = 'null'::jsonb, 'no play by play before December 19';
   assert (d->>'over')::boolean and d->>'winner_id' is null, 'over, a tie at 0';
+end
+$$;
+
+-- The duel target: from December 19 the more of the target day and the usual day before the
+-- duel (the days with work logged; a day of zeros and the duel day itself do not count).
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select p.id, x.day, x.miles, x.pushups, x.situps
+from public.participants p,
+     (values (date '2026-12-14', 4.0, 100, 0), (date '2026-12-15', 0, 0, 0),
+             (date '2026-12-16', 2.0, 0, 60)) as x (day, miles, pushups, situps)
+where p.email = 'ada@example.com';
+
+do $$
+declare
+  ada  uuid := (select id from participants where email = 'ada@example.com');
+  maya uuid := (select id from participants where email = 'maya@example.com');
+  d    jsonb := (select x from jsonb_array_elements(duel_tracker()->'duels') x
+                 where x->>'day' = '2026-12-19');
+begin
+  assert aor_day_score(3.0, 50, 30) > aor_target_day(ada, '2026-12-19'),
+    'Ada usually does more than her target';
+  assert aor_duel_target(ada, '2026-12-19') = aor_day_score(3.0, 50, 30),
+    'her usual day: 3 miles, 50 push-ups and 30 sit-ups over two days of work';
+  assert aor_duel_target(ada, '2026-12-17') = aor_target_day(ada, '2026-12-17'),
+    'duels before December 19 keep the target day';
+  assert aor_duel_target(maya, '2026-12-19') = aor_target_day(maya, '2026-12-19'),
+    'no days of work before: the target day';
+  assert (d->'sides'->0->>'target')::int = aor_duel_target(ada, '2026-12-19')
+    and (select challenger_target from aor_duel_outcome((d->>'id')::uuid))
+        = aor_duel_target(ada, '2026-12-19'), 'the tracker and the result use it';
+  assert (get_me(pg_temp.token_of('ada@example.com'))->>'duel_target')::int
+         = aor_duel_target(ada, '2026-12-19')
+    and (get_me(pg_temp.token_of('ada@example.com'))->>'target_day')::int
+         = aor_target_day(ada, '2026-12-19'), 'the check-in page has both';
 end
 $$;
 

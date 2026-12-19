@@ -1,8 +1,8 @@
 // Duels page: every duel, followed tap by tap. One card per accepted duel of the chosen duel
-// day: both sides' factor so far (their points of the day over the points of their target
-// day; the higher wins), their miles, push-ups and sit-ups so far, and a race chart through
-// the day. Pointing at a step of the chart
-// (or tapping it) writes that one move beside it.
+// day: both sides' factor so far (their points of the day over their duel target, the more
+// of their target day and their usual day; the higher wins the stake, the loser keeps their
+// points), their miles, push-ups and sit-ups so far, and a race chart through the day.
+// Pointing at a step of the chart (or tapping it) writes that one move beside it.
 // The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
 // Times are on the viewer's clock when it is one of the five zones, else Central.
 
@@ -195,7 +195,7 @@ function svg(tag, attrs = {}, text = null) {
 }
 
 // Both factors through the duel day: a step at every move, flat in between, up to now (or
-// to the end of that side's day). A dashed hairline marks 1.00×, the target day.
+// to the end of that side's day). A dashed hairline marks 1.00×, the duel target.
 function raceChart(duel, list, width) {
   const height = Math.round(Math.min(190, Math.max(130, width * 0.42)));
   const font = 13;

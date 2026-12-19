@@ -668,7 +668,11 @@ def _move_event_line(event: Any, yesterday: str) -> str:
     if event.outcome == 'tie':
         return f'{duel[0].upper()}{duel[1:]} was a tie: no points moved.'
 
-    return f'You {event.outcome} {duel}: {_points(event.points)}.'
+    # Only the winner gains: the loser keeps their points.
+    if event.outcome == 'lost':
+        return f'You lost {duel}. Your points stay as they were.'
+
+    return f'You won {duel}: {_points(event.points)}.'
 
 
 def radio_blocks(person: dict, roster: dict, site_url: str) -> list[Block]:
@@ -706,8 +710,8 @@ def move_lines(person: dict, roster: dict) -> list[str]:
     final wager to those who have none and have points to wager.
 
     'Yesterday Lane pulled a heist on you: 800 points.'
-    'Today you duel Gab for 200 points: beat your own target day by more than they beat
-    theirs.'
+    'Today you duel Gab for 200 points: beat your usual day or daily target, whichever is
+    more, by a bigger factor than they do.'
     'Gab challenged you to a duel on December 15 for 200 points. Accept or decline on the
     check-in page by the end of December 14.'
     'The Matchmaker proposes a duel between you and Gab on December 19 for 300 points. Gab
@@ -722,7 +726,8 @@ def move_lines(person: dict, roster: dict) -> list[str]:
     if moves.today_duel and moves.today_duel.day == clock.today:
         lines.append(
             f'Today you duel {moves.today_duel.other} for {_points(moves.today_duel.stake)}: '
-            'beat your own target day by more than they beat theirs.'
+            'beat your usual day or daily target, whichever is more, by a bigger factor than '
+            'they do.'
         )
 
     for challenge in moves.incoming:

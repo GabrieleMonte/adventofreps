@@ -117,6 +117,9 @@ begin
          = ((p->>'winner_side')::int = 0), 'packet: the higher percent wins';
   assert (p->'sides'->((p->>'winner_side')::int)->>'points_swing')::int = 200,
     'packet: the winner gains the stake';
+  assert (p->'sides'->(1 - (p->>'winner_side')::int)->>'points_swing')::int = 0,
+    'packet: the loser keeps their points';
+  assert p->'sides'->0->>'target_kind' = 'daily_target', 'packet: a target day before Dec 19';
   assert jsonb_array_length(p->'sides'->0->'recent') = 3, 'packet: three recent days';
   assert (p->>'athletes')::int = 2 and p->'leader'->>'name' is not null, 'packet: leader';
 

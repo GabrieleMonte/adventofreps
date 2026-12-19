@@ -19,14 +19,16 @@ Over-the-top sports radio, as if the duel decided the fate of the free world. Tw
 1. **Station sting (5 seconds).** `{"cue": "jingle"}`, then Bruno's one-line station ID:
    "Good evening, amici e amiche. You're tuned to Advent of Reps Radio..." and Kev's hello.
 2. **Pre-game (30 to 40 seconds).** Each athlete's place on the leaderboard (`rank_now`,
-   `score_now`), streak (`streak_now`), recent form (`recent`), their target day
-   (`target_amounts`), and the stake.
+   `score_now`), streak (`streak_now`), recent form (`recent`), their duel target
+   (`target_amounts`: their daily target, or their usual day when `target_kind` is
+   `usual_day` because they usually do more), and the stake.
 3. **Play-by-play (60 to 90 seconds).** The day in order, from `play_by_play`: logged
    amounts, every lead change (`lead_change`: add `{"cue": "crowd"}` after the big ones),
    the athletes' notes. Group the taps of one moment ("6:12 PM, 20 sit-ups and 10
    push-ups"). Not every tap needs a mention: tell the story.
-4. **Verdict (30 seconds).** Winner, each side's `percent` of their target day, the points
-   swing (`points_swing`, the `stake`), streaks, then `{"cue": "airhorn"}` and the sign-off.
+4. **Verdict (30 seconds).** Winner, each side's `percent` of their duel target, the points
+   the winner gains (`points_swing`, the `stake`; the loser keeps their points), streaks,
+   then `{"cue": "airhorn"}` and the sign-off.
 
 ## Rules
 
@@ -36,9 +38,10 @@ Over-the-top sports radio, as if the duel decided the fate of the free world. Tw
   athlete's own clock with their zone ("10:06 PM, Pacific time"). Use the play by play's
   `percent_after` for the race; do not compute new numbers (no differences, no sums across
   athletes, no averages).
-- **Who wins.** The duel is won on work divided by one's own target day (`percent`), not
+- **Who wins.** The duel is won on work divided by one's own duel target (`percent`), not
   on raw amounts. Say so when the raw amounts point the other way: a 2-mile run by someone
-  whose target day is 1 mile beats a 3-mile run by someone whose target day is 3 miles.
+  whose target is 1 mile beats a 3-mile run by someone whose target is 3 miles. Only the
+  winner gains points; never say the loser drops or gives up points.
 - **Hype over roast**, by a wide margin. The funniest roasts land on whoever is near the
   top of the leaderboard (`leader` is first place overall).
 - **Roasts target game behavior only**: scores, timing, streaks, late logging, notes and

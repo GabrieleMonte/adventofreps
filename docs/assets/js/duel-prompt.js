@@ -262,8 +262,8 @@ function showChallenge(step) {
         : `The end of ${formatDate(d.answer_by)}`],
     ])],
     text: el('p', {}, proposed ? bothMustAccept(d) : '',
-      'Whoever beats their own daily target by the bigger factor that day takes '
-      + `${formatPoints(d.stake)} from the other.`),
+      'Whoever beats their usual day or daily target, whichever is more, by the bigger factor '
+      + `that day wins ${formatPoints(d.stake)}. The loser keeps their points.`),
     actions: [
       el('p', { class: 'notice', id: 'duel-prompt-error', role: 'alert', hidden: true }),
       el('div', { class: 'duel-choice' },
@@ -474,7 +474,7 @@ function showToday(step) {
     title: `Today you duel ${d.opponent.name}.`,
     facts: factList([
       ['Stake', el('b', {}, formatPoints(d.stake))],
-      ['You are at', `${todayFactor(s)} times your target`],
+      ['You are at', `${todayFactor(s)} times your duel target`],
       ['Until', `Midnight, ${zoneTime(s.tz)}`],
     ]),
     text: el('p', {}, whatToDo(d)),
@@ -483,8 +483,8 @@ function showToday(step) {
 }
 
 function whatToDo(d) {
-  return `Beat your daily target by a bigger factor than ${d.opponent.name} beats theirs. `
-    + 'Everything you log today counts.';
+  return 'Beat your usual day or daily target, whichever is more, by a bigger factor than '
+    + `${d.opponent.name} beats theirs. Everything you log today counts.`;
 }
 
 // "Decide later": nothing opens by itself for the rest of this visit but a new challenge or
@@ -593,7 +593,7 @@ function cardOf(d, s) {
       el('p', { class: 'label' }, formatPoints(d.stake))),
     el('h2', { id: 'duel-card-title' }, `Today you duel ${d.opponent.name}.`),
     el('p', { class: 'duel-factor' }, el('b', { class: 'num' }, todayFactor(s)),
-      ' times your target so far'),
+      ' times your duel target so far'),
     el('p', { class: 'small muted' }, `${whatToDo(d)} Your day ends at midnight, `
       + `${zoneTime(s.tz)}.`),
     el('p', { class: 'small' }, el('a', { href: 'duels.html' }, 'Follow it live')));
