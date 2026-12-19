@@ -1618,8 +1618,8 @@ select pg_temp.set_clock('2026-12-07 10:00');
 
 do $$
 begin
-  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 1000);   -- 698
-  perform log_progress(pg_temp.token_of('kit@example.com'), 'situps', 2000);    -- 562
+  perform log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 750);    -- 698
+  perform log_progress(pg_temp.token_of('kit@example.com'), 'situps', 1880);    -- 562
   perform log_progress(pg_temp.token_of('kit@example.com'), 'miles', 10);       -- + 562
   perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 10);       -- 562
   perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 1);        -- 100
@@ -1674,7 +1674,7 @@ begin
     'heist_not_ready');
 
   -- Kit has the work (283 for a threshold of 177) but has not logged the day.
-  s := log_progress(tk, 'pushups', 300);
+  s := log_progress(tk, 'pushups', 283);
   assert (s->'heist'->>'threshold')::int = 177 and (s->>'work_points_today')::int = 283
     and not (s->>'checked_in_today')::boolean
     and s->'heist'->'missing' = '["log", "photo"]'::jsonb, 'Kit has not logged today';
@@ -1815,7 +1815,7 @@ declare
   s  jsonb;
   dc uuid;
 begin
-  perform log_progress(tk, 'situps', 2000);
+  perform log_progress(tk, 'situps', 1878);             -- 562, as 2,000 scored before
   perform log_progress(tk, 'miles', 10);
   perform log_progress(tj, 'miles', 9);                 -- 520 for 504
   perform pg_temp.add_photo('jon@example.com', '2026-12-10');
@@ -2103,9 +2103,9 @@ begin
   perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 2);    -- 168 of 100
   perform log_progress(pg_temp.token_of('lou@example.com'), 'miles', 2);    -- 168 of 100
 
-  -- Ivy, in Italy, logs 300 push-ups: 566 with the theme, 283 plain, short of 3 x 124.
+  -- Ivy, in Italy, logs 300 push-ups: 600 with the theme, 300 plain, short of 3 x 124.
   s := log_progress(pg_temp.token_of('ivy@example.com'), 'pushups', 300);
-  assert (s->>'score_today')::int = 566 and (s->>'work_points_today')::int = 283
+  assert (s->>'score_today')::int = 600 and (s->>'work_points_today')::int = 300
     and (s->'heist'->>'threshold')::int = 372 and s->'heist'->'missing' ? 'work',
     'the heist counts plain work points';
 end
@@ -2258,12 +2258,12 @@ begin
     and (s->'wager'->>'min_goal')::int = 2 * 259, 'a new target leaves the usual day alone';
   perform set_wager(th, 2);
 
-  -- Kit logs 1,050 sit-ups a day: even 2 times that does not fit in one day.
+  -- Kit logs 990 sit-ups a day: 3 times that does not fit in one day.
   perform pg_temp.expect_error(
-    format('select set_wager(%L, 2)', pg_temp.token_of('kit@example.com')), 'goal_too_high');
+    format('select set_wager(%L, 3)', pg_temp.token_of('kit@example.com')), 'goal_too_high');
   perform set_wager(pg_temp.token_of('jon@example.com'), 2);      -- 2 x 6.3 = 12.6 miles
   perform set_wager(pg_temp.token_of('max@example.com'), 3);      -- 3 x 2.7 = 8.1 miles
-  perform set_wager(pg_temp.token_of('ivy@example.com'), 2);      -- 2 x 500 = 1,000 push-ups
+  perform set_wager(pg_temp.token_of('ivy@example.com'), 2);      -- 2 x 417 = 834 push-ups
 
   assert (pg_temp.in_roster(job_roster(), 'hal@example.com')->>'has_wager')::boolean
     and not (pg_temp.in_roster(job_roster(), 'lou@example.com')->>'has_wager')::boolean,
@@ -2288,7 +2288,7 @@ begin
   perform pg_temp.expect_error(format('select clear_wager(%L)', ti), 'wager_locked');
   s := get_me(ti);
   assert (s->'wager'->>'locked')::boolean and not (s->'wager'->>'open')::boolean
-    and (s->'wager'->'goals'->>'pushups')::int = 1000 and s->'wager'->'options' = '[]'::jsonb
+    and (s->'wager'->'goals'->>'pushups')::int = 834 and s->'wager'->'options' = '[]'::jsonb
     and (s->'wager'->'done'->>'pushups')::int = 0 and not (s->'wager'->>'reached')::boolean,
     'locked at the start of her December 31';
   s := set_wager(pg_temp.token_of('hal@example.com'), 3);
@@ -2326,11 +2326,11 @@ begin
     and s->'wager'->'done' = s->'wager'->'goals'
     and s->'wager'->'result' = 'null'::jsonb, 'all reached; the result comes at midnight';
 
-  -- Jon: all of it, but no photo. Max: a photo, but 8 of 8.1 miles, and 500 push-ups that
+  -- Jon: all of it, but no photo. Max: a photo, but 8 of 8.1 miles, and 417 push-ups that
   -- nobody asked for.
   perform log_progress(pg_temp.token_of('jon@example.com'), 'miles', 13);
   perform log_progress(pg_temp.token_of('max@example.com'), 'miles', 8);
-  perform log_progress(pg_temp.token_of('max@example.com'), 'pushups', 500);
+  perform log_progress(pg_temp.token_of('max@example.com'), 'pushups', 417);
   perform pg_temp.add_photo('max@example.com', '2026-12-31');
 
   -- Ivy, in Italy: all of it, with a photo, before her midnight (17:00 Central).
@@ -2353,7 +2353,7 @@ begin
   assert v_bet > 0 and (select count(*) from jsonb_array_elements(l->'moves') m
                         where m->>'kind' = 'wager') = 1
     and (select m->>'name' = 'Ivy' and (m->>'won')::boolean and (m->>'amount')::int = v_bet
-                and (m->>'times')::int = 2 and (m->>'goal')::int = aor_day_score(null, 1000, null)
+                and (m->>'times')::int = 2 and (m->>'goal')::int = aor_day_score(null, 834, null)
                 and (m->>'day_number')::int = 25
          from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager'),
     'Ivy''s wager is resolved at her midnight; the others are still private';
@@ -2398,11 +2398,11 @@ begin
   assert not (s->'wager'->'result'->>'won')::boolean
     and not (s->'wager'->'result'->>'reached')::boolean
     and (s->'wager'->'result'->>'photo')::boolean
-    and s->'wager'->'done' = '{"miles": 8.0, "pushups": 500, "situps": 0}'::jsonb,
+    and s->'wager'->'done' = '{"miles": 8.0, "pushups": 417, "situps": 0}'::jsonb,
     'short by 0.1 miles';
   assert (s->>'moves_points')::int = 141 - (s->'wager'->>'amount')::int
     and (s->'wager'->>'amount')::int
-        = floor(0.15 * ((s->>'score')::int - aor_day_score(8, 500, 0)
+        = floor(0.15 * ((s->>'score')::int - aor_day_score(8, 417, 0)
                         + (s->'wager'->>'amount')::int)),
     'Max loses what he would have won';
   assert pg_temp.in_roster(job_roster(), 'max@example.com')->'wager_result'
@@ -3356,6 +3356,39 @@ $$;
 
 update public.matchmaker_rounds
 set made_at = null, athletes = null, pairs = null, sat_out = null, tried_at = null, problem = null;
+
+-- Big days weigh more: push-ups past 200 ease up to 1.5 times each at 300, sit-ups past
+-- 1,200 up to 1.25 times at 1,600. Below that, and miles, are scored as before.
+do $$
+begin
+  assert aor_activity_score('pushups', 75) = 100 and aor_activity_score('pushups', 200) = 209
+    and aor_activity_score('pushups', 150) = 168, 'up to 200 push-ups as before';
+  assert aor_activity_score('pushups', 250) = 250 and aor_activity_score('pushups', 300) = 300
+    and aor_activity_score('pushups', 400) = 399 and aor_activity_score('pushups', 500) = 490,
+    'past 200 they weigh more';
+  assert aor_eased_amount(300, 200, 300, 1.5) = 325 and aor_eased_amount(400, 200, 300, 1.5) = 475,
+    'half the extra weight over the easing, all of it beyond';
+  assert aor_activity_score('situps', 1200) = 383 and aor_activity_score('situps', 1600) = 487
+    and aor_activity_score('situps', 2000) = 594, 'sit-ups past 1,200';
+  assert aor_activity_score('miles', 5) = 334 and aor_activity_score('miles', 10) = 562
+    and aor_activity_score('pushups', 0) = 0 and aor_activity_score('pushups', null) = 0,
+    'miles unchanged';
+  -- No jump where the easing starts: 10 more push-ups (from 150) or 50 more sit-ups (from
+  -- 1,000) are worth about what the 10 or 50 before them were.
+  assert (select max(abs(g.later - g.before)) from (
+            select aor_activity_score('pushups', n + 20) - aor_activity_score('pushups', n + 10)
+                     as later,
+                   aor_activity_score('pushups', n + 10) - aor_activity_score('pushups', n)
+                     as before
+            from generate_series(150, 1000) n) g) <= 2, 'push-ups rise smoothly';
+  assert (select max(abs(g.later - g.before)) from (
+            select aor_activity_score('situps', n + 100) - aor_activity_score('situps', n + 50)
+                     as later,
+                   aor_activity_score('situps', n + 50) - aor_activity_score('situps', n)
+                     as before
+            from generate_series(1000, 2500) n) g) <= 2, 'sit-ups rise smoothly';
+end
+$$;
 
 -- =====================================================================================
 -- The play by play of a duel: progress_log and duel_tracker()

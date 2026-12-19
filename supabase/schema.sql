@@ -532,21 +532,50 @@ as $$
   select count(*)::integer from checkins where participant_id = p_id
 $$;
 
+-- The amount a score is worked out from: the amount itself up to p_from; above it each extra
+-- unit weighs more, its weight easing from 1 at p_from to p_weight at p_full (smoothstep,
+-- 3t^2 - 2t^3, so the points per unit rise without a jump) and staying p_weight beyond.
+-- The extra is the integral of that weight less 1, with t = (amount - from) / (full - from):
+--   (weight - 1) * (full - from) * (t^3 - t^4 / 2)           up to p_full,
+--   (weight - 1) * ((full - from) / 2 + amount - full)        beyond.
+create or replace function public.aor_eased_amount(
+  p_amount numeric, p_from numeric, p_full numeric, p_weight numeric
+)
+returns numeric
+language sql immutable
+as $$
+  select case
+    when p_amount <= p_from then p_amount
+    when p_amount < p_full then p_amount + (p_weight - 1) * (p_full - p_from)
+      * (power((p_amount - p_from) / (p_full - p_from), 3)
+         - power((p_amount - p_from) / (p_full - p_from), 4) / 2)
+    else p_amount + (p_weight - 1) * ((p_full - p_from) / 2 + p_amount - p_full)
+  end
+$$;
+
 -- Score of one activity for one day's work, built like a decathlon table. Each benchmark
 -- is about 15 minutes of work for an average person and is worth 100; the score grows
 -- with the work to the power 0.75, so 5 times the benchmark is worth 334:
 --   score = round(100 * (amount / benchmark) ^ 0.75)
 --   benchmarks: 1 mile (run or walk), 75 push-ups, 200 sit-ups
+-- Big days of push-ups and sit-ups weigh more, as the same muscles tire far sooner than a
+-- run does (aor_eased_amount): push-ups past 200 in a day ease up to 1.5 times each from
+-- 300 on (300 score 300, about 4.3 miles), sit-ups past 1,200 up to 1.25 times each from
+-- 1,600 on. Below those, scores are as they always were.
 -- p_activity is 'miles', 'pushups' or 'situps'; anything else, or no work, scores 0.
 create or replace function public.aor_activity_score(p_activity text, p_amount numeric)
 returns integer
 language sql immutable
 as $$
-  select round(100 * power(greatest(coalesce(p_amount, 0), 0) / case p_activity
-    when 'miles' then 1.0
-    when 'pushups' then 75.0
-    when 'situps' then 200.0
-  end, 0.75))::integer
+  select round(100 * power(case p_activity
+      when 'pushups' then aor_eased_amount(greatest(coalesce(p_amount, 0), 0), 200, 300, 1.5)
+      when 'situps' then aor_eased_amount(greatest(coalesce(p_amount, 0), 0), 1200, 1600, 1.25)
+      else greatest(coalesce(p_amount, 0), 0)
+    end / case p_activity
+      when 'miles' then 1.0
+      when 'pushups' then 75.0
+      when 'situps' then 200.0
+    end, 0.75))::integer
 $$;
 
 -- Streak bonus for the n-th day of a run of consecutive completed days: 50, 75, 100, 125

@@ -201,3 +201,12 @@ def test_a_bad_line_is_a_failure_and_a_busy_server_is_retried(elevenlabs, tmp_pa
 
     replies.append(FakeResponse(200, content=b'mp3'))
     assert radio.voice_line('Kev', 'Yeah.', tmp_path).read_bytes() == b'mp3'
+
+
+@pytest.mark.parametrize('activity, amount, points', [
+    ('miles', 5, 334), ('pushups', 200, 209), ('pushups', 250, 250), ('pushups', 300, 300),
+    ('pushups', 500, 490), ('situps', 1200, 383), ('situps', 1600, 487), ('situps', 2000, 594),
+])
+def test_scores_match_the_database(activity, amount, points):
+    # Big days of push-ups and sit-ups weigh more, as in aor_activity_score.
+    assert radio.activity_score(activity, amount) == points

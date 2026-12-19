@@ -107,8 +107,10 @@ SPELLED_NUMBERS = (
     'thousand',
 )
 
-# Scoring, as in the database (aor_activity_score): round(100 * (amount / benchmark)^0.75).
+# Scoring, as in the database (aor_activity_score): round(100 * (amount / benchmark)^0.75),
+# the amount eased up for big days (aor_eased_amount): (from, full, weight) per activity.
 BENCHMARKS = {'miles': 1.0, 'pushups': 75.0, 'situps': 200.0}
+EASING = {'pushups': (200.0, 300.0, 1.5), 'situps': (1200.0, 1600.0, 1.25)}
 ACTIVITIES = ('miles', 'pushups', 'situps')
 
 EXIT_SCRIPT_REJECTED = 3
@@ -148,9 +150,27 @@ def mailer_key() -> str:
 # Packets
 # =============================================================================
 
+def eased_amount(amount: float, start: float, full: float, weight: float) -> float:
+    """The amount a score is worked out from: above `start` each extra unit weighs more, its
+    weight easing (smoothstep) from 1 at `start` to `weight` at `full`."""
+    if amount <= start:
+        return amount
+
+    span = full - start
+    if amount < full:
+        t = (amount - start) / span
+        return amount + (weight - 1) * span * (t ** 3 - t ** 4 / 2)
+
+    return amount + (weight - 1) * (span / 2 + amount - full)
+
+
 def activity_score(activity: str, amount: float) -> int:
     """Score of one activity's total for a day, rounded half away from zero."""
-    value = 100 * (max(float(amount), 0.0) / BENCHMARKS[activity]) ** 0.75
+    amount = max(float(amount), 0.0)
+    if activity in EASING:
+        amount = eased_amount(amount, *EASING[activity])
+
+    value = 100 * (amount / BENCHMARKS[activity]) ** 0.75
     return int(Decimal(repr(value)).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
 
 
