@@ -2422,12 +2422,6 @@ stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M1.5 1.5 8 8l6.5-6.5
     text-align: center;
   }
 }
-@media (min-width: 760px) {
-  .s-curve {
-    grid-template-columns: 1fr 1fr;
-    align-items: start;
-  }
-}
 
 /* ---------------------------------------------------------------------------------------
    Wider screens
