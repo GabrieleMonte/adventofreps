@@ -3355,6 +3355,80 @@ $$;
 
 update public.matchmaker_rounds
 set made_at = null, athletes = null, pairs = null, sat_out = null, tried_at = null, problem = null;
+
+-- =====================================================================================
+-- The play by play of a duel: progress_log and duel_tracker()
+-- =====================================================================================
+
+truncate public.participants cascade;
+select pg_temp.set_clock('2026-12-07 08:00');
+select sign_up('ada@example.com', 'Ada', 1, 50, null, '123456', 'America/Chicago') is null;
+select sign_up('maya@example.com', 'Maya', null, 100, 200, '123456', 'Europe/Rome') is null;
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select a.id, b.id, '2026-12-19', 300, 'accepted' from public.participants a, public.participants b
+where a.email = 'ada@example.com' and b.email = 'maya@example.com';
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select b.id, a.id, '2026-12-17', 200, 'accepted' from public.participants a, public.participants b
+where a.email = 'ada@example.com' and b.email = 'maya@example.com';
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select a.id, b.id, '2026-12-21', 100, 'pending' from public.participants a, public.participants b
+where a.email = 'ada@example.com' and b.email = 'maya@example.com';
+
+-- Maya's December 19 starts at 17:00 Central on the 18th.
+select pg_temp.set_clock('2026-12-18 18:00');
+select log_progress(pg_temp.token_of('maya@example.com'), 'pushups', 60) is not null;
+select pg_temp.set_clock('2026-12-19 08:00');
+select log_progress(pg_temp.token_of('ada@example.com'), 'miles', 0.5) is not null;
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', 50) is not null;
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', -80) is not null;
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', -5) is not null;
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', 30) is not null;
+select pg_temp.set_clock('2026-12-19 09:00');
+select check_in(pg_temp.token_of('maya@example.com'), null) is not null;
+select check_in(pg_temp.token_of('maya@example.com'), null) is not null;
+
+do $$
+declare
+  v jsonb := duel_tracker();
+  d jsonb;
+begin
+  assert jsonb_array_length(v->'duels') = 2, 'accepted duels only';
+  d := v->'duels'->0;
+  assert d->>'day' = '2026-12-19' and (d->>'stake')::int = 300, 'newest day first';
+  assert (d->>'started')::boolean and not (d->>'over')::boolean, 'live';
+  assert d->'sides'->0->>'name' = 'Ada' and d->'sides'->1->>'name' = 'Maya', 'challenger first';
+  assert (d->'sides'->1->>'starts')::timestamptz = '2026-12-18 17:00 America/Chicago',
+    'Maya starts on Italy time';
+  assert (d->'sides'->1->>'work')::int = (d->'sides'->1->>'target')::int, 'I did it: target';
+  assert (d->'sides'->0->>'work')::int = aor_day_score(0.5, 30, 0), 'Ada so far';
+
+  -- Maya 60; Ada 0.5 mi, +50, -50 (only what there was), +30; Maya I did it: +40, +200.
+  -- The -5 on nothing changed nothing, and the second I did it neither.
+  assert (select array_agg(e->>'side' || ' ' || (e->>'activity') || ' '
+                           || (e->>'amount')::numeric::text order by o)
+          from jsonb_array_elements(d->'events') with ordinality as t (e, o))
+    = array['1 pushups 60.0', '0 miles 0.5', '0 pushups 50.0', '0 pushups -50.0',
+            '0 pushups 30.0', '1 pushups 40.0', '1 situps 200.0'], 'every change, in order';
+  assert (select array_agg((e->>'work')::int order by o)
+          from jsonb_array_elements(d->'events') with ordinality as t (e, o))
+    = array[aor_day_score(0, 60, 0), aor_day_score(0.5, 0, 0), aor_day_score(0.5, 50, 0),
+            aor_day_score(0.5, 0, 0), aor_day_score(0.5, 30, 0), aor_day_score(0, 100, 0),
+            aor_day_score(0, 100, 200)], 'the points after each change';
+
+  d := v->'duels'->1;
+  assert d->'events' = 'null'::jsonb, 'no play by play before December 19';
+  assert (d->>'over')::boolean and d->>'winner_id' is null, 'over, a tie at 0';
+end
+$$;
+
+-- Nobody outside reads the log directly.
+do $$
+begin
+  assert not has_table_privilege('anon', 'public.progress_log', 'select'), 'log closed';
+  assert has_function_privilege('anon', 'public.duel_tracker()', 'execute'), 'tracker open';
+end
+$$;
+
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 truncate public.daily_content;

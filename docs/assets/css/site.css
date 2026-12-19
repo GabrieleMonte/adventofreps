@@ -2894,3 +2894,142 @@ dialog.duel-prompt::backdrop {
   font-size: 40px;
   line-height: 1;
 }
+
+/* ---------------------------------------------------------------------------------------
+   Leaderboard: the duels, tap by tap (duel-board.js). One card per duel between hairlines:
+   each side's factor as a number and a bar (the challenger in the accent, the opponent in
+   the text colour and dashed in the race chart), the race chart, then the play by play.
+   --------------------------------------------------------------------------------------- */
+.duel-days {
+  max-width: 100%;
+  overflow-x: auto;
+}
+.duel-days button {
+  min-width: 0;
+  white-space: nowrap;
+}
+.duel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--line);
+}
+.duel-match {
+  padding: 14px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+.duel-match > * + * {
+  margin-top: 10px;
+}
+.duel-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+.duel-sides > * + * {
+  margin-top: 8px;
+}
+.duel-side {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 2px 12px;
+}
+.duel-name {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.duel-name .who {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.duel-name .caption {
+  white-space: nowrap;
+}
+.duel-score {
+  font-size: var(--fs-body);
+}
+.duel-side.ahead .who,
+.duel-side.ahead .duel-score {
+  font-weight: 700;
+}
+.duel-bar {
+  grid-column: 1 / -1;
+  position: relative;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--line);
+}
+.duel-bar .fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 3px;
+  background: var(--accent);
+}
+.duel-side[data-side="1"] .duel-bar .fill {
+  background: var(--text);
+}
+/* 1.00×: the athlete's own target day. */
+.duel-bar .goal {
+  position: absolute;
+  top: -3px;
+  bottom: -3px;
+  width: 1.5px;
+  margin-left: -0.75px;
+  background: var(--muted);
+}
+.duel-verdict {
+  color: var(--text);
+}
+.duel-race {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.duel-fold {
+  border-bottom: 0;
+}
+.duel-plays {
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+  font-size: var(--fs-small);
+}
+.duel-plays li {
+  display: grid;
+  grid-template-columns: 4.9em minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 12px;
+  padding: 5px 0;
+  border-top: 1px solid var(--line);
+  line-height: 1.35;
+}
+.duel-at,
+.duel-note {
+  color: var(--muted);
+  font-size: var(--fs-caption);
+}
+.duel-at {
+  line-height: 1.2;
+}
+.duel-what {
+  overflow-wrap: break-word;
+}
+/* The side's colour next to its name. */
+.duel-what b::before {
+  content: "";
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin: 0 6px 1px 0;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.duel-plays li[data-side="1"] .duel-what b::before {
+  background: var(--text);
+}

@@ -6,6 +6,15 @@
 import { api, photoUrl, readToken, storedName } from './api.js';
 import { artworkAt, cleanSong } from './songs.js';
 import { openStories } from './stories.js';
+
+// The duels, tap by tap: loaded on their own, so the leaderboard works the same if they fail.
+let loadDuels = () => {};
+import('./duel-board.js').then((module) => {
+  loadDuels = module.loadDuels;
+  if (board) {
+    loadDuels();
+  }
+}).catch(() => {});
 import {
   ACTIVITIES, barWidth, chosen, describeProgress, describeShort, el, formatAmount, formatCount,
   formatDate, formatPoints, plural, unitFor, zoneOf, zoneTime,
@@ -1359,6 +1368,7 @@ async function load() {
   renderFeed();
   renderChart();
   renderStories();
+  loadDuels();
 }
 
 setInterval(() => {

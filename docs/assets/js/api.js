@@ -144,6 +144,7 @@ export const api = {
   setWager: (token, times) => rpc('set_wager', { p_token: token, p_times: times }),
   clearWager: (token) => rpc('clear_wager', { p_token: token }),
   leaderboard: () => rpc('leaderboard'),
+  duelTracker: () => rpc('duel_tracker'),
 };
 
 function uuid() {

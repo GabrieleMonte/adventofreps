@@ -1766,6 +1766,8 @@ declare
   v_today    date;
   v_phase    text;
   v_cur      commitments;
+  v_before   progress;
+  v_after    progress;
   v_inserted integer;
 begin
   select * into v_p from participants where token = p_token;
@@ -1806,14 +1808,29 @@ begin
   where participant_id = v_p.id and effective_date <= v_today
   order by effective_date desc limit 1;
 
-  insert into progress (participant_id, day, miles, pushups, situps)
-  values (v_p.id, v_today,
-          coalesce(v_cur.miles, 0), coalesce(v_cur.pushups, 0), coalesce(v_cur.situps, 0))
-  on conflict (participant_id, day) do update
-    set miles = greatest(progress.miles, excluded.miles),
-        pushups = greatest(progress.pushups, excluded.pushups),
-        situps = greatest(progress.situps, excluded.situps),
-        updated_at = now();
+  -- Lock the day's row first, so that what was raised can be written to progress_log.
+  insert into progress (participant_id, day) values (v_p.id, v_today)
+  on conflict (participant_id, day) do nothing;
+
+  select * into v_before from progress
+  where participant_id = v_p.id and day = v_today
+  for update;
+
+  update progress
+  set miles = greatest(miles, coalesce(v_cur.miles, 0)),
+      pushups = greatest(pushups, coalesce(v_cur.pushups, 0)),
+      situps = greatest(situps, coalesce(v_cur.situps, 0)),
+      updated_at = now()
+  where participant_id = v_p.id and day = v_today
+  returning * into v_after;
+
+  insert into progress_log (participant_id, day, at, activity, amount, total)
+  select v_p.id, v_today, aor_now(), c.activity, c.total - c.before, c.total
+  from (values ('miles', v_before.miles, v_after.miles),
+               ('pushups', v_before.pushups::numeric, v_after.pushups::numeric),
+               ('situps', v_before.situps::numeric, v_after.situps::numeric))
+       as c (activity, before, total)
+  where c.total <> c.before;
 
   return aor_participant_state(v_p.id) || jsonb_build_object('completed_now', v_inserted = 1);
 end
@@ -2796,6 +2813,73 @@ begin
 end
 $$;
 
+-- The duels, followed tap by tap, for the leaderboard (public, like it). Every accepted duel,
+-- newest day first:
+--   {id, day, day_number, stake, source, started, over, winner_id (the winner's public_id,
+--    null until the duel is over and on a tie),
+--    sides: [challenger, opponent], each {name, public_id, tz, starts, ends (their duel day),
+--      target (the points of their target day), work (their points of that day so far)},
+--    events: every change to either side's progress on the duel day, in order,
+--      [{at, side (0 challenger, 1 opponent), activity, amount, work (that side's points
+--      after it)}], or null for a duel day from before progress_log was kept}.
+-- A side's factor is work / target, as in aor_duel_outcome. now is the database clock.
+create or replace function public.duel_tracker()
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select jsonb_build_object(
+    'now', aor_now(),
+    'duels', coalesce((
+      select jsonb_agg(x.item order by x.day desc, x.at)
+      from (
+        select d.day, coalesce(d.responded_at, d.created_at) as at, jsonb_build_object(
+                 'id', d.id, 'day', d.day, 'day_number', d.day - f.start_date + 1,
+                 'stake', d.stake, 'source', d.source, 'started', s.started,
+                 'over', o.is_over, 'winner_id', w.public_id,
+                 'sides', s.sides, 'events', e.events) as item
+        from duels d
+        cross join config f
+        cross join lateral aor_duel_outcome(d.id) o
+        left join participants w on w.id = o.winner_id
+        cross join lateral (
+          select jsonb_agg(jsonb_build_object(
+                   'name', p.display_name, 'public_id', p.public_id,
+                   'tz', aor_zone(p.id, d.day),
+                   'starts', aor_day_end(p.id, d.day - 1), 'ends', aor_day_end(p.id, d.day),
+                   'target', aor_target_day(p.id, d.day), 'work', aor_work_on(p.id, d.day))
+                   order by v.side) as sides,
+                 bool_or(aor_now() >= aor_day_end(p.id, d.day - 1)) as started
+          from (values (0, d.challenger_id), (1, d.opponent_id)) as v (side, id)
+          join participants p on p.id = v.id
+        ) s
+        cross join lateral (
+          -- The play by play is kept from December 19, 2026, the first duel day after
+          -- progress_log was added.
+          select case when d.day >= date '2026-12-19' then coalesce(jsonb_agg(
+                   jsonb_build_object(
+                     'at', l.at, 'side', v.side, 'activity', l.activity, 'amount', l.amount,
+                     'work', aor_day_score(r.miles, r.pushups::integer, r.situps::integer))
+                   order by l.at, l.id), '[]'::jsonb) end as events
+          from (values (0, d.challenger_id), (1, d.opponent_id)) as v (side, id)
+          join progress_log l on l.participant_id = v.id and l.day = d.day
+          cross join lateral (
+            -- Each activity's total right after this change.
+            select coalesce(max(m.total) filter (where m.activity = 'miles'), 0) as miles,
+                   coalesce(max(m.total) filter (where m.activity = 'pushups'), 0) as pushups,
+                   coalesce(max(m.total) filter (where m.activity = 'situps'), 0) as situps
+            from (
+              select distinct on (k.activity) k.activity, k.total
+              from progress_log k
+              where k.participant_id = l.participant_id and k.day = l.day and k.id <= l.id
+              order by k.activity, k.id desc
+            ) m
+          ) r
+        ) e
+        where d.status = 'accepted'
+      ) x), '[]'::jsonb)
+  )
+$$;
+
 -- =====================================================================================
 -- 5. Job API: service key only (scheduled email jobs)
 -- =====================================================================================
@@ -3095,7 +3179,8 @@ revoke all on function
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),
-  public.leaderboard(), public.job_roster(), public.job_log_email(uuid, text, text),
+  public.leaderboard(), public.duel_tracker(), public.job_roster(),
+  public.job_log_email(uuid, text, text),
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text),
   public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
@@ -3123,7 +3208,7 @@ grant execute on function
   public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
   public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
   public.set_wager(text, integer), public.clear_wager(text),
-  public.leaderboard(), public.mailer_roster(text),
+  public.leaderboard(), public.duel_tracker(), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text)
 to anon, authenticated;
 
