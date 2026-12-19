@@ -199,33 +199,44 @@ a:hover {
   border-bottom-color: var(--accent);
 }
 
-/* On a phone the name gives way to the site's own icon (its text is still read out). */
-@media (max-width: 519px) {
+/* Below 640 px the name gives way to the site's own icon (its text is still read out), so
+   the six links keep one line. */
+@media (max-width: 639px) {
   .topbar .mark {
+    flex: none;
     width: 44px;
     margin-left: -8px;
     background: url("../favicon.svg") center / 28px no-repeat;
     font-size: 0;
   }
   .topbar nav {
-    gap: clamp(8px, 3.6vw, 16px);
+    gap: clamp(12px, 2.6vw, 16px);
   }
   .topbar nav a {
     font-size: 16px;
   }
 }
-/* The narrowest phones (320 px): five links still fit on one line. */
-@media (max-width: 359px) {
+/* Phones: the six links alone across the bar (home is the footer's Sign up), their size
+   following the screen, 12 px at 320 to 16 px at 400 and up. Should a fallback face run
+   wider, the row scrolls sideways rather than the page. */
+@media (max-width: 479px) {
   .topbar .mark {
-    width: 32px;
-    margin-left: -6px;
-    background-size: 24px;
+    display: none;
   }
   .topbar nav {
+    flex: 1;
+    justify-content: space-between;
     gap: 6px;
+    margin-bottom: -1px;          /* the row, not the links, reaches over the bar's hairline, */
+    overflow-x: auto;             /* so the scrolling row does not clip the underline */
+    scrollbar-width: none;
+  }
+  .topbar nav::-webkit-scrollbar {
+    display: none;
   }
   .topbar nav a {
-    font-size: 14px;
+    margin-bottom: 0;
+    font-size: clamp(12px, calc(5vw - 4.2px), 16px);
   }
 }
 
