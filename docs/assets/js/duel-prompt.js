@@ -595,7 +595,8 @@ function cardOf(d, s) {
     el('p', { class: 'duel-factor' }, el('b', { class: 'num' }, todayFactor(s)),
       ' times your target so far'),
     el('p', { class: 'small muted' }, `${whatToDo(d)} Your day ends at midnight, `
-      + `${zoneTime(s.tz)}.`));
+      + `${zoneTime(s.tz)}.`),
+    el('p', { class: 'small' }, el('a', { href: 'duels.html' }, 'Follow it live')));
 }
 
 function renderTop() {

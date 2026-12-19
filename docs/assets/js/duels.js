@@ -1,12 +1,14 @@
-// Leaderboard: the duels, followed tap by tap. One card per accepted duel of the chosen duel
+// Duels page: every duel, followed tap by tap. One card per accepted duel of the chosen duel
 // day: both sides' factor so far (their points of the day over the points of their target
 // day; the higher wins), a race chart through the day, and the play by play, newest first.
-// The data comes from duel_tracker() (supabase/schema.sql). Times are on the viewer's clock
-// when it is one of the five zones, else Central.
+// The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
+// Times are on the viewer's clock when it is one of the five zones, else Central.
 
 import { api, storedName } from './api.js';
-import { ACTIVITIES, browserZone, el, formatAmount, formatPoints, unitFor, zoneOf, zoneTime }
-  from './ui.js';
+import {
+  ACTIVITIES, browserZone, el, formatAmount, formatDate, formatPoints, plural, unitFor, zoneOf,
+  zoneTime,
+} from './ui.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 const ACCENT = '#d4ff3a';     // the challenger's colour: bar, line and marker
@@ -14,6 +16,7 @@ const INK = '#f3f1ea';        // the opponent's: the same, the line dashed
 const MUTED = '#a7abb3';
 const SURFACE = '#0c0e11';
 const SAME_TAP_MS = 2000;     // changes of one side this close together read as one move
+const REFRESH_MS = 60000;
 
 const $ = (id) => document.getElementById(id);
 
@@ -369,11 +372,13 @@ function defaultDay(days) {
 
 function render() {
   const section = $('duels-section');
-  if (!section || !data) {
+  if (!data) {
     return;
   }
+  $('loading').hidden = true;
   const days = duelDays();
   section.hidden = days.length === 0;
+  $('duels-empty').hidden = days.length > 0;
   if (!days.length) {
     return;
   }
@@ -383,11 +388,10 @@ function render() {
   const day = chosenDay ?? defaultDay(days);
   const group = days.find((one) => one.day === day);
 
-  // On a live duel day the section stands above the standings, else under them.
-  const anchor = group.live ? $('athletes-section') : $('feed-section');
-  if (anchor && section.nextElementSibling !== anchor) {
-    anchor.before(section);
-  }
+  $('duels-label').textContent = `Day ${group.day_number} · ${formatDate(group.day)}`;
+  const count = plural(group.duels.length, 'duel', 'duels');
+  $('duels-summary').textContent = group.live ? `${count}, live now.`
+    : group.started ? `${count}, all over.` : `${count}, coming up.`;
 
   const picker = $('duel-days');
   picker.hidden = days.length < 2;
@@ -408,21 +412,43 @@ function render() {
   $('duels-zone').textContent = `Times in ${zoneTime(zoneOf(zone).tz)}`;
 }
 
-export async function loadDuels() {
-  if (!$('duels-section')) {
-    return;
-  }
+async function load() {
   try {
     data = await api.duelTracker();
     fetchedAt = Date.now();
   } catch (error) {
+    if (!data) {
+      $('loading').replaceChildren(`${error.message} `,
+        el('button', { class: 'linklike', type: 'button', onclick: load }, 'Try again'));
+    }
     return;
   }
   render();
 }
+
+setInterval(() => {
+  if (document.visibilityState === 'visible') {
+    load();
+  }
+}, REFRESH_MS);
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && data) {
+    load();
+  }
+});
 
 let resizeTimer = null;
 addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(render, 150);
 });
+
+// The race charts measure the page's face: draw again once it has loaded.
+document.fonts?.ready.then(render);
+
+load();
+
+// Duel challenges to answer, when this device knows its athlete, as on the leaderboard.
+import('./duel-prompt.js').then((module) => module.promptOnLeaderboard({ refresh: load }))
+  .catch(() => {});

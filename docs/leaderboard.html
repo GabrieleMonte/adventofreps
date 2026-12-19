@@ -18,6 +18,7 @@
       <nav aria-label="Pages">
         <a href="checkin.html">Check in</a>
         <a href="leaderboard.html" aria-current="page">Leaderboard</a>
+        <a href="duels.html">Duels</a>
         <a href="rules.html">Rules</a>
         <a href="scoring.html">Scoring</a>
       </nav>
@@ -35,6 +36,7 @@
         <p class="day-rule" id="head-rule" hidden></p>
         <p class="summary" id="head-count"></p>
         <p class="notice" id="mine" hidden><a href="checkin.html">Open my check-in</a></p>
+        <p class="notice" id="duels-today" hidden><a href="duels.html"></a></p>
       </section>
 
       <section id="athletes-section" class="stack-s" hidden>
@@ -44,21 +46,6 @@
         </div>
         <p class="small muted" id="athletes-empty" hidden></p>
         <ol class="board" id="athletes"></ol>
-      </section>
-
-      <!-- The duels, tap by tap: built by duel-board.js. Moved above the standings while a
-           duel day is on. -->
-      <section id="duels-section" class="stack-s" aria-labelledby="duels-title" hidden>
-        <div class="board-head">
-          <h2 id="duels-title">Duels</h2>
-          <span class="caption muted" id="duels-zone"></span>
-        </div>
-        <div class="switcher duel-days" id="duel-days" role="group" aria-label="Duel day"
-          hidden></div>
-        <ul class="duel-list" id="duel-list"></ul>
-        <p class="caption muted">Each side's points of the day over the points of their own
-          target day. The higher factor takes the stake.
-          <a href="scoring.html#big-moves">How duels work</a></p>
       </section>
 
       <section id="feed-section" class="stack-s" aria-labelledby="feed-title" hidden>
@@ -73,7 +60,8 @@
           <p><button class="linklike small" id="feed-more" type="button" hidden></button></p>
         </div>
         <p class="caption muted">Heists, duels and final wagers.
-          <a href="scoring.html#big-moves">How they work</a></p>
+          <a href="scoring.html#big-moves">How they work</a> ·
+          <a href="duels.html">Follow the duels</a></p>
       </section>
 
       <section id="chart-section" class="stack-s" hidden>

@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Duels · Advent of Reps</title>
+  <meta name="description" content="Every duel of Advent of Reps, followed tap by tap.">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="checkin.html">Check in</a>
+        <a href="leaderboard.html">Leaderboard</a>
+        <a href="duels.html" aria-current="page">Duels</a>
+        <a href="rules.html">Rules</a>
+        <a href="scoring.html">Scoring</a>
+      </nav>
+    </header>
+
+    <main>
+      <p class="muted" id="loading">Loading…</p>
+
+      <!-- Every duel, tap by tap: built by duels.js. -->
+      <section id="duels-section" class="stack" hidden>
+        <div class="daymark">
+          <p class="label accent" id="duels-label"></p>
+          <p class="caption muted" id="duels-zone"></p>
+        </div>
+        <h2 class="display">Duels</h2>
+        <p class="summary" id="duels-summary"></p>
+        <div class="switcher duel-days" id="duel-days" role="group" aria-label="Duel day"
+          hidden></div>
+        <ul class="duel-list" id="duel-list"></ul>
+        <p class="caption muted">Each side's points of the day over the points of their own
+          target day. The higher factor takes the stake.
+          <a href="scoring.html#big-moves">How duels work</a></p>
+      </section>
+
+      <section id="duels-empty" class="stack" hidden>
+        <h2 class="display">Duels</h2>
+        <p>No duels yet. Challenge someone from <a href="checkin.html">your check-in</a>, or
+          wait for the Matchmaker.</p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="./">Sign up</a> &middot; <a href="rules.html">Rules</a></span>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/js/duels.js"></script>
+</body>
+</html>

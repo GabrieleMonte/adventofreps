@@ -214,6 +214,20 @@ a:hover {
     font-size: 16px;
   }
 }
+/* The narrowest phones (320 px): five links still fit on one line. */
+@media (max-width: 359px) {
+  .topbar .mark {
+    width: 32px;
+    margin-left: -6px;
+    background-size: 24px;
+  }
+  .topbar nav {
+    gap: 6px;
+  }
+  .topbar nav a {
+    font-size: 14px;
+  }
+}
 
 main {
   display: flex;
@@ -2896,7 +2910,7 @@ dialog.duel-prompt::backdrop {
 }
 
 /* ---------------------------------------------------------------------------------------
-   Leaderboard: the duels, tap by tap (duel-board.js). One card per duel between hairlines:
+   Duels page: every duel, tap by tap (duels.js). One card per duel between hairlines:
    each side's factor as a number and a bar (the challenger in the accent, the opponent in
    the text colour and dashed in the race chart), the race chart, then the play by play.
    --------------------------------------------------------------------------------------- */

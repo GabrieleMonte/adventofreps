@@ -6,15 +6,6 @@
 import { api, photoUrl, readToken, storedName } from './api.js';
 import { artworkAt, cleanSong } from './songs.js';
 import { openStories } from './stories.js';
-
-// The duels, tap by tap: loaded on their own, so the leaderboard works the same if they fail.
-let loadDuels = () => {};
-import('./duel-board.js').then((module) => {
-  loadDuels = module.loadDuels;
-  if (board) {
-    loadDuels();
-  }
-}).catch(() => {});
 import {
   ACTIVITIES, barWidth, chosen, describeProgress, describeShort, el, formatAmount, formatCount,
   formatDate, formatPoints, plural, unitFor, zoneOf, zoneTime,
@@ -143,6 +134,16 @@ function renderHead() {
     ruleLine.hidden = !rule;
   }
   $('mine').hidden = !readToken();
+
+  // On a duel day, a way to the duels page. A page cached from before it has no line.
+  const duelsToday = b.phase === 'during' && Array.isArray(b.moves) ? b.moves
+    .filter((move) => move.kind === 'duel' && move.day === b.today).length : 0;
+  const duelsLine = $('duels-today');
+  if (duelsLine) {
+    duelsLine.firstElementChild.textContent = `${duelsToday === 1 ? 'One duel'
+      : `${duelsToday} duels`} today. Follow ${duelsToday === 1 ? 'it' : 'them'} live`;
+    duelsLine.hidden = duelsToday === 0;
+  }
   $('head').hidden = false;
 }
 
@@ -1368,7 +1369,6 @@ async function load() {
   renderFeed();
   renderChart();
   renderStories();
-  loadDuels();
 }
 
 setInterval(() => {
