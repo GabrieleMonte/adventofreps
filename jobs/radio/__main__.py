@@ -1,7 +1,8 @@
 """Command line of Advent of Reps Radio: python3 -m jobs.radio <command> (see README.md).
 
 Each command prints one JSON object to stdout and logs to stderr. Exit codes: 0 done,
-1 database, network, voice or mix failure, 2 settings, 3 the script fails the checks.
+1 database, network, voice or mix failure, 2 settings (also ElevenLabs out of credits),
+3 the script fails the checks.
 """
 
 from __future__ import annotations

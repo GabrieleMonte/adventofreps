@@ -16,8 +16,10 @@ python3 -m jobs.radio fail    /tmp/radio/<id>.packet.json --error "what went wro
 ```
 
 Each command prints one JSON object and logs to stderr. Exit codes: 0 done, 1 database,
-network, voice or mix failure, 2 settings (a key is missing or wrong), 3 the script fails the
-checks (`check` lists every error).
+network, voice or mix failure, 2 settings (a key is missing or wrong, or ElevenLabs refuses
+the account: out of credits, the key's credit limit reached), 3 the script fails the checks
+(`check` lists every error). Exit 2 is never recorded with `fail`, so a duel waiting while the
+account is out of credits keeps all its tries and gets its episode once credits are back.
 
 - `pending`: the duels from December 18 that are over for both athletes and have no ready
   episode (fewer than 3 failed tries). Nothing pending prints `"count": 0`.

@@ -521,6 +521,11 @@ def check_script(packet: dict, script: dict) -> dict:
 # Voices
 # =============================================================================
 
+# Out of credits, the key's credit limit reached, a bad key or a missing permission: a
+# problem with the account, not with the episode, so it costs the duel none of its tries.
+ACCOUNT_STATUSES = (401, 402, 403)
+
+
 def elevenlabs_key() -> str:
     return common.require_env('ELEVENLABS_API_KEY')
 
@@ -552,6 +557,10 @@ def voice_line(speaker: str, text: str, cache_dir: Path) -> Path:
                 return path
 
             error = f'HTTP {response.status_code}: {response.text[:300]}'
+
+            if response.status_code in ACCOUNT_STATUSES or 'quota_exceeded' in response.text:
+                raise common.ConfigError(f'ElevenLabs refused the account ({error}): add '
+                                         'credits, raise the key\'s limit or fix the key')
 
             if response.status_code < 500 and response.status_code != 429:
                 break

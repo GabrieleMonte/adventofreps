@@ -1,13 +1,14 @@
 """Tests for jobs/radio: the play by play, the script checker and the word count.
 
 Run from the repository root: python3 -m pytest tests/test_radio.py
-No network, no ElevenLabs, no ffmpeg.
+No network (ElevenLabs is faked), no ffmpeg.
 """
 
 import copy
 
 import pytest
 
+from jobs import common
 from jobs.radio import radio
 
 # =============================================================================
@@ -150,3 +151,53 @@ def test_transcript_drops_the_audio_tags():
 
     assert transcript == [{'cue': 'jingle'}, {'speaker': 'Bruno', 'text': 'Mamma mia!'},
                           {'cue': 'airhorn'}]
+
+
+class FakeResponse:
+    def __init__(self, status_code, text='', content=b''):
+        self.status_code, self.text, self.content = status_code, text, content
+
+
+@pytest.fixture
+def elevenlabs(monkeypatch):
+    """Replies ElevenLabs with the queued responses, and counts the calls."""
+    replies, calls = [], []
+
+    def fake_request(method, url, **kwargs):
+        calls.append(url)
+        return replies.pop(0)
+
+    monkeypatch.setenv('ELEVENLABS_API_KEY', 'test-key')
+    monkeypatch.setattr(common, 'http_request', fake_request)
+    monkeypatch.setattr(radio, 'TTS_RETRY_SECONDS', 0)
+    return replies, calls
+
+
+@pytest.mark.parametrize('reply', [
+    FakeResponse(401, '{"detail": {"status": "quota_exceeded"}}'),
+    FakeResponse(401, '{"detail": {"status": "invalid_api_key"}}'),
+    FakeResponse(402, 'payment required'),
+    FakeResponse(400, '{"detail": {"status": "quota_exceeded"}}'),
+])
+def test_an_account_problem_is_a_settings_error_and_costs_no_try(elevenlabs, tmp_path, reply):
+    replies, calls = elevenlabs
+    replies.append(reply)
+
+    with pytest.raises(common.ConfigError, match='ElevenLabs refused the account'):
+        radio.voice_line('Bruno', 'Mamma mia!', tmp_path)
+
+    assert len(calls) == 1
+    assert not list(tmp_path.iterdir())
+
+
+def test_a_bad_line_is_a_failure_and_a_busy_server_is_retried(elevenlabs, tmp_path):
+    replies, calls = elevenlabs
+    replies.extend([FakeResponse(429, 'busy'), FakeResponse(422, 'bad text')])
+
+    with pytest.raises(radio.RadioError, match='HTTP 422'):
+        radio.voice_line('Kev', 'Yeah.', tmp_path)
+
+    assert len(calls) == 2
+
+    replies.append(FakeResponse(200, content=b'mp3'))
+    assert radio.voice_line('Kev', 'Yeah.', tmp_path).read_bytes() == b'mp3'
