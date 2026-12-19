@@ -2057,9 +2057,14 @@ LINE_WAGER = ('If you would like a final wager, pick it on the check-in page by 
               'December 30. It is optional.')
 
 
-def morning_of(somebody, **roster_fields):
-    """The morning email of one athlete, alone in a roster on the Central day 2026-12-15."""
+def morning_of(somebody, radio_episodes=None, **roster_fields):
+    """The morning email of one athlete, alone in a roster on the Central day 2026-12-15.
+    radio_episodes: radio_list()'s episodes, as the mailer adds them to the roster."""
     roster = make_roster([somebody], **roster_fields)
+
+    if radio_episodes is not None:
+        roster['radio_episodes'] = radio_episodes
+
     content = emails.DailyContent.from_row(roster['content'])
     return emails.render_morning(roster['participants'][0], roster, content, SITE,
                                  gif_attached=True)
@@ -2172,6 +2177,25 @@ def test_morning_line_for_a_proposal_of_the_matchmaker(accepted, line):
     assert paragraphs(email)[3:5] == [LINE_CHALLENGE, line]
     assert email.text.count('challenged you') == 1
     assert '!' not in line and '—' not in line
+
+
+def test_morning_line_with_the_radio_episode_of_a_duel():
+    episode = {'id': 'e1', 'day': '2026-12-14', 'sides': [{'name': 'Gab'}, {'name': 'Ada'}]}
+    other_day = dict(episode, id='e2', day='2026-12-13')
+    other_pair = dict(episode, id='e3', sides=[{'name': 'Gab'}, {'name': 'Lane'}])
+    somebody = person(1, yesterday_moves=[DUEL_WON])
+
+    email = morning_of(somebody, radio_episodes=[other_day, other_pair, episode])
+    line = 'Bruno and Kev called your duel with Gab on Advent of Reps Radio.'
+    url = f'{SITE}/radio.html#episode-e1'
+
+    assert paragraphs(email)[3:5] == [LINE_WON, f'{line} Listen: {url}']
+    assert f"{html_text(line)} <a href='{url}'" in email.html
+    assert '!' not in line
+
+    # No episode (yet), or no roster list at all: no line.
+    assert 'Radio' not in morning_of(somebody, radio_episodes=[other_pair]).text
+    assert 'Radio' not in morning_of(somebody).text
 
 
 def test_morning_without_moves_has_no_move_line():

@@ -145,6 +145,8 @@ export const api = {
   clearWager: (token) => rpc('clear_wager', { p_token: token }),
   leaderboard: () => rpc('leaderboard'),
   duelTracker: () => rpc('duel_tracker'),
+  radioList: () => rpc('radio_list'),
+  radioEpisode: (id) => rpc('radio_episode', { p_id: id }),
 };
 
 function uuid() {
@@ -184,6 +186,11 @@ export async function uploadPhoto(blob, day) {
 
 export function photoUrl(path) {
   return `${STORAGE_BASE}/object/public/photos/${path}`;
+}
+
+// The address of a radio episode's audio, from its path in the radio bucket.
+export function radioUrl(path) {
+  return `${STORAGE_BASE}/object/public/radio/${path}`;
 }
 
 // The personal token: from the link (?t=...) first, then from this device's memory.

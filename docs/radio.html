@@ -1,0 +1,62 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Radio · Advent of Reps</title>
+  <meta name="description" content="Advent of Reps Radio: every finished duel, called by Bruno and Kev.">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="checkin.html">Check in</a>
+        <a href="leaderboard.html">Leaderboard</a>
+        <a href="duels.html">Duels</a>
+        <a href="radio.html" aria-current="page">Radio</a>
+        <a href="rules.html">Rules</a>
+        <a href="scoring.html">Scoring</a>
+      </nav>
+    </header>
+
+    <main class="stack">
+      <div class="daymark">
+        <p class="label accent">Advent of Reps Radio</p>
+      </div>
+      <h2 class="display">Radio</h2>
+      <p class="summary">Every finished duel gets its own episode of two to three
+        minutes, called by Bruno and Kev. Episodes come out a few hours after the duel day is
+        over for both athletes.</p>
+
+      <p class="muted" id="loading">Loading…</p>
+
+      <!-- The preview of one episode (radio.html?preview=<id>): built by radio.js. -->
+      <section id="preview-section" class="stack" hidden>
+        <p class="label">Preview</p>
+        <ul class="radio-list" id="preview-list"></ul>
+      </section>
+
+      <ul class="radio-list" id="radio-list" hidden></ul>
+
+      <p id="radio-empty" hidden>No episodes yet. The first comes out once the first duel
+        after the radio started is over.</p>
+
+      <p class="caption muted">The hosts and their voices are made with ElevenLabs. Every
+        number comes from the logs; the drama is made up. Each episode has its transcript.</p>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="./">Sign up</a> &middot; <a href="rules.html">Rules</a></span>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/js/radio.js"></script>
+</body>
+</html>

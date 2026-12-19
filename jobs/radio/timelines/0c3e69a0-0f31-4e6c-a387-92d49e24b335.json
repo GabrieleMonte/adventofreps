@@ -1,0 +1,20 @@
+{
+  "duel_id": "0c3e69a0-0f31-4e6c-a387-92d49e24b335",
+  "about": "Cook Chris (side 0, Central) vs Lane (side 1, Pacific), December 18, 2026. The tap-by-tap record started during that afternoon, so the athletes' own account, passed on by the organizer on December 19, covers the start of the day. Times are on each athlete's own clock (24-hour). Logs in the database up to these totals are replaced by this account; later logs are kept as they are.",
+  "sides": {
+    "0": [
+      {"time": "09:00", "miles": 1, "pushups": 100, "situps": 50},
+      {"time": "16:00", "miles": 2},
+      {"time": "19:00", "miles": 1, "pushups": 100, "situps": 75}
+    ],
+    "1": [
+      {"time": "00:00", "pushups": 25, "situps": 20},
+      {"time": "08:00", "pushups": 10, "situps": 20},
+      {"time": "08:30", "miles": 0.5},
+      {"time": "10:00", "pushups": 15, "situps": 20},
+      {"time": "12:00", "pushups": 10, "situps": 20, "miles": 0.5},
+      {"time": "14:00", "pushups": 10, "situps": 20},
+      {"time": "15:00", "miles": 0.5}
+    ]
+  }
+}

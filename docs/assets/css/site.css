@@ -3047,3 +3047,171 @@ dialog.duel-prompt::backdrop {
 .duel-plays li[data-side="1"] .duel-what b::before {
   background: var(--text);
 }
+
+/* ---------------------------------------------------------------------------------------
+   Radio: play buttons, the episode list and the mini player at the bottom of the page
+   --------------------------------------------------------------------------------------- */
+.radio-play {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 14px 6px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-small);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.radio-play:hover,
+.radio-play[aria-pressed="true"] {
+  border-color: var(--accent);
+}
+.radio-play-icon {
+  width: 0;
+  height: 0;
+  border-style: solid;
+  border-width: 6px 0 6px 10px;
+  border-color: transparent transparent transparent var(--accent);
+}
+.radio-play[aria-pressed="true"] .radio-play-icon {
+  width: 10px;
+  height: 12px;
+  border-width: 0 3px;
+  border-color: var(--accent);
+}
+.duel-radio,
+.move-radio {
+  margin-top: 8px;
+}
+
+.radio-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.radio-episode {
+  padding: var(--gap) 0;
+  border-top: 1px solid var(--line);
+}
+.radio-episode > * + * {
+  margin-top: 8px;
+}
+.radio-episode-title {
+  font-size: 1.15em;
+  line-height: 1.2;
+}
+.radio-actions {
+  padding-top: 4px;
+}
+.radio-lines {
+  list-style: none;
+  margin: 0 0 var(--gap);
+  padding: 0;
+  font-size: var(--fs-small);
+  line-height: 1.45;
+}
+.radio-lines li + li {
+  margin-top: 8px;
+}
+.radio-cue {
+  color: var(--muted);
+  font-style: italic;
+}
+
+.radio-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  grid-template-areas:
+    "toggle meta close"
+    "range range range";
+  align-items: center;
+  gap: 6px 12px;
+  padding: 10px var(--edge) calc(10px + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--line-strong);
+  background: var(--panel);
+  animation: radio-bar-in 200ms ease-out;
+}
+.radio-bar[hidden] {
+  display: none;
+}
+@keyframes radio-bar-in {
+  from { transform: translateY(100%); }
+  to { transform: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .radio-bar {
+    animation: none;
+  }
+}
+body.has-radio-bar {
+  padding-bottom: 96px;
+}
+.radio-toggle {
+  grid-area: toggle;
+  appearance: none;
+  min-width: 64px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-weight: 700;
+  cursor: pointer;
+}
+.radio-meta {
+  grid-area: meta;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.25;
+}
+.radio-title {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-small);
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.radio-close {
+  grid-area: close;
+  appearance: none;
+  width: 40px;
+  height: 40px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 26px;
+  line-height: 1;
+  cursor: pointer;
+}
+.radio-close:hover {
+  color: var(--text);
+}
+.radio-progress {
+  grid-area: range;
+  width: 100%;
+  margin: 0;
+  accent-color: var(--accent);
+}
+.radio-toggle:focus-visible,
+.radio-close:focus-visible,
+.radio-play:focus-visible,
+.radio-progress:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}

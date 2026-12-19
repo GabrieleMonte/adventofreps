@@ -4,6 +4,7 @@
 // rule; this file only shows the state and asks.
 
 import { api } from './api.js';
+import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import { ACTIVITIES, barWidth, chosen, el, formatCount, formatDate, formatPoints } from './ui.js';
 
 const STAKES = [100, 200, 300];
@@ -18,6 +19,7 @@ let duelOpen = false;        // the challenge form is open
 let wagerEditing = false;    // the choices are open over a wager already set
 let wagerTimes = null;       // the choice picked, not saved yet
 let dialogAction = null;     // what the confirm button of the dialog does
+let radioEpisodes = [];      // the radio episodes (radio_list()), for the finished duels
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
@@ -239,7 +241,12 @@ function duelItem(d, s) {
     line = 'Not answered in time.';
   }
 
-  return el('li', {}, head, el('span', { class: 'move-line' }, line), action);
+  // A finished duel's radio episode, once the list has come.
+  const episode = d.result && findEpisode(radioEpisodes, { duelId: d.id });
+  const radio = episode
+    ? el('div', { class: 'move-radio' }, playButton(episode, { label: 'Radio' })) : null;
+
+  return el('li', {}, head, el('span', { class: 'move-line' }, line), action, radio);
 }
 
 // What the athlete has to answer: the challenges, then the proposals of the Matchmaker.
@@ -695,6 +702,14 @@ export function setupMoves(options) {
   setupDialog();
   setupDuels();
   setupWager();
+
+  // The radio episodes, once: a play button joins each finished duel that has one.
+  loadEpisodes().then((list) => {
+    radioEpisodes = list;
+    if (list.length && ctx.state()) {
+      renderDuels(ctx.state());
+    }
+  });
 
   $('heist-open').addEventListener('click', () => {
     heistOpen = !heistOpen;

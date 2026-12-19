@@ -418,6 +418,11 @@ def _html_block(block: Block) -> str:
     if block.kind == 'rule':
         return _div(f'color:{COLOR_ACCENT};padding:6px 0 8px', text)
 
+    if block.kind == 'aside' and block.url:
+        link_style = f'color:{COLOR_ACCENT};text-decoration:underline'
+        link = f"<a href='{_esc(block.url)}' style='{link_style}'>{_esc(block.label)}</a>"
+        return _div('padding:6px 0 8px', f'{text} {link}')
+
     if block.kind == 'aside':
         return _div('padding:6px 0 8px', text)
 
@@ -517,6 +522,8 @@ def _text_document(blocks: list[Block], site_url: str, footer_note: str) -> str:
             piece = f'{block.label}: {block.text}'
         elif block.kind == 'button':
             piece = f'{block.text}: {block.url}'
+        elif block.kind == 'aside' and block.url:
+            piece = f'{block.text} {block.label}: {block.url}'
         else:
             piece = block.text
 
@@ -664,6 +671,34 @@ def _move_event_line(event: Any, yesterday: str) -> str:
     return f'You {event.outcome} {duel}: {_points(event.points)}.'
 
 
+def radio_blocks(person: dict, roster: dict, site_url: str) -> list[Block]:
+    """One line with a link for each duel result of the athlete's previous day that has a
+    radio episode. The roster's optional `radio_episodes` is radio_list()'s list (the mailer
+    adds it); an episode is matched by its day and the two athletes' names.
+
+    'Bruno and Kev called your duel with Lane on Advent of Reps Radio. Listen'
+    """
+    episodes = roster.get('radio_episodes') or []
+    blocks = []
+
+    for event in moves_of(person).yesterday:
+        if event.kind != 'duel':
+            continue
+
+        names = {person['name'], event.other}
+        match = next((e for e in episodes if isinstance(e, dict) and e.get('day') == event.day
+                      and isinstance(e.get('sides'), list)
+                      and {side.get('name') for side in e['sides']} == names), None)
+
+        if match:
+            blocks.append(Block(
+                'aside', f'Bruno and Kev called your duel with {event.other} on Advent of Reps '
+                         'Radio.',
+                label='Listen', url=f"{site_url}/radio.html#episode-{match['id']}"))
+
+    return blocks
+
+
 def move_lines(person: dict, roster: dict) -> list[str]:
     """The morning lines about the big moves of the athlete, in this order, each only when
     it applies: the moves of their previous day, today's duel, the challenges to answer, the
@@ -776,6 +811,7 @@ def render_morning(person: dict, roster: dict, content: DailyContent, site_url: 
         blocks.append(Block('rule', rule_line(rule_label)))
 
     blocks.extend(Block('aside', line) for line in move_lines(person, roster))
+    blocks.extend(radio_blocks(person, roster, site_url))
     blocks.append(Block('target', target_of(person), label=f"{person['name']}, your target today"))
     blocks.append(Block('button', 'Log today', url=checkin_url(site_url, person['token'])))
 

@@ -5,6 +5,7 @@
 // Times are on the viewer's clock when it is one of the five zones, else Central.
 
 import { api, storedName } from './api.js';
+import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
   ACTIVITIES, browserZone, el, formatAmount, formatDate, formatPoints, plural, unitFor, zoneOf,
   zoneTime,
@@ -23,6 +24,7 @@ const $ = (id) => document.getElementById(id);
 let data = null;              // the last duel_tracker() answer
 let fetchedAt = 0;            // Date.now() when it came, to move its clock on
 let chosenDay = null;         // the duel day the viewer picked, or null for the default
+let episodes = [];            // the radio episodes (radio_list()), for the finished duels
 const openLists = new Set();  // ids of the duels whose play by play is open
 const closedLists = new Set(); // ids of live duels whose play by play was closed
 
@@ -308,6 +310,10 @@ function card(duel, width) {
     winner ? duel.winner_id === side.public_id : !duel.over && lead === (index === 0 ? -1 : 1))));
 
   const parts = [head, rows, el('p', { class: 'small duel-verdict' }, verdict(duel))];
+  const episode = duel.over && findEpisode(episodes, { duelId: duel.id });
+  if (episode) {
+    parts.push(el('div', { class: 'duel-radio' }, playButton(episode, { label: 'Radio' })));
+  }
 
   if (duel.started && duel.events === null) {
     parts.push(el('p', { class: 'caption muted' },
@@ -448,6 +454,14 @@ addEventListener('resize', () => {
 document.fonts?.ready.then(render);
 
 load();
+
+// The radio episodes of the finished duels, once: a play button joins each one's card.
+loadEpisodes().then((list) => {
+  episodes = list;
+  if (list.length) {
+    render();
+  }
+});
 
 // Duel challenges to answer, when this device knows its athlete, as on the leaderboard.
 import('./duel-prompt.js').then((module) => module.promptOnLeaderboard({ refresh: load }))

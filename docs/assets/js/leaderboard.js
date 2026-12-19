@@ -6,6 +6,7 @@
 import { api, photoUrl, readToken, storedName } from './api.js';
 import { artworkAt, cleanSong } from './songs.js';
 import { openStories } from './stories.js';
+import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
   ACTIVITIES, barWidth, chosen, describeProgress, describeShort, el, formatAmount, formatCount,
   formatDate, formatPoints, plural, unitFor, zoneOf, zoneTime,
@@ -58,6 +59,7 @@ let openRow = null;          // public_id of the athlete whose row is open
 let pinnedDay = null;        // the day a finger left the chart's cursor on
 let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
 let feedAll = false;         // every recent big move is shown, not only the latest
+let radioEpisodes = [];      // the radio episodes (radio_list()), for the finished duels
 
 // The stories by day, newest day first: [{ day, day_number, title, items: [story] }], and
 // the index of the header's day among them (-1 when it has none). See buildStories().
@@ -393,7 +395,12 @@ function moveText(move) {
 }
 
 function moveItem(move) {
-  return el('li', {}, el('span', { class: 'move-when' }, moveWhen(move)), moveText(move));
+  const episode = move.kind === 'duel' && move.over && findEpisode(radioEpisodes, {
+    day: move.day, ids: [move.challenger_id, move.opponent_id],
+  });
+  return el('li', {}, el('span', { class: 'move-when' }, moveWhen(move)), moveText(move),
+    episode ? el('div', { class: 'move-radio' }, playButton(episode, { label: 'Radio' }))
+      : null);
 }
 
 function renderFeed() {
@@ -418,6 +425,14 @@ function renderFeed() {
   $('feed-more').textContent = feedAll ? 'Show fewer' : `Show all ${recent.length}`;
   $('feed-section').hidden = moves.length === 0;
 }
+
+// The radio episodes, once: a play button joins each finished duel that has one.
+loadEpisodes().then((list) => {
+  radioEpisodes = list;
+  if (list.length && board) {
+    renderFeed();
+  }
+});
 
 $('feed-more')?.addEventListener('click', () => {
   feedAll = !feedAll;

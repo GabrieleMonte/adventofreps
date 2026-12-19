@@ -525,7 +525,18 @@ def fetch_roster(fixture: str | None) -> dict:
 
     key = common.require_env('AOR_MAILER_KEY')
     database = common.Database.from_env()
-    return common.validate_roster(database.rpc('mailer_roster', {'p_key': key}))
+    roster = common.validate_roster(database.rpc('mailer_roster', {'p_key': key}))
+
+    # The radio episodes, for the morning line about a duel that has one. Optional: without
+    # them the emails simply have no such line.
+    try:
+        reply = database.rpc('radio_list', {})
+        roster['radio_episodes'] = reply.get('episodes', []) if isinstance(reply, dict) else []
+    except (common.DatabaseError, common.ConfigError) as exc:
+        log.warning('radio episodes not read: %s', exc)
+        roster['radio_episodes'] = []
+
+    return roster
 
 
 # =============================================================================
