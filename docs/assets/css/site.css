@@ -3007,6 +3007,12 @@ dialog.duel-prompt::backdrop {
   margin-left: -0.75px;
   background: var(--muted);
 }
+/* Their miles, push-ups and sit-ups of the duel day so far. */
+.duel-done {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--muted);
+}
 .duel-verdict {
   color: var(--text);
 }

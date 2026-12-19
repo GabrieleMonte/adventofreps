@@ -1,6 +1,7 @@
 // Duels page: every duel, followed tap by tap. One card per accepted duel of the chosen duel
 // day: both sides' factor so far (their points of the day over the points of their target
-// day; the higher wins) and a race chart through the day. Pointing at a step of the chart
+// day; the higher wins), their miles, push-ups and sit-ups so far, and a race chart through
+// the day. Pointing at a step of the chart
 // (or tapping it) writes that one move beside it.
 // The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
 // Times are on the viewer's clock when it is one of the five zones, else Central.
@@ -142,7 +143,17 @@ function sideRow(duel, index, scale, ahead) {
     el('b', { class: 'num duel-score' }, duel.started ? times(factor) : ''),
     !duel.started ? null : el('div', { class: 'duel-bar', 'aria-hidden': 'true' },
       el('span', { class: 'fill', style: `width: ${fill}%` }),
-      el('span', { class: 'goal', style: `left: ${(1 / scale) * 100}%` })));
+      el('span', { class: 'goal', style: `left: ${(1 / scale) * 100}%` })),
+    duel.started && side.done ? el('p', { class: 'caption duel-done' }, totals(side.done))
+      : null);
+}
+
+// "2.5 miles · 120 push-ups · 0 sit-ups": a side's totals of the duel day so far.
+function totals(done) {
+  return ACTIVITIES.map((activity) => {
+    const value = Number(done[activity.key] || 0);
+    return `${formatAmount(value)} ${unitFor(activity, value)}`;
+  }).join(' · ');
 }
 
 // One sentence on where the duel stands.

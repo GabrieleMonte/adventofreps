@@ -3401,6 +3401,10 @@ begin
     'Maya starts on Italy time';
   assert (d->'sides'->1->>'work')::int = (d->'sides'->1->>'target')::int, 'I did it: target';
   assert (d->'sides'->0->>'work')::int = aor_day_score(0.5, 30, 0), 'Ada so far';
+  assert d->'sides'->0->'done' = '{"miles": 0.5, "pushups": 30, "situps": 0}'::jsonb,
+    'Ada''s totals of the day';
+  assert d->'sides'->1->'done' = '{"miles": 0, "pushups": 100, "situps": 200}'::jsonb,
+    'Maya''s totals of the day';
 
   -- Maya 60; Ada 0.5 mi, +50, -50 (only what there was), +30; Maya I did it: +40, +200.
   -- The -5 on nothing changed nothing, and the second I did it neither.

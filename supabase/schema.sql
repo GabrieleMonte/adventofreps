@@ -2813,12 +2813,13 @@ begin
 end
 $$;
 
--- The duels, followed tap by tap, for the leaderboard (public, like it). Every accepted duel,
+-- The duels, followed tap by tap, for the Duels page (public, like the leaderboard). Every accepted duel,
 -- newest day first:
 --   {id, day, day_number, stake, source, started, over, winner_id (the winner's public_id,
 --    null until the duel is over and on a tie),
 --    sides: [challenger, opponent], each {name, public_id, tz, starts, ends (their duel day),
---      target (the points of their target day), work (their points of that day so far)},
+--      target (the points of their target day), work (their points of that day so far),
+--      done {miles, pushups, situps}: their totals of that day so far},
 --    events: every change to either side's progress on the duel day, in order,
 --      [{at, side (0 challenger, 1 opponent), activity, amount, work (that side's points
 --      after it)}], or null for a duel day from before progress_log was kept}.
@@ -2846,11 +2847,14 @@ as $$
                    'name', p.display_name, 'public_id', p.public_id,
                    'tz', aor_zone(p.id, d.day),
                    'starts', aor_day_end(p.id, d.day - 1), 'ends', aor_day_end(p.id, d.day),
-                   'target', aor_target_day(p.id, d.day), 'work', aor_work_on(p.id, d.day))
+                   'target', aor_target_day(p.id, d.day), 'work', aor_work_on(p.id, d.day),
+                   'done', jsonb_build_object('miles', coalesce(g.miles, 0),
+                     'pushups', coalesce(g.pushups, 0), 'situps', coalesce(g.situps, 0)))
                    order by v.side) as sides,
                  bool_or(aor_now() >= aor_day_end(p.id, d.day - 1)) as started
           from (values (0, d.challenger_id), (1, d.opponent_id)) as v (side, id)
           join participants p on p.id = v.id
+          left join progress g on g.participant_id = p.id and g.day = d.day
         ) s
         cross join lateral (
           -- The play by play is kept from December 19, 2026, the first duel day after
