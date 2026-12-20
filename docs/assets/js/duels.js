@@ -9,8 +9,8 @@
 import { api, storedName } from './api.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
-  ACTIVITIES, browserZone, el, formatAmount, formatDate, formatPoints, plural, unitFor, zoneOf,
-  zoneTime,
+  ACTIVITIES, browserZone, clockIn, el, formatAmount, formatDate, formatPoints, plural, unitFor,
+  zoneOf, zoneTime,
 } from './ui.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -446,7 +446,9 @@ function card(duel, width) {
   const head = el('div', { class: 'duel-head' },
     el('span', { class: `label${live ? ' accent' : ''}` }, status),
     el('span', { class: 'caption muted' },
-      duel.source === 'matchmaker' ? 'Matchmaker duel' : 'Duel'));
+      (duel.source === 'matchmaker' ? 'Matchmaker duel' : 'Duel')
+      + (duel.window ? ` · ${clockIn(duel.window.starts, zone)} to `
+        + `${clockIn(duel.window.ends, zone)}` : '')));
 
   const rows = el('div', { class: 'duel-sides' }, ...duel.sides.map((side, index) => sideRow(
     duel, index, scale,

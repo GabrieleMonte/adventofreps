@@ -199,9 +199,35 @@ a:hover {
   border-bottom-color: var(--accent);
 }
 
-/* Below 640 px the name gives way to the site's own icon (its text is still read out), so
-   the six links keep one line. */
-@media (max-width: 639px) {
+/* The tabs of a group under the bar: Standings and Records, Live and Radio, Rules and
+   Scoring. The page's own tab is underlined in the text colour (the bar's own is accent). */
+.subnav {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--fs-small);
+}
+.subnav a {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  color: var(--muted);
+  text-decoration: none;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+.subnav a:hover,
+.subnav a[aria-current="page"] {
+  color: var(--text);
+}
+.subnav a[aria-current="page"] {
+  border-bottom-color: var(--text);
+}
+
+/* On a phone the name gives way to the site's own icon (its text is still read out). */
+@media (max-width: 519px) {
   .topbar .mark {
     flex: none;
     width: 44px;
@@ -210,33 +236,21 @@ a:hover {
     font-size: 0;
   }
   .topbar nav {
-    gap: clamp(12px, 2.6vw, 16px);
+    gap: clamp(7px, calc(15.4vw - 42px), 20px);     /* 7 px at 320, 20 px from 400 */
   }
   .topbar nav a {
     font-size: 16px;
   }
 }
-/* Phones: the six links alone across the bar (home is the footer's Sign up), their size
-   following the screen, 12 px at 320 to 16 px at 400 and up. Should a fallback face run
-   wider, the row scrolls sideways rather than the page. */
-@media (max-width: 479px) {
+/* The narrowest phones (320 px): the four links still fit beside the icon. */
+@media (max-width: 359px) {
   .topbar .mark {
-    display: none;
-  }
-  .topbar nav {
-    flex: 1;
-    justify-content: space-between;
-    gap: 6px;
-    margin-bottom: -1px;          /* the row, not the links, reaches over the bar's hairline, */
-    overflow-x: auto;             /* so the scrolling row does not clip the underline */
-    scrollbar-width: none;
-  }
-  .topbar nav::-webkit-scrollbar {
-    display: none;
+    width: 36px;
+    margin-left: -6px;
+    background-size: 24px;
   }
   .topbar nav a {
-    margin-bottom: 0;
-    font-size: clamp(12px, calc(5vw - 4.2px), 16px);
+    font-size: 15px;
   }
 }
 

@@ -793,8 +793,82 @@ as $$
            or d.source = 'athlete' and aor_duel_status(d) = 'pending'))
 $$;
 
--- The result of an accepted duel. is_over: the duel day is over for both athletes. Each
--- athlete's factor is work / duel target (aor_duel_target) on the duel day; the higher
+-- The shared window of a duel between two athletes on p_day, from December 20, 2026: the
+-- hours when both are between 6:00 AM and midnight on their own clocks, from 6:00 AM for
+-- the one furthest west to midnight for the one furthest east. Both race in the same hours
+-- and finish at the same moment, so neither knows the other's final number before the end.
+-- No row for a duel day before December 20 (each side then had their own whole day).
+create or replace function public.aor_duel_window(p_a uuid, p_b uuid, p_day date)
+returns table (starts timestamptz, ends timestamptz)
+language sql stable security definer set search_path = public
+as $$
+  select greatest(aor_day_end(p_a, p_day - 1), aor_day_end(p_b, p_day - 1))
+           + interval '6 hours',
+         least(aor_day_end(p_a, p_day), aor_day_end(p_b, p_day))
+  where p_day >= date '2026-12-20'
+$$;
+
+-- One activity's total for an athlete's day p_day just before p_at, from progress_log (0
+-- before the first change).
+create or replace function public.aor_total_before(
+  p_id uuid, p_day date, p_activity text, p_at timestamptz
+)
+returns numeric
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((
+    select k.total from progress_log k
+    where k.participant_id = p_id and k.day = p_day and k.activity = p_activity
+      and k.at < p_at
+    order by k.at desc, k.id desc limit 1), 0)
+$$;
+
+-- What one athlete logged on their day p_day from p_starts (included) to p_ends (not
+-- included): each activity's total at the end less its total at the start, never below 0.
+create or replace function public.aor_window_amounts(
+  p_id uuid, p_day date, p_starts timestamptz, p_ends timestamptz
+)
+returns table (miles numeric, pushups integer, situps integer)
+language sql stable security definer set search_path = public
+as $$
+  select greatest(aor_total_before(p_id, p_day, 'miles', p_ends)
+                  - aor_total_before(p_id, p_day, 'miles', p_starts), 0),
+         greatest(aor_total_before(p_id, p_day, 'pushups', p_ends)
+                  - aor_total_before(p_id, p_day, 'pushups', p_starts), 0)::integer,
+         greatest(aor_total_before(p_id, p_day, 'situps', p_ends)
+                  - aor_total_before(p_id, p_day, 'situps', p_starts), 0)::integer
+$$;
+
+-- When an accepted duel starts and ends: its shared window from December 20 (aor_duel_window),
+-- before that from the start of the earlier day to the end of the later one.
+create or replace function public.aor_duel_span(p_duel duels)
+returns table (starts timestamptz, ends timestamptz)
+language sql stable security definer set search_path = public
+as $$
+  select coalesce(w.starts, least(aor_day_end(p_duel.challenger_id, p_duel.day - 1),
+                                  aor_day_end(p_duel.opponent_id, p_duel.day - 1))),
+         coalesce(w.ends, greatest(aor_day_end(p_duel.challenger_id, p_duel.day),
+                                   aor_day_end(p_duel.opponent_id, p_duel.day)))
+  from (select 1) one
+  left join aor_duel_window(p_duel.challenger_id, p_duel.opponent_id, p_duel.day) w on true
+$$;
+
+-- An athlete's work points in a duel: from December 20 the plain score (aor_day_score) of
+-- what they logged inside the shared window; before, of their whole duel day (aor_work_on).
+create or replace function public.aor_duel_work(p_duel duels, p_id uuid)
+returns integer
+language sql stable security definer set search_path = public
+as $$
+  select coalesce((
+    select aor_day_score(a.miles, a.pushups, a.situps)
+    from aor_duel_window(p_duel.challenger_id, p_duel.opponent_id, p_duel.day) w
+    cross join lateral aor_window_amounts(p_id, p_duel.day, w.starts, w.ends) a),
+    aor_work_on(p_id, p_duel.day))
+$$;
+
+-- The result of an accepted duel. is_over: the duel is over (aor_duel_span: from December
+-- 20 its shared window, before the duel day of both). Each athlete's factor is duel work
+-- (aor_duel_work) / duel target (aor_duel_target); the higher
 -- factor wins (compared exactly, by cross-multiplying), an exact tie has no winner.
 -- winner_id and loser_id are null until the duel is over and on a tie. No row for a duel
 -- that is not accepted.
@@ -813,12 +887,12 @@ as $$
               when o.is_over and o.cw::bigint * o.ot < o.ow::bigint * o.ct then d.challenger_id
          end
   from duels d
+  cross join lateral aor_duel_span(d) w
   cross join lateral (
-    select aor_now() >= greatest(aor_day_end(d.challenger_id, d.day),
-                                 aor_day_end(d.opponent_id, d.day)) as is_over,
-           aor_work_on(d.challenger_id, d.day) as cw,
+    select aor_now() >= w.ends as is_over,
+           aor_duel_work(d, d.challenger_id) as cw,
            aor_duel_target(d.challenger_id, d.day) as ct,
-           aor_work_on(d.opponent_id, d.day) as ow,
+           aor_duel_work(d, d.opponent_id) as ow,
            aor_duel_target(d.opponent_id, d.day) as ot
   ) o
   where d.id = p_duel and d.status = 'accepted'
@@ -1360,6 +1434,8 @@ $$;
 --                       status (pending, accepted, declined, cancelled, expired), answer_by,
 --                       source (athlete, matchmaker), said_yes (proposals only: the athlete
 --                       had accepted), closed (another duel was agreed for that day),
+--                       starts, ends (aor_duel_span), standing: while an accepted duel is
+--                       not over {my_work, my_target} (the work in its window so far),
 --                       result: null, or once over {outcome: won|lost|tie, my_factor,
 --                       their_factor, my_work, my_target, their_work, their_target}}.
 --                       Nobody challenged anyone in a proposal: role is 'opponent' for both.
@@ -1491,6 +1567,13 @@ begin
           case when d.challenger_id = p_id then d.challenger_yes_at else d.opponent_yes_at end
             is not null end,
         'closed', d.status = 'closed',
+        'starts', (select w.starts from aor_duel_span(d) w),
+        'ends', (select w.ends from aor_duel_span(d) w),
+        'standing', case when o.is_over is not null and not o.is_over then jsonb_build_object(
+          'my_work', case when d.challenger_id = p_id
+            then o.challenger_work else o.opponent_work end,
+          'my_target', case when d.challenger_id = p_id
+            then o.challenger_target else o.opponent_target end) end,
         'result', case when o.is_over then jsonb_build_object(
           'outcome', case when o.winner_id = p_id then 'won'
                           when o.winner_id is null then 'tie' else 'lost' end,
@@ -2864,13 +2947,16 @@ $$;
 -- The duels, followed tap by tap, for the Duels page (public, like the leaderboard). Every
 -- accepted duel, newest day first:
 --   {id, day, day_number, stake, source, started, over, winner_id (the winner's public_id,
---    null until the duel is over and on a tie),
---    sides: [challenger, opponent], each {name, public_id, tz, starts, ends (their duel day),
---      target (their duel target, aor_duel_target), work (their points of that day so far),
---      done {miles, pushups, situps}: their totals of that day so far},
---    events: every change to either side's progress on the duel day, in order,
---      [{at, side (0 challenger, 1 opponent), activity, amount, work (that side's points
---      after it)}], or null for a duel day from before progress_log was kept}.
+--    null until the duel is over and on a tie), window: {starts, ends} (the shared window,
+--    aor_duel_window, from December 20) or null,
+--    sides: [challenger, opponent], each {name, public_id, tz, starts, ends (the window, or
+--      before December 20 their own duel day), target (their duel target, aor_duel_target),
+--      work (their duel work so far, aor_duel_work), done {miles, pushups, situps} (what
+--      counts so far: logged in the window, or their totals of the day before December 20)},
+--    events: every change to either side's progress that counts (in the window, or on the
+--      duel day before December 20), in order, [{at, side (0 challenger, 1 opponent),
+--      activity, amount, work (that side's duel work after it)}], or null for a duel day
+--      from before progress_log was kept}.
 -- A side's factor is work / target, as in aor_duel_outcome. now is the database clock.
 create or replace function public.duel_tracker()
 returns jsonb
@@ -2885,21 +2971,30 @@ as $$
                  'id', d.id, 'day', d.day, 'day_number', d.day - f.start_date + 1,
                  'stake', d.stake, 'source', d.source, 'started', s.started,
                  'over', o.is_over, 'winner_id', w.public_id,
+                 'window', case when win.starts is not null then jsonb_build_object(
+                   'starts', win.starts, 'ends', win.ends) end,
                  'sides', s.sides, 'events', e.events) as item
         from duels d
         cross join config f
         cross join lateral aor_duel_outcome(d.id) o
         left join participants w on w.id = o.winner_id
+        left join lateral aor_duel_window(d.challenger_id, d.opponent_id, d.day) win on true
         cross join lateral (
           select jsonb_agg(jsonb_build_object(
                    'name', p.display_name, 'public_id', p.public_id,
                    'tz', aor_zone(p.id, d.day),
-                   'starts', aor_day_end(p.id, d.day - 1), 'ends', aor_day_end(p.id, d.day),
-                   'target', aor_duel_target(p.id, d.day), 'work', aor_work_on(p.id, d.day),
-                   'done', jsonb_build_object('miles', coalesce(g.miles, 0),
-                     'pushups', coalesce(g.pushups, 0), 'situps', coalesce(g.situps, 0)))
+                   'starts', coalesce(win.starts, aor_day_end(p.id, d.day - 1)),
+                   'ends', coalesce(win.ends, aor_day_end(p.id, d.day)),
+                   'target', aor_duel_target(p.id, d.day), 'work', aor_duel_work(d, p.id),
+                   'done', case when win.starts is not null then (
+                       select jsonb_build_object('miles', a.miles, 'pushups', a.pushups,
+                                                 'situps', a.situps)
+                       from aor_window_amounts(p.id, d.day, win.starts, win.ends) a)
+                     else jsonb_build_object('miles', coalesce(g.miles, 0),
+                       'pushups', coalesce(g.pushups, 0), 'situps', coalesce(g.situps, 0)) end)
                    order by v.side) as sides,
-                 bool_or(aor_now() >= aor_day_end(p.id, d.day - 1)) as started
+                 bool_or(aor_now() >= coalesce(win.starts, aor_day_end(p.id, d.day - 1)))
+                   as started
           from (values (0, d.challenger_id), (1, d.opponent_id)) as v (side, id)
           join participants p on p.id = v.id
           left join progress g on g.participant_id = p.id and g.day = d.day
@@ -2914,13 +3009,24 @@ as $$
                    order by l.at, l.id), '[]'::jsonb) end as events
           from (values (0, d.challenger_id), (1, d.opponent_id)) as v (side, id)
           join progress_log l on l.participant_id = v.id and l.day = d.day
+            and (win.starts is null or (l.at >= win.starts and l.at < win.ends))
           cross join lateral (
-            -- Each activity's total right after this change.
-            select coalesce(max(m.total) filter (where m.activity = 'miles'), 0) as miles,
-                   coalesce(max(m.total) filter (where m.activity = 'pushups'), 0) as pushups,
-                   coalesce(max(m.total) filter (where m.activity = 'situps'), 0) as situps
+            -- What counts of each activity right after this change: its total, less its
+            -- total when the window opened.
+            select greatest(coalesce(max(m.total) filter (where m.activity = 'miles'), 0)
+                            - coalesce(max(m.base) filter (where m.activity = 'miles'), 0), 0)
+                     as miles,
+                   greatest(coalesce(max(m.total) filter (where m.activity = 'pushups'), 0)
+                            - coalesce(max(m.base) filter (where m.activity = 'pushups'), 0), 0)
+                     as pushups,
+                   greatest(coalesce(max(m.total) filter (where m.activity = 'situps'), 0)
+                            - coalesce(max(m.base) filter (where m.activity = 'situps'), 0), 0)
+                     as situps
             from (
-              select distinct on (k.activity) k.activity, k.total
+              select distinct on (k.activity) k.activity, k.total,
+                     case when win.starts is null then 0
+                          else aor_total_before(l.participant_id, l.day, k.activity,
+                                                win.starts) end as base
               from progress_log k
               where k.participant_id = l.participant_id and k.day = l.day and k.id <= l.id
               order by k.activity, k.id desc
@@ -2951,7 +3057,8 @@ $$;
 --     other, stake, outcome: won | lost | tie, day}] for the duel of their previous day once
 --     it is over; a duel of the day before that is added when it was only decided after
 --     7:00 AM of the previous day (an opponent far to the west), so that it is told once.
---   today_duel: {other, stake, day} for an accepted duel on their current day, or null.
+--   today_duel: {other, stake, day, starts, ends (aor_duel_span: from December 20 the
+--     shared window)} for an accepted duel on their current day, or null.
 --   incoming_duels: [{other, day, stake, answer_by}], the challenges still to answer.
 --   duel_proposals: [{other, day, stake, answer_by, other_accepted}], the proposals of the
 --     Matchmaker still to answer.
@@ -3033,8 +3140,7 @@ begin
                  and h.created_at > aor_day_end(p.id, l.today - 2)
                  and h.created_at <= aor_day_end(p.id, l.today - 1)
                union all
-               select greatest(aor_day_end(d.challenger_id, d.day),
-                               aor_day_end(d.opponent_id, d.day)), jsonb_build_object(
+               select (select w.ends from aor_duel_span(d) w), jsonb_build_object(
                         'kind', 'duel', 'other', q.display_name, 'stake', d.stake,
                         'outcome', case when o.winner_id = p.id then 'won'
                                         when o.winner_id is null then 'tie' else 'lost' end,
@@ -3047,14 +3153,15 @@ begin
                where p.id in (d.challenger_id, d.opponent_id) and o.is_over
                  and (d.day = l.today - 1
                       or (d.day = l.today - 2
-                          and greatest(aor_day_end(d.challenger_id, d.day),
-                                       aor_day_end(d.opponent_id, d.day))
+                          and (select w.ends from aor_duel_span(d) w)
                               > aor_day_end(p.id, l.today - 2) + interval '7 hours'))
              ) m
            ), '[]'::jsonb) as yesterday_moves,
            (
-             select jsonb_build_object('other', q.display_name, 'stake', d.stake, 'day', d.day)
+             select jsonb_build_object('other', q.display_name, 'stake', d.stake, 'day', d.day,
+                      'starts', w.starts, 'ends', w.ends)
              from duels d
+             cross join lateral aor_duel_span(d) w
              join participants q
                on q.id = case when d.challenger_id = p.id then d.opponent_id
                               else d.challenger_id end
@@ -3236,7 +3343,11 @@ revoke all on function
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text),
   public.aor_target_day(uuid, date), public.aor_work_on(uuid, date),
-  public.aor_duel_target(uuid, date), public.aor_heist_take(integer), public.aor_duel_status(duels),
+  public.aor_duel_target(uuid, date), public.aor_heist_take(integer),
+  public.aor_duel_status(duels), public.aor_duel_window(uuid, uuid, date),
+  public.aor_total_before(uuid, date, text, timestamptz),
+  public.aor_window_amounts(uuid, date, timestamptz, timestamptz),
+  public.aor_duel_span(duels), public.aor_duel_work(duels, uuid),
   public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
   public.aor_factor(integer, integer), public.aor_transfers(uuid),
   public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),

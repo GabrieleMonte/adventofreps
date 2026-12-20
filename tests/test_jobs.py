@@ -2353,3 +2353,20 @@ def test_the_december_13_morning_announces_the_big_moves():
         assert words in row['body'], words
 
     assert '!' not in row['body'] and '—' not in row['body']
+
+
+def test_a_duel_from_december_20_tells_its_hours_on_the_athletes_clock():
+    # Gab on Eastern and the athlete on Pacific: 6 AM Pacific to midnight Eastern.
+    duel = dict(TODAY_DUEL, day='2026-12-21', starts='2026-12-21T14:00:00+00:00',
+                ends='2026-12-22T05:00:00+00:00')
+    email = morning_of(person(1, today_duel=duel, **in_zone('America/Los_Angeles', hour=7,
+                                                           today='2026-12-21', day_number=15)))
+
+    assert ('Today you duel Gab for 200 points, 6 AM to 9 PM your time: only what you log '
+            'then counts.') in paragraphs(email)
+
+
+@pytest.mark.parametrize('moment', ['tomorrow', '2026-12-21T14:00:00', 12])
+def test_duel_hours_must_be_timestamps_with_an_offset(moment):
+    with pytest.raises(ValueError, match='today_duel.starts'):
+        common.moves_of({'today_duel': dict(TODAY_DUEL, starts=moment)})

@@ -6,7 +6,9 @@
 
 import { api } from './api.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
-import { ACTIVITIES, barWidth, chosen, el, formatCount, formatDate, formatPoints } from './ui.js';
+import {
+  ACTIVITIES, barWidth, chosen, clockIn, el, formatCount, formatDate, formatPoints,
+} from './ui.js';
 
 const STAKES = [100, 200, 300];
 
@@ -46,6 +48,21 @@ function factor(value) {
 export function todayFactor(s) {
   const target = s.duel_target ?? s.target_day;
   return factor(target > 0 ? s.work_points_today / target : 0);
+}
+
+// Where the athlete stands in a duel that is on: their work in its window over their duel
+// target. Without a standing (an older database), today's work over the duel target.
+export function duelFactor(d, s) {
+  const standing = d?.standing;
+  return standing ? factor(standing.my_target > 0 ? standing.my_work / standing.my_target : 0)
+    : todayFactor(s);
+}
+
+// The hours of a duel from December 20 on the athlete's clock, "6:00 AM to 9:00 PM", or null
+// for an earlier duel (each side then had their own whole day).
+export function duelHours(d, tz) {
+  return d?.starts && d.day >= '2026-12-20'
+    ? `${clockIn(d.starts, tz)} to ${clockIn(d.ends, tz)}` : null;
 }
 
 // "1 more work point", "161 more work points".
@@ -229,8 +246,9 @@ function duelItem(d, s) {
         event.currentTarget),
     }, 'Cancel the challenge');
   } else if (d.status === 'accepted' && d.day === s.today) {
-    line = `Today. Beat your duel target by more than ${other} beats theirs. `
-      + `You are at ${todayFactor(s)} times yours.`;
+    const hours = duelHours(d, s.tz);
+    line = `Today${hours ? `, ${hours}` : ''}. Beat your duel target by more than ${other} `
+      + `beats theirs. You are at ${duelFactor(d, s)} times yours.`;
   } else if (d.status === 'accepted' && d.day < s.today) {
     line = `Waiting for ${other}'s day to end.`;
   } else if (d.status === 'accepted') {
@@ -277,7 +295,8 @@ function renderDuels(s) {
   $('duel-text').textContent = during || s.phase === 'before'
     ? 'Pick a day at least two days ahead and a stake. On the day, whoever beats their duel '
       + 'target by the bigger factor wins the stake, and the loser keeps their points. Your duel '
-      + 'target is your usual day or your target day, whichever is more. The Matchmaker also '
+      + 'target is your usual day or your target day, whichever is more. Only what you log in '
+      + 'the hours you are both between 6 AM and midnight counts. The Matchmaker also '
       + 'proposes duels.'
     : '';
   $('duel-text').hidden = !$('duel-text').textContent;

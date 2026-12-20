@@ -54,6 +54,14 @@ export function zoneTime(tz) {
   return zone.tz === 'Europe/Rome' ? 'Italy time' : `${zone.label} Time`;
 }
 
+// A moment on one zone's clock: "6:00 AM", "9:30 PM", and "midnight" for 12:00 AM.
+export function clockIn(iso, tz) {
+  const text = new Date(iso).toLocaleTimeString('en-US', {
+    timeZone: tz, hour: 'numeric', minute: '2-digit',
+  });
+  return text === '12:00 AM' ? 'midnight' : text;
+}
+
 // The browser's own zone if it is one of the five, otherwise Central.
 export function browserZone() {
   try {

@@ -86,13 +86,15 @@ $$;
 --       target_kind ('daily_target', or 'usual_day' when their usual day before the duel
 --       is worth more and so is their duel target: aor_duel_target),
 --       target_amounts {miles, pushups, situps} of that target (null when not in it),
---       totals {miles, pushups, situps} (what they logged on the duel day),
+--       totals {miles, pushups, situps} (what counts: logged in the shared window from
+--       December 20, aor_duel_window, before that on the whole duel day),
+--       window {starts, ends} on their clock ('6:00 AM', '9:00 PM'), or null before Dec 20,
 --       target_points, work_points, percent (100 * work / target, one decimal),
 --       completed (the day was logged complete), completed_at (their clock) , note, song
 --       {title, artist} or null, score_now, rank_now, streak_now, points_swing (the stake for
 --       the winner; 0 for the loser, who keeps their points, on a tie and before the end),
 --       recent: their 3 days before the duel day, [{day, work_points, completed}]},
---    events: every logged change on the duel day, in order,
+--    events: every logged change that counts (in the window from December 20), in order,
 --      [{side, at, clock (on that athlete's clock), activity, amount, total}]}.
 -- Scores are worked out once for everyone, so the call stays fast.
 create or replace function public.aor_radio_packet(p_duel uuid)
@@ -151,9 +153,16 @@ begin
                from aor_wager_goals(p.id, v_duel.day, 1) u)
              else jsonb_build_object('miles', m.miles, 'pushups', m.pushups,
                                      'situps', m.situps) end,
-           'totals', jsonb_build_object(
-             'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
-             'situps', coalesce(g.situps, 0)),
+           'totals', case when win.starts is not null then (
+               select jsonb_build_object('miles', a.miles, 'pushups', a.pushups,
+                                         'situps', a.situps)
+               from aor_window_amounts(p.id, v_duel.day, win.starts, win.ends) a)
+             else jsonb_build_object(
+               'miles', coalesce(g.miles, 0), 'pushups', coalesce(g.pushups, 0),
+               'situps', coalesce(g.situps, 0)) end,
+           'window', case when win.starts is not null then jsonb_build_object(
+               'starts', aor_radio_clock(win.starts, z.tz),
+               'ends', aor_radio_clock(win.ends, z.tz)) end,
            'target_points', v.target, 'work_points', v.work,
            'percent', round(100.0 * v.work / nullif(v.target, 0), 1),
            'completed', k.participant_id is not null,
@@ -181,6 +190,8 @@ begin
                (1, v_duel.opponent_id, v_out.opponent_work, v_out.opponent_target))
        as v (side, id, work, target)
   join participants p on p.id = v.id
+  left join lateral aor_duel_window(v_duel.challenger_id, v_duel.opponent_id, v_duel.day) win
+    on true
   cross join lateral (select aor_zone(p.id, v_duel.day) as tz) z
   left join progress g on g.participant_id = p.id and g.day = v_duel.day
   left join checkins k on k.participant_id = p.id and k.day = v_duel.day
@@ -197,7 +208,10 @@ begin
          order by l.at, l.id), '[]'::jsonb)
   into v_events
   from (values (0, v_duel.challenger_id), (1, v_duel.opponent_id)) as v (side, id)
-  join progress_log l on l.participant_id = v.id and l.day = v_duel.day;
+  join progress_log l on l.participant_id = v.id and l.day = v_duel.day
+  left join lateral aor_duel_window(v_duel.challenger_id, v_duel.opponent_id, v_duel.day) win
+    on true
+  where win.starts is null or (l.at >= win.starts and l.at < win.ends);
 
   return jsonb_build_object(
     'kind', 'duel', 'duel_id', v_duel.id, 'day', v_duel.day,

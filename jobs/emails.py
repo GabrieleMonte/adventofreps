@@ -33,6 +33,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote
+from zoneinfo import ZoneInfo
 
 from jobs.common import Email, local_clock, moves_of, score_of, today_rule_label
 
@@ -651,6 +652,17 @@ def _shift(iso_date: str, days: int) -> str:
     return (datetime.date.fromisoformat(iso_date) + datetime.timedelta(days=days)).isoformat()
 
 
+def _clock(moment: datetime.datetime, tz: str) -> str:
+    """A moment on the athlete's clock: '6 AM', '9:30 PM', 'midnight'."""
+    local = moment.astimezone(ZoneInfo(tz))
+    if local.hour == 0 and local.minute == 0:
+        return 'midnight'
+
+    hour = local.hour % 12 or 12
+    minutes = f':{local.minute:02d}' if local.minute else ''
+    return f"{hour}{minutes} {'AM' if local.hour < 12 else 'PM'}"
+
+
 def _move_event_line(event: Any, yesterday: str) -> str:
     """One line for a heist made or suffered, or a duel result (common.MoveEvent)."""
     if event.kind == 'heist_suffered':
@@ -723,9 +735,16 @@ def move_lines(person: dict, roster: dict) -> list[str]:
     moves = moves_of(person)
     lines = [_move_event_line(event, _shift(clock.today, -1)) for event in moves.yesterday]
 
-    if moves.today_duel and moves.today_duel.day == clock.today:
+    duel = moves.today_duel
+    if duel and duel.day == clock.today and duel.starts and duel.day >= '2026-12-20':
+        hours = f'{_clock(duel.starts, person["tz"])} to {_clock(duel.ends, person["tz"])}'
         lines.append(
-            f'Today you duel {moves.today_duel.other} for {_points(moves.today_duel.stake)}: '
+            f'Today you duel {duel.other} for {_points(duel.stake)}, {hours} your time: '
+            'only what you log then counts.'
+        )
+    elif duel and duel.day == clock.today:
+        lines.append(
+            f'Today you duel {duel.other} for {_points(duel.stake)}: '
             'beat your usual day or daily target, whichever is more, by a bigger factor than '
             'they do.'
         )

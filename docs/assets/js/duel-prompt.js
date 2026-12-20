@@ -6,7 +6,7 @@
 // module on their own and work the same without it.
 
 import { api, storedToken } from './api.js';
-import { todayFactor } from './moves.js';
+import { duelFactor, duelHours } from './moves.js';
 import { el, formatDate, formatPoints, plural, zoneTime } from './ui.js';
 
 const LOOK_MS = 300;         // between two looks for a good moment to open
@@ -263,7 +263,8 @@ function showChallenge(step) {
     ])],
     text: el('p', {}, proposed ? bothMustAccept(d) : '',
       'Whoever beats their usual day or daily target, whichever is more, by the bigger factor '
-      + `that day wins ${formatPoints(d.stake)}. The loser keeps their points.`),
+      + `that day wins ${formatPoints(d.stake)}. The loser keeps their points. Only what you `
+      + 'log in the hours you are both between 6 AM and midnight counts.'),
     actions: [
       el('p', { class: 'notice', id: 'duel-prompt-error', role: 'alert', hidden: true }),
       el('div', { class: 'duel-choice' },
@@ -474,17 +475,20 @@ function showToday(step) {
     title: `Today you duel ${d.opponent.name}.`,
     facts: factList([
       ['Stake', el('b', {}, formatPoints(d.stake))],
-      ['You are at', `${todayFactor(s)} times your duel target`],
-      ['Until', `Midnight, ${zoneTime(s.tz)}`],
+      ['You are at', `${duelFactor(d, s)} times your duel target`],
+      duelHours(d, s.tz) ? ['Hours', `${duelHours(d, s.tz)}, ${zoneTime(s.tz)}`]
+        : ['Until', `Midnight, ${zoneTime(s.tz)}`],
     ]),
-    text: el('p', {}, whatToDo(d)),
+    text: el('p', {}, whatToDo(d, s)),
     actions: [onward()],
   });
 }
 
-function whatToDo(d) {
+function whatToDo(d, s) {
+  const hours = duelHours(d, s.tz);
   return 'Beat your usual day or daily target, whichever is more, by a bigger factor than '
-    + `${d.opponent.name} beats theirs. Everything you log today counts.`;
+    + `${d.opponent.name} beats theirs. `
+    + (hours ? `Only what you log from ${hours} counts.` : 'Everything you log today counts.');
 }
 
 // "Decide later": nothing opens by itself for the rest of this visit but a new challenge or
@@ -592,10 +596,11 @@ function cardOf(d, s) {
       el('p', { class: 'label accent' }, 'Duel day'),
       el('p', { class: 'label' }, formatPoints(d.stake))),
     el('h2', { id: 'duel-card-title' }, `Today you duel ${d.opponent.name}.`),
-    el('p', { class: 'duel-factor' }, el('b', { class: 'num' }, todayFactor(s)),
+    el('p', { class: 'duel-factor' }, el('b', { class: 'num' }, duelFactor(d, s)),
       ' times your duel target so far'),
-    el('p', { class: 'small muted' }, `${whatToDo(d)} Your day ends at midnight, `
-      + `${zoneTime(s.tz)}.`),
+    el('p', { class: 'small muted' }, duelHours(d, s.tz)
+      ? `${whatToDo(d, s)} Times are ${zoneTime(s.tz)}.`
+      : `${whatToDo(d, s)} Your day ends at midnight, ${zoneTime(s.tz)}.`),
     el('p', { class: 'small' }, el('a', { href: 'duels.html' }, 'Follow it live')));
 }
 
@@ -610,7 +615,8 @@ function renderTop() {
   const tomorrow = duelOn(s, dayAfter(s.today));
 
   // Built again only when something in it changed, so a focused button keeps its focus.
-  const signature = JSON.stringify([waiting, today, today && todayFactor(s), tomorrow, s.tz]);
+  const signature = JSON.stringify([waiting, today, today && duelFactor(today, s), tomorrow,
+    s.tz]);
   if (top.dataset.signature !== signature) {
     top.dataset.signature = signature;
     top.replaceChildren(...[

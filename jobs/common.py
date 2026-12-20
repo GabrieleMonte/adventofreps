@@ -495,6 +495,8 @@ class Duel:
     day: str                # 'YYYY-MM-DD': the duel day
     stake: int              # 100, 200 or 300 points
     answer_by: str | None   # challenges only: the last day to answer, on the athlete's clock
+    starts: datetime.datetime | None = None   # today's duel only: when it opens and closes
+    ends: datetime.datetime | None = None     # (the shared window from December 20)
 
 
 @dataclass(frozen=True)
@@ -573,7 +575,25 @@ def _duel(item: Any, field: str, challenge: bool) -> Duel:
         day=_field_date(item.get('day'), f'{field}.day'),
         stake=_field_count(item.get('stake'), f'{field}.stake'),
         answer_by=_field_date(item.get('answer_by'), f'{field}.answer_by') if challenge else None,
+        starts=_field_moment(item.get('starts'), f'{field}.starts'),
+        ends=_field_moment(item.get('ends'), f'{field}.ends'),
     )
+
+
+def _field_moment(value: Any, field: str) -> datetime.datetime | None:
+    """An optional ISO timestamp with its offset ('2026-12-20T12:00:00+00:00'), or None."""
+    if value is None:
+        return None
+
+    try:
+        moment = datetime.datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        raise ValueError(f"participant field '{field}' must be an ISO timestamp or null")
+
+    if moment.tzinfo is None:
+        raise ValueError(f"participant field '{field}' must carry its offset")
+
+    return moment
 
 
 def moves_of(person: dict) -> Moves:
@@ -582,7 +602,7 @@ def moves_of(person: dict) -> Moves:
     Every field is optional (a roster from before the big moves has none of them):
       yesterday_moves  [{kind: 'heist_made' | 'heist_suffered', other, amount, day}] or
                        [{kind: 'duel', other, stake, outcome: 'won' | 'lost' | 'tie', day}]
-      today_duel       {other, stake, day} or null
+      today_duel       {other, stake, day, starts?, ends?} or null
       incoming_duels   [{other, day, stake, answer_by}]
       duel_proposals   [{other, day, stake, answer_by, other_accepted}]
       has_wager        true or false

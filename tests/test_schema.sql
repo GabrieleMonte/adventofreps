@@ -1952,8 +1952,10 @@ select pg_temp.set_clock('2026-12-12 07:00');
 
 do $$
 begin
-  assert pg_temp.in_roster(job_roster(), 'hal@example.com')->'today_duel'
-    = '{"other": "Kit", "stake": 300, "day": "2026-12-12"}'::jsonb, 'Hal duels Kit today';
+  assert ((pg_temp.in_roster(job_roster(), 'hal@example.com')->'today_duel') - 'starts') - 'ends'
+    = '{"other": "Kit", "stake": 300, "day": "2026-12-12"}'::jsonb
+    and pg_temp.in_roster(job_roster(), 'hal@example.com')->'today_duel' ? 'ends',
+    'Hal duels Kit today';
   assert pg_temp.in_roster(job_roster(), 'kit@example.com')->'today_duel'->>'other' = 'Hal',
     'and Kit duels Hal';
 end
@@ -2611,13 +2613,19 @@ begin
 end
 $$;
 
--- Duels of December 30: Ada (Central) and Cam (Italy) against Bea (Pacific). Bea's day ends
--- at 02:00 Central on December 31, 9 hours after Cam's December 31 began. Bea logs 2 times.
+-- Duels of December 30: Ada (Central) and Cam (Italy) against Bea (Pacific). From December
+-- 20 a duel runs in the shared window, so both are decided by midnight Central; the wager
+-- base still waits for December 30 to end for everyone (02:00 Central on the 31st).
 insert into public.duels (challenger_id, opponent_id, day, stake, status)
 select c.id, o.id, date '2026-12-30', x.stake, 'accepted'
 from (values ('ada@example.com', 'bea@example.com', 200),
              ('cam@example.com', 'bea@example.com', 100)) as x (c, o, stake)
 join public.participants c on c.email = x.c join public.participants o on o.email = x.o;
+
+-- Bea logs in both shared windows (from 6:00 AM Pacific; to midnight in Italy, 17:00
+-- Central, and to midnight Central). Ada and Cam log nothing in them.
+select pg_temp.set_clock('2026-12-30 13:00');
+select log_progress(pg_temp.token_of('bea@example.com'), 'pushups', 125) is not null; -- 209
 
 do $$
 declare
@@ -2629,7 +2637,8 @@ begin
   perform pg_temp.expect_error(
     format('select set_wager(%L, 2)', pg_temp.token_of('cam@example.com')), 'wager_locked');
   perform set_wager(pg_temp.token_of('ada@example.com'), 10);  -- still December 30 there
-  assert aor_wager_base(cam) = 2900 and aor_score(cam) = 2900, 'Cam: the duel is not decided';
+  assert aor_wager_base(cam) = 2900 and aor_score(cam) = 2900,
+    'Cam: the duel ended at her midnight, and she keeps her points';
   assert (get_me(pg_temp.token_of('cam@example.com'))->'wager'->>'amount')::int = 435
     and not (get_me(pg_temp.token_of('cam@example.com'))->'wager'->>'settled')::boolean,
     'about 435';
@@ -2638,7 +2647,6 @@ begin
   perform pg_temp.expect_error(
     format('select clear_wager(%L)', pg_temp.token_of('ada@example.com')), 'wager_locked');
   perform set_wager(pg_temp.token_of('bea@example.com'), 5);   -- still December 30 there
-  perform log_progress(pg_temp.token_of('bea@example.com'), 'pushups', 125);        -- 209
   -- Ada works before the duel is decided: today's work is not part of the base.
   perform log_progress(pg_temp.token_of('ada@example.com'), 'miles', 10);
   perform check_in(pg_temp.token_of('ada@example.com'));
@@ -3490,6 +3498,87 @@ begin
          = aor_duel_target(ada, '2026-12-19')
     and (get_me(pg_temp.token_of('ada@example.com'))->>'target_day')::int
          = aor_target_day(ada, '2026-12-19'), 'the check-in page has both';
+end
+$$;
+
+-- From December 20 a duel runs in a shared window: from 6:00 AM for the one furthest west
+-- to midnight for the one furthest east. Ada (Central) and Maya (Italy): 6:00 AM to 17:00
+-- Central. Only what is logged in the window counts.
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select a.id, b.id, '2026-12-20', 200, 'accepted' from public.participants a, public.participants b
+where a.email = 'ada@example.com' and b.email = 'maya@example.com';
+
+select pg_temp.set_clock('2026-12-20 05:30');
+select log_progress(pg_temp.token_of('ada@example.com'), 'miles', 1) is not null;     -- early
+select log_progress(pg_temp.token_of('maya@example.com'), 'pushups', 50) is not null; -- early
+select pg_temp.set_clock('2026-12-20 07:00');
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', 20) is not null;
+select log_progress(pg_temp.token_of('maya@example.com'), 'situps', 100) is not null;
+select pg_temp.set_clock('2026-12-20 16:59');
+select log_progress(pg_temp.token_of('ada@example.com'), 'miles', 1) is not null;
+
+do $$
+declare
+  ada  uuid := (select id from participants where email = 'ada@example.com');
+  maya uuid := (select id from participants where email = 'maya@example.com');
+  dd   duels := (select d from duels d where d.day = '2026-12-20');
+  o    record;
+  t    jsonb;
+  s    jsonb;
+  w    record;
+begin
+  select * into w from aor_duel_window(ada, maya, '2026-12-20');
+  assert w.starts = '2026-12-20 06:00 America/Chicago'::timestamptz
+    and w.ends = '2026-12-20 17:00 America/Chicago'::timestamptz,
+    '6:00 AM Central (Ada, further west) to midnight in Italy (Maya, further east)';
+  assert not exists (select 1 from aor_duel_window(ada, maya, '2026-12-19')),
+    'no window before December 20';
+  assert (select ends from aor_duel_span(dd)) = w.ends, 'the duel ends with its window';
+
+  select * into o from aor_duel_outcome(dd.id);
+  assert not o.is_over and o.challenger_work = aor_day_score(1, 20, 0)
+    and o.opponent_work = aor_day_score(0, 0, 100),
+    'only the window counts: not Ada''s first mile, not Maya''s early push-ups';
+  assert aor_work_on(ada, '2026-12-20') = aor_day_score(2, 20, 0),
+    'the day''s score still has everything';
+
+  t := (select x from jsonb_array_elements(duel_tracker()->'duels') x
+        where x->>'day' = '2026-12-20');
+  assert (t->'window'->>'starts')::timestamptz = w.starts
+    and (t->'sides'->0->>'starts')::timestamptz = w.starts
+    and (t->'sides'->1->>'ends')::timestamptz = w.ends, 'the tracker has the window';
+  assert t->'sides'->0->'done' = '{"miles": 1.0, "pushups": 20, "situps": 0}'::jsonb
+    and (t->'sides'->0->>'work')::int = aor_day_score(1, 20, 0), 'what counts so far';
+  assert jsonb_array_length(t->'events') = 3
+    and (t->'events'->2->>'work')::int = aor_day_score(1, 20, 0),
+    'three changes in the window, with the duel work after each';
+
+  s := pg_temp.duel_in(get_me(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20');
+  assert (s->>'ends')::timestamptz = w.ends
+    and (s->'standing'->>'my_work')::int = aor_day_score(1, 20, 0)
+    and (s->'standing'->>'my_target')::int = aor_duel_target(ada, '2026-12-20'),
+    'the check-in page knows the window and where Ada stands';
+  assert (pg_temp.in_roster(job_roster(), 'ada@example.com')->'today_duel'->>'starts')
+         ::timestamptz = w.starts, 'and so does the morning email';
+end
+$$;
+
+-- At 17:00 Central the window closes for both: what Ada logs afterwards counts for her day,
+-- not for the duel.
+select pg_temp.set_clock('2026-12-20 17:30');
+select log_progress(pg_temp.token_of('ada@example.com'), 'pushups', 30) is not null;
+
+do $$
+declare
+  o record := (select x from aor_duel_outcome((select id from duels where day = '2026-12-20')) x);
+begin
+  assert o.is_over and o.challenger_work = aor_day_score(1, 20, 0), 'over at the window''s end';
+  assert o.winner_id is not null and o.winner_id = case
+    when aor_day_score(1, 20, 0)::bigint * o.opponent_target
+         > aor_day_score(0, 0, 100)::bigint * o.challenger_target
+    then (select id from participants where email = 'ada@example.com')
+    else (select id from participants where email = 'maya@example.com') end,
+    'the higher factor in the window wins';
 end
 $$;
 
