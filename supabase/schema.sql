@@ -3311,8 +3311,7 @@ $$;
 
 -- The records of the challenge so far, on challenge days only:
 --   {now, records: [{key, label, unit, top: [{name, public_id, value, day, day_number,
---    detail}]}], team: {biggest_day: {day, day_number, points},
---    most_finishers: {day, day_number, count}}}.
+--    detail}]}]}.
 -- Records, in this order (key: what value is):
 --   biggest_day     plain work points of one day (aor_day_score: no theme, no bonus)
 --   miles, pushups, situps   the most of one activity in one day
@@ -3324,12 +3323,14 @@ $$;
 --                   midnight; detail {time ('6:42 AM'), tz}
 --   longest_streak  the longest run of consecutive completed days; day is its last day;
 --                   detail {from, to}
---   duel_win        the widest win in a finished duel: winner factor - loser factor;
+--   best_duel       the finished duel where both sides did the most: the mean of the two
+--                   factors (work / duel target), to two decimals; name is the winner;
 --                   detail {other, other_public_id, winner_factor, loser_factor}
--- top: each athlete's best only, the best three athletes, highest first (earliest first
--- for earliest_finish); a tie goes to whoever set it first, then by name. The team line:
--- the date with the most plain work points of everyone together, and the date with the
--- most days completed.
+--   team_day        the date with the most plain work points of everyone together; name null
+--   team_finishers  the date with the most days completed; name null
+-- top: the best three, highest first (earliest first for earliest_finish). The athlete
+-- records keep each athlete's best only; best_duel lists duels, the team records dates. A tie
+-- goes to whoever set it first, then by name.
 create or replace function public.records()
 returns jsonb
 language sql stable security definer set search_path = public
@@ -3381,36 +3382,53 @@ as $$
       where k.day between cfg.start_date and cfg.end_date
     ) s
     group by s.id, s.run
-    union all
-    select 'duel_win', o.winner_id, d.day, round(f.won - f.lost, 2), f.won - f.lost,
-           jsonb_build_object('other', q.display_name, 'other_public_id', q.public_id,
-                              'winner_factor', round(f.won, 2), 'loser_factor', round(f.lost, 2))
-    from duels d
-    cross join cfg
-    cross join lateral aor_duel_outcome(d.id) o
-    cross join lateral (
-      select coalesce(case when o.winner_id = d.challenger_id
-                           then o.challenger_work::numeric / nullif(o.challenger_target, 0)
-                           else o.opponent_work::numeric / nullif(o.opponent_target, 0) end, 0)
-               as won,
-             coalesce(case when o.winner_id = d.challenger_id
-                           then o.opponent_work::numeric / nullif(o.opponent_target, 0)
-                           else o.challenger_work::numeric / nullif(o.challenger_target, 0) end, 0)
-               as lost
-    ) f
-    join participants q on q.id = o.loser_id
-    where d.status = 'accepted' and o.is_over and o.winner_id is not null
-      and d.day between cfg.start_date and cfg.end_date
   ), best as (
     -- Each athlete's best entry of each record, the first one on a tie.
     select distinct on (e.key, e.id) e.*
     from entries e
     order by e.key, e.id, e.rank_by desc, e.day
+  ), duel_entries as (
+    -- Every finished duel with a winner, and each side's factor.
+    select d.day, o.winner_id, o.loser_id,
+           coalesce(case when o.winner_id = d.challenger_id
+                         then o.challenger_work::numeric / nullif(o.challenger_target, 0)
+                         else o.opponent_work::numeric / nullif(o.opponent_target, 0) end, 0)
+             as won,
+           coalesce(case when o.winner_id = d.challenger_id
+                         then o.opponent_work::numeric / nullif(o.opponent_target, 0)
+                         else o.challenger_work::numeric / nullif(o.challenger_target, 0) end, 0)
+             as lost
+    from duels d
+    cross join cfg
+    cross join lateral aor_duel_outcome(d.id) o
+    where d.status = 'accepted' and o.is_over and o.winner_id is not null
+      and d.day between cfg.start_date and cfg.end_date
+  ), team as (
+    select 'team_day' as key, d.day, sum(d.work)::numeric as value
+    from days d group by d.day
+    union all
+    select 'team_finishers', k.day, count(*)::numeric
+    from checkins k cross join cfg
+    where k.day between cfg.start_date and cfg.end_date
+    group by k.day
   ), ranked as (
-    select b.*, p.display_name as name, p.public_id,
+    select b.key, b.value, b.day, b.detail, p.display_name as name, p.public_id,
            row_number() over (partition by b.key
                               order by b.rank_by desc, b.day, lower(p.display_name)) as n
     from best b join participants p on p.id = b.id
+    union all
+    select 'best_duel', round((e.won + e.lost) / 2, 2), e.day,
+           jsonb_build_object('other', q.display_name, 'other_public_id', q.public_id,
+                              'winner_factor', round(e.won, 2), 'loser_factor', round(e.lost, 2)),
+           w.display_name, w.public_id,
+           row_number() over (order by e.won + e.lost desc, e.day, lower(w.display_name))
+    from duel_entries e
+    join participants w on w.id = e.winner_id
+    join participants q on q.id = e.loser_id
+    union all
+    select t.key, t.value, t.day, null, null, null,
+           row_number() over (partition by t.key order by t.value desc, t.day)
+    from team t where t.value > 0
   )
   select jsonb_build_object(
     'now', aor_now(),
@@ -3431,19 +3449,10 @@ as $$
                    (5, 'best_factor', 'Best day against their target', 'times'),
                    (6, 'earliest_finish', 'Earliest finish', 'time'),
                    (7, 'longest_streak', 'Longest streak', 'days'),
-                   (8, 'duel_win', 'Biggest duel win', 'factor')) as r (o, key, label, unit)),
-    'team', jsonb_build_object(
-      'biggest_day', (
-        select jsonb_build_object('day', t.day, 'day_number', t.day - cfg.start_date + 1,
-                                  'points', t.points)
-        from (select d.day, sum(d.work)::integer as points from days d
-              group by d.day order by points desc, d.day limit 1) t),
-      'most_finishers', (
-        select jsonb_build_object('day', t.day, 'day_number', t.day - cfg.start_date + 1,
-                                  'count', t.count)
-        from (select k.day, count(*)::integer as count from checkins k
-              where k.day between cfg.start_date and cfg.end_date
-              group by k.day order by count desc, k.day limit 1) t)))
+                   (8, 'best_duel', 'Biggest duel', 'times'),
+                   (9, 'team_day', 'Biggest day together', 'points'),
+                   (10, 'team_finishers', 'Most completions in a day', 'people'))
+             as r (o, key, label, unit)))
   from cfg
 $$;
 

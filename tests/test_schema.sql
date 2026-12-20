@@ -3631,7 +3631,7 @@ join (values ('ann@example.com', date '2026-12-08', timestamptz '2026-12-08 03:3
              ('cy@example.com', date '2026-12-11', timestamptz '2026-12-11 19:00 Europe/Rome'))
   as x (email, day, at) on x.email = p.email;
 
--- Two duels Cy wins: by 0.99 against Ann (1.99 to 1.00) and by 0.97 against Ben.
+-- Two duels Cy wins: against Ann (1.99 to 1.00) and against Ben (1.99 to 1.02).
 insert into public.duels (challenger_id, opponent_id, day, stake, status)
 select a.id, b.id, x.day, 100, 'accepted'
 from (values ('ann@example.com', 'cy@example.com', date '2026-12-09'),
@@ -3648,7 +3648,9 @@ declare
 begin
   assert (select jsonb_agg(x->>'key') from jsonb_array_elements(v->'records') x)
     = '["biggest_day", "miles", "pushups", "situps", "best_factor", "earliest_finish",
-        "longest_streak", "duel_win"]'::jsonb, 'eight records, in order';
+        "longest_streak", "best_duel", "team_day", "team_finishers"]'::jsonb,
+    'ten records, in order';
+  assert not v ? 'team', 'the group records are records like the others';
 
   r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'biggest_day');
   assert (select jsonb_agg(jsonb_build_array(t->>'name', (t->>'value')::int))
@@ -3692,18 +3694,29 @@ begin
     and r->'top'->0->'detail' = '{"from": "2026-12-09", "to": "2026-12-11"}'::jsonb,
     'longest streak';
 
-  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'duel_win');
-  assert jsonb_array_length(r->'top') = 1 and r->'top'->0->>'name' = 'Cy'
-    and (r->'top'->0->>'value')::numeric = 0.99
-    and r->'top'->0->'detail'->>'other' = 'Ann'
-    and (r->'top'->0->'detail'->>'winner_factor')::numeric = 1.99
-    and (r->'top'->0->'detail'->>'loser_factor')::numeric = 1.00,
-    'the widest duel win, the winner''s best only';
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'best_duel');
+  assert jsonb_array_length(r->'top') = 2
+    and (select jsonb_agg(jsonb_build_array(t->>'name', t->'detail'->>'other', t->>'day'))
+         from jsonb_array_elements(r->'top') t)
+        = '[["Cy", "Ben", "2026-12-10"], ["Cy", "Ann", "2026-12-09"]]'::jsonb,
+    'the biggest duel: both sides together; every duel counts, the winner named first';
+  assert (r->'top'->1->>'value')::numeric = 1.49
+    and (r->'top'->1->'detail'->>'winner_factor')::numeric = 1.99
+    and (r->'top'->1->'detail'->>'loser_factor')::numeric = 1.00,
+    'the mean of the two factors';
+  assert (r->'top'->0->>'value')::numeric = 1.50
+    and (r->'top'->0->'detail'->>'loser_factor')::numeric = 1.02,
+    'Cy against Ben came out higher: Ben did more than Ann';
 
-  assert v->'team'->'biggest_day' = jsonb_build_object('day', '2026-12-08', 'day_number', 2,
-           'points', aor_day_score(5, 100, 0) + aor_day_score(0, 300, 400)),
-    'the team''s biggest day';
-  assert v->'team'->'most_finishers' = '{"day": "2026-12-08", "day_number": 2, "count": 2}'::jsonb,
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'team_day');
+  assert r->'top'->0->>'day' = '2026-12-08' and (r->'top'->0->>'day_number')::int = 2
+    and (r->'top'->0->>'value')::int = aor_day_score(5, 100, 0) + aor_day_score(0, 300, 400)
+    and r->'top'->0->'name' = 'null'::jsonb and jsonb_array_length(r->'top') = 3,
+    'the biggest day together, by date';
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'team_finishers');
+  assert (select jsonb_agg(jsonb_build_array(t->>'day', (t->>'value')::int))
+          from jsonb_array_elements(r->'top') t)
+         = '[["2026-12-08", 2], ["2026-12-09", 2], ["2026-12-10", 2]]'::jsonb,
     'the most days completed on one date, the first on a tie';
   assert has_function_privilege('anon', 'public.records()', 'execute'), 'records are public';
 end

@@ -1,7 +1,7 @@
 // Records page: the biggest daily performances so far, from records() (supabase/schema.sql).
-// One card per record: what it is, the number, who holds it and on which day, and the next two
-// in small type. Then the whole group's biggest day and the date most people completed their
-// day. Fetched again every minute while the page is open.
+// One card per record: what it is, the number, who holds it (both sides of a duel; the date for
+// the records of the whole group) and on which day, and the next two in small type. Fetched
+// again every minute while the page is open.
 
 import { api } from './api.js';
 import { ACTIVITIES, el, formatAmount, formatCount, plural, unitFor, zoneOf } from './ui.js';
@@ -15,6 +15,14 @@ function shortDate(iso) {
   const [y, m, d] = iso.split('-').map(Number);
   return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
     timeZone: 'UTC', weekday: 'short', month: 'short', day: 'numeric',
+  });
+}
+
+// "Dec 8".
+function monthDay(iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString('en-US', {
+    timeZone: 'UTC', month: 'short', day: 'numeric',
   });
 }
 
@@ -33,7 +41,10 @@ function headline(key, entry) {
   const activity = ACTIVITIES.find((one) => one.key === key);
   switch (key) {
     case 'biggest_day':
+    case 'team_day':
       return [formatCount(value), value === 1 ? 'point' : 'points'];
+    case 'team_finishers':
+      return [formatCount(value), value === 1 ? 'person' : 'people'];
     case 'miles':
       return [formatAmount(value), unitFor(activity, value)];
     case 'pushups':
@@ -45,40 +56,49 @@ function headline(key, entry) {
       return [entry.detail.time, zoneOf(entry.detail.tz).tag];
     case 'longest_streak':
       return [formatCount(value), value === 1 ? 'day' : 'days'];
-    case 'duel_win':
-      return [`${times(entry.detail.winner_factor)} to ${times(entry.detail.loser_factor)}`, ''];
+    case 'best_duel':
+      return [times(value), 'on average'];
     default:
       return [String(value), ''];
   }
 }
 
-// The short value of a runner-up: "458", "5 mi", "2.10×", "6:05 AM PT".
-function brief(key, entry) {
+// A runner-up, in short: "Ann 458", "Ann 5 mi", "Cy beat Ann 1.49×", "Dec 8 with 4,100".
+function runnerUp(key, entry) {
   const value = Number(entry.value);
   switch (key) {
     case 'miles':
-      return `${formatAmount(value)} mi`;
+      return `${entry.name} ${formatAmount(value)} mi`;
     case 'best_factor':
-      return times(value);
+      return `${entry.name} ${times(value)}`;
     case 'earliest_finish':
-      return `${entry.detail.time} ${zoneOf(entry.detail.tz).tag}`;
+      return `${entry.name} ${entry.detail.time} ${zoneOf(entry.detail.tz).tag}`;
     case 'longest_streak':
-      return plural(value, 'day', 'days');
-    case 'duel_win':
-      return `+${value.toFixed(2)}`;
+      return `${entry.name} ${plural(value, 'day', 'days')}`;
+    case 'best_duel':
+      return `${entry.name} beat ${entry.detail.other} ${times(value)}`;
+    case 'team_day':
+    case 'team_finishers':
+      return `${monthDay(entry.day)} with ${formatCount(value)}`;
     default:
-      return formatCount(value);
+      return `${entry.name} ${formatCount(value)}`;
   }
 }
 
-// Who holds it, and when: "Ann · Day 2 · Tue, Dec 8", "Cy beat Ann · Day 3 · ...".
+// Who holds it, and when: "Ann · Day 2 · Tue, Dec 8", "Cy beat Ann, 1.99× to 1.00× · Day 3 ·
+// ...", "Day 2 · Tue, Dec 8" for the whole group.
 function holder(key, entry) {
   if (key === 'longest_streak') {
     const { from, to } = entry.detail;
     return [el('b', {}, entry.name), ` · ${shortDate(from)} to ${shortDate(to)}`];
   }
-  if (key === 'duel_win') {
-    return [el('b', {}, entry.name), ` beat ${entry.detail.other} · ${dayOf(entry)}`];
+  if (key === 'best_duel') {
+    const { other, winner_factor: won, loser_factor: lost } = entry.detail;
+    return [el('b', {}, entry.name), ` beat ${other}, ${times(won)} to ${times(lost)}`,
+      ` · ${dayOf(entry)}`];
+  }
+  if (key === 'team_day' || key === 'team_finishers') {
+    return [el('b', {}, `Day ${entry.day_number}`), ` · ${shortDate(entry.day)}`];
   }
   return [el('b', {}, entry.name), ` · ${dayOf(entry)}`];
 }
@@ -97,7 +117,7 @@ function card(record) {
     el('p', { class: 'record-who small' }, ...holder(record.key, first)));
   if (rest.length) {
     parts.push(el('p', { class: 'caption muted' }, 'Next: ',
-      rest.map((entry) => `${entry.name} ${brief(record.key, entry)}`).join(' · ')));
+      rest.map((entry) => runnerUp(record.key, entry)).join(' · ')));
   }
   return el('li', { class: 'record', 'data-key': record.key }, ...parts);
 }
@@ -106,21 +126,6 @@ function render(data) {
   $('loading').hidden = true;
   $('records-section').hidden = false;
   $('records-list').replaceChildren(...data.records.map(card));
-
-  const team = data.team || {};
-  const lines = [];
-  if (team.biggest_day) {
-    lines.push(el('li', {}, el('span', { class: 'muted' }, 'Biggest day together'),
-      el('span', {}, el('b', { class: 'num' }, formatCount(team.biggest_day.points)),
-        ` points · ${dayOf(team.biggest_day)}`)));
-  }
-  if (team.most_finishers) {
-    lines.push(el('li', {}, el('span', { class: 'muted' }, 'Most days completed on one date'),
-      el('span', {}, el('b', { class: 'num' }, formatCount(team.most_finishers.count)),
-        ` · ${dayOf(team.most_finishers)}`)));
-  }
-  $('records-team').hidden = lines.length === 0;
-  $('records-team-list').replaceChildren(...lines);
 }
 
 let shown = false;

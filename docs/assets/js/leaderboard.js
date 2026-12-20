@@ -57,6 +57,7 @@ let board = null;
 let picked;
 let openRow = null;          // public_id of the athlete whose row is open
 let pinnedDay = null;        // the day a finger left the chart's cursor on
+let touchedAt = -Infinity;   // when a finger last went down on the chart (performance.now)
 let chartMode = 'points';    // the chart's measure: 'points' (the score) or 'days'
 let feedAll = false;         // every recent big move is shown, not only the latest
 let radioEpisodes = [];      // the radio episodes (radio_list()), for the finished duels
@@ -1187,37 +1188,77 @@ function renderChart() {
   const corners = lines.filter((line) => line.path.length > 1).map((line) => ({
     name: line.name, points: line.path.map((p) => [x(p.day), y(p.value)]),
   }));
-  const pickable = (event, slack) => {
+  const at = (event) => {
     const bounds = root.getBoundingClientRect();
-    const px = ((event.clientX - bounds.left) / bounds.width) * width;
-    const py = ((event.clientY - bounds.top) / bounds.height) * height;
-    const label = placed.find((group) => px >= labelX - 6
-      && px <= labelX + measure(group.label) + 6 && Math.abs(py - group.labelY) <= 9);
-    if (label) {
-      return label.names;
+    return [((event.clientX - bounds.left) / bounds.width) * width,
+      ((event.clientY - bounds.top) / bounds.height) * height];
+  };
+  // The names under (px, py): a finger may land a little beside the text, up to halfway to
+  // the next name above or below.
+  const nameAt = (px, py, finger) => {
+    const side = finger ? 14 : 6;
+    const reach = finger ? Math.max(9, CHART.nameGap / 2 + 1) : 9;
+    const near = placed
+      .filter((group) => px >= labelX - side && px <= labelX + measure(group.label) + side)
+      .map((group) => ({ group, gap: Math.abs(py - group.labelY) }))
+      .filter((one) => one.gap <= reach)
+      .sort((one, two) => one.gap - two.gap);
+    return near.length ? near[0].group.names : null;
+  };
+  const pickable = (event, finger) => {
+    const [px, py] = at(event);
+    const named = nameAt(px, py, finger);
+    if (named) {
+      return named;
     }
+    const slack = finger ? 18 : 10;
     const near = corners
       .map((line) => ({ name: line.name, gap: distanceTo(line.points, px, py) }))
       .filter((one) => one.gap <= slack);
     const least = Math.min(...near.map((one) => one.gap));
     return near.filter((one) => one.gap <= least + 1.5).map((one) => one.name);
   };
-  let touched = false;
-  root.addEventListener('pointerdown', (event) => {
-    touched = event.pointerType !== 'mouse';
-  });
-  root.addEventListener('click', (event) => {
-    const names = pickable(event, touched ? 18 : 10);
+  const choose = (names, day) => {
     if (!names.length || (names.length === 1 && names[0] === mine)) {
       return;
     }
-    const next = names[(names.indexOf(mine) + 1) % names.length];
-    pinnedDay = touched ? dayAt(event) : null;
-    pickOnChart(next);
+    pinnedDay = day;
+    pickOnChart(names[(names.indexOf(mine) + 1) % names.length]);
+  };
+
+  // A finger picks when it lifts, from where it went down, unless it moved to scroll: the
+  // browser's own click after a tap is not waited for (a phone may leave it out, or send it
+  // to the chart drawn after the pick). A tap on a name leaves the day cursor where it was.
+  let down = null;
+  root.addEventListener('pointerdown', (event) => {
+    if (event.pointerType === 'mouse') {
+      return;
+    }
+    touchedAt = performance.now();
+    const [px, py] = at(event);
+    const named = nameAt(px, py, true);
+    down = { x: event.clientX, y: event.clientY, names: pickable(event, true),
+      day: named ? pinnedDay : dayAt(event), onName: Boolean(named) };
+  });
+  root.addEventListener('pointerup', (event) => {
+    const tap = down;
+    down = null;
+    if (tap && Math.hypot(event.clientX - tap.x, event.clientY - tap.y) <= 10) {
+      touchedAt = performance.now();
+      choose(tap.names, tap.day);
+    }
+  });
+  root.addEventListener('pointercancel', () => {
+    down = null;
+  });
+  root.addEventListener('click', (event) => {
+    if (performance.now() - touchedAt > 800) {
+      choose(pickable(event, false), null);
+    }
   });
   root.addEventListener('pointermove', (event) => {
     if (event.pointerType === 'mouse') {
-      const names = pickable(event, 10);
+      const names = pickable(event, false);
       root.style.cursor = names.length && !(names.length === 1 && names[0] === mine)
         ? 'pointer' : '';
     }
@@ -1281,6 +1322,9 @@ function renderChart() {
   // a tap on the same day again puts it away.
   let closedDay = null;
   hit.addEventListener('pointerdown', (event) => {
+    if (event.pointerType !== 'mouse' && nameAt(...at(event), true)) {
+      return;
+    }
     const day = dayAt(event);
     if (event.pointerType !== 'mouse' && pinnedDay === day) {
       pinnedDay = null;
@@ -1293,6 +1337,9 @@ function renderChart() {
     show(day);
   });
   hit.addEventListener('pointermove', (event) => {
+    if (down?.onName) {
+      return;
+    }
     const day = dayAt(event);
     if (day === closedDay) {
       return;
