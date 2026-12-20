@@ -29,7 +29,17 @@ function transcript(episode) {
 }
 
 function cueText(cue) {
-  return { jingle: 'Jingle', crowd: 'The crowd roars', airhorn: 'Airhorn' }[cue] || cue;
+  return {
+    jingle: 'Jingle',
+    applause: 'Applause',
+    crowd: 'The crowd roars',
+    cheer: 'The audience cheers',
+    laugh: 'Laughter',
+    ooh: 'Ooooh!',
+    rimshot: 'Ba-dum-tss',
+    drumroll: 'Drumroll…',
+    airhorn: 'Airhorn',
+  }[cue] || cue;
 }
 
 function item(episode) {

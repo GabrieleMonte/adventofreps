@@ -18,7 +18,8 @@
 --   * status: 'pending' (a try failed and it will be retried), 'ready', or 'failed' after
 --     three failed tries. A duel with no row at all is waiting for its first try.
 --   * transcript: the script as it was voiced, a JSON array of lines, each either
---     {"speaker": "Bruno" | "Kev", "text": "..."} or {"cue": "jingle" | "crowd" | "airhorn"}.
+--     {"speaker": "Bruno" | "Kev", "text": "..."} or {"cue": "<effect>"}, the effect's name
+--     as jobs/radio lists them (jingle, crowd, cheer, laugh, ooh, rimshot, drumroll, airhorn).
 --   * audio_path: '<day>/<uuid>.mp3' inside the radio bucket; seconds: its length.
 -- =====================================================================================
 
@@ -270,7 +271,8 @@ end
 $$;
 
 -- Checks a transcript: 3 to 80 lines, each a host line {speaker, text} with Bruno or Kev
--- and 1 to 600 characters, or an effect cue {cue}. Raises bad_transcript.
+-- and 1 to 600 characters, or an effect cue {cue}: a lowercase name, which jobs/radio checks
+-- against its list of effects (a new effect needs no change here). Raises bad_transcript.
 create or replace function public.aor_radio_check_transcript(p_lines jsonb)
 returns void
 language plpgsql immutable
@@ -289,7 +291,7 @@ begin
     end if;
 
     if v_line ? 'cue' then
-      if v_line->>'cue' not in ('jingle', 'crowd', 'airhorn')
+      if coalesce(v_line->>'cue', '') !~ '^[a-z]{2,16}$'
          or (select count(*) from jsonb_object_keys(v_line)) <> 1 then
         raise exception 'bad_transcript';
       end if;

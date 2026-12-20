@@ -36,7 +36,7 @@ import time
 import uuid
 from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from zoneinfo import ZoneInfo
 
 from jobs import common
@@ -70,17 +70,61 @@ AUDIO_TAGS = (
     'clears throat', 'serious', 'happy', 'curious', 'impressed', 'amazed',
 )
 
-# Sound effects, made once with ElevenLabs sound generation and kept in sfx/.
-CUES = ('jingle', 'crowd', 'airhorn')
-CUE_VOLUME = {'jingle': 0.9, 'crowd': 0.55, 'airhorn': 0.7}
+# Sound effects, made once with ElevenLabs sound generation (`python3 -m jobs.radio sfx`)
+# and kept in sfx/ as <name>.mp3, <name>-2.mp3, ... An episode takes the variants in turn.
+
+
+class Cue(NamedTuple):
+    kind: str          # 'sting': plays on its own, the next line comes in over its tail;
+                       # 'under': plays under the talk, which never waits for it
+    volume: float      # gain in the mix, before the ducking under the voices
+    lead_in: float     # under: starts this many seconds before the line before has ended;
+                       # sting: the next line starts this many seconds before it ends
+    most: int          # times allowed in one episode
+    variants: int
+    seconds: float     # length asked of the sound generation
+    prompt: str
+
+
+CUES = {
+    'jingle': Cue('sting', 0.9, 1.0, 1, 1, 5.0,
+                  'Upbeat sports radio station ident jingle, punchy brass stabs and drum fill, '
+                  'energetic, ends with a bright final hit, no vocals'),
+    'applause': Cue('under', 0.9, 0.8, 2, 2, 5.0,
+                    'Live studio audience applauding warmly as a radio show begins, steady '
+                    'clapping with a few whistles and whoops, fades out'),
+    'cheer': Cue('under', 0.8, 0.5, 4, 2, 3.5,
+                 'Live studio audience whooping, cheering and clapping enthusiastically, '
+                 'short burst that fades out'),
+    'crowd': Cue('under', 0.8, 0.6, 4, 2, 3.0,
+                 'Stadium crowd erupting in a loud cheer and roar after a goal, short burst '
+                 'that fades out'),
+    'laugh': Cue('under', 1.1, 0.2, 3, 3, 2.5,
+                 'Live studio audience laughing out loud at a joke, warm and genuine, '
+                 'fades out quickly'),
+    'ooh': Cue('under', 0.95, 0.1, 2, 2, 2.0,
+               'Live studio audience going ooooh together in playful surprise, reacting to a '
+               'friendly burn'),
+    'rimshot': Cue('under', 0.85, 0.0, 1, 1, 1.5,
+                   'Comedy drum rimshot, ba dum tss, snare hits and a cymbal'),
+    'drumroll': Cue('under', 0.35, 1.9, 1, 1, 3.5,
+                    'Snare drum roll building in tension, ending with one cymbal crash'),
+    'airhorn': Cue('under', 0.25, 0.1, 1, 1, 2.5,
+                   'Single loud stadium air horn blast, two long honks'),
+}
+SFX_LOUDNESS = '-13'                       # new effects are levelled to the crowd roar's (LUFS)
+SFX_PROMPT_INFLUENCE = 0.6
+SFX_TRIM = ('silenceremove=start_periods=1:start_threshold=-45dB,areverse,'
+            'silenceremove=start_periods=1:start_threshold=-45dB,areverse')
 
 # Mix timing, in seconds.
 GAP_AFTER_LINE = 0.25
-JINGLE_TAIL_OVERLAP = 1.0                  # first line starts over the end of the jingle
-CROWD_LEAD_IN = 0.6                        # the crowd swells under the end of the last line
-CROWD_HOLD = 0.9                           # then the next line starts over the roar
-AIRHORN_HOLD_TRIM = 0.6
+CUE_STAGGER = 0.5                          # a cue right after another starts this much later
 END_PAD = 0.6
+
+# The effects duck under the voices: compressed by the voice track (sidechain), so they swell
+# in the gaps and sit well below the talk.
+DUCKING = 'sidechaincompress=threshold=0.05:ratio=3:attack=20:release=300:makeup=1'
 
 LOUDNESS_TARGET = '-16'                    # integrated loudness, LUFS (speech podcasts)
 MP3_BITRATE = '96k'                        # mono: about 0.7 MB a minute
@@ -97,6 +141,7 @@ MAX_WORDS = 400
 MIN_LINES = 6
 MAX_LINES = 80
 MAX_LINE_CHARS = 600
+OPENING_LINES = 4                          # the applause comes within these
 FREE_NUMBERS = {0, 1, 2, 3}                # small counts need no source in the packet
 SIGN_OFF = 'amici e amiche'
 BANNED_WORDS = ('humanity',)
@@ -461,6 +506,8 @@ def check_script(packet: dict, script: dict) -> dict:
         elif 'cue' in line:
             if line['cue'] not in CUES or len(line) != 1:
                 errors.append(f'Line {number}: a cue is {{"cue": one of {", ".join(CUES)}}}.')
+            elif number > 1 and lines[number - 2] == line:
+                errors.append(f'Line {number}: the same cue twice in a row.')
         elif line.get('speaker') not in VOICES or not isinstance(line.get('text'), str) \
                 or len(line) != 2:
             errors.append(f'Line {number}: a host line is {{"speaker": "Bruno" or "Kev", '
@@ -483,8 +530,22 @@ def check_script(packet: dict, script: dict) -> dict:
     if lines[0] != {'cue': 'jingle'}:
         errors.append('The first line must be {"cue": "jingle"}.')
 
+    if {'cue': 'applause'} not in lines[:OPENING_LINES]:
+        errors.append(f'The audience applauds the opening: {{"cue": "applause"}} within the '
+                      f'first {OPENING_LINES} lines.')
+
     if {'cue': 'airhorn'} not in lines:
         errors.append('The finish needs an {"cue": "airhorn"}.')
+
+    for name, cue in CUES.items():
+        uses = lines.count({'cue': name})
+
+        if uses > cue.most:
+            errors.append(f'{uses} "{name}" cues: at most {cue.most}.')
+
+    for number, line in enumerate(lines[:-1], start=1):
+        if line == {'cue': 'drumroll'} and 'speaker' not in lines[number]:
+            errors.append(f'Line {number}: a drumroll leads straight into a host line.')
 
     bruno = [text for _, speaker, text in spoken if speaker == 'Bruno']
 
@@ -644,11 +705,71 @@ def tighten(path: Path) -> Path:
     return out
 
 
-def place_clips(items: list[tuple[str, Path]]) -> tuple[list[tuple[Path, float, float]], float]:
-    """Start time and volume of every clip: ([(path, start, volume)], total seconds).
-    items are ('voice' or a cue name, path), in script order."""
+def sfx_path(name: str, variant: int) -> Path:
+    """sfx/<name>.mp3 for the first variant (0), sfx/<name>-2.mp3 for the second, ..."""
+    return SFX_DIR / (f'{name}.mp3' if variant == 0 else f'{name}-{variant + 1}.mp3')
+
+
+def sfx_file(name: str, use: int, seed: str) -> Path:
+    """The effect for the use-th cue of this name in an episode: the variants in turn,
+    starting from one picked by the seed (the duel id), so episodes do not all sound alike."""
+    count = CUES[name].variants
+    first = int(hashlib.sha256(f'{seed}|{name}'.encode()).hexdigest(), 16) % count
+    return sfx_path(name, (first + use) % count)
+
+
+def make_sfx(force: bool = False) -> list[dict]:
+    """Generate every missing effect file with ElevenLabs sound generation, trimmed
+    of leading and trailing silence and levelled to SFX_LOUDNESS. Returns what was made."""
+    made = []
+
+    for name, cue in CUES.items():
+        for variant in range(cue.variants):
+            path = sfx_path(name, variant)
+
+            if path.is_file() and not force:
+                continue
+
+            url = f'{ELEVENLABS_URL}/sound-generation?output_format={TTS_FORMAT}'
+            body = {'text': cue.prompt, 'duration_seconds': cue.seconds,
+                    'prompt_influence': SFX_PROMPT_INFLUENCE}
+            headers = {'xi-api-key': elevenlabs_key(), 'Content-Type': 'application/json'}
+            response = common.http_request('POST', url, headers=headers, json=body,
+                                           timeout=120)
+
+            if response.status_code in ACCOUNT_STATUSES:
+                raise common.ConfigError(f'ElevenLabs refused the account '
+                                         f'(HTTP {response.status_code}): {response.text[:200]}')
+
+            if response.status_code != 200 or not response.content:
+                raise RadioError(f'Sound generation failed for {path.name}: '
+                                 f'HTTP {response.status_code}: {response.text[:300]}')
+
+            raw = path.with_suffix('.raw.mp3')
+            raw.write_bytes(response.content)
+            levels = f'{SFX_TRIM},loudnorm=I={SFX_LOUDNESS}:TP=-1.5:LRA=11'
+            command = [ffmpeg_exe(), '-hide_banner', '-loglevel', 'error', '-y', '-i', str(raw),
+                       '-af', levels, '-ac', '1', '-ar', '44100', '-c:a', 'libmp3lame',
+                       '-b:a', '128k', str(path)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            raw.unlink()
+
+            if result.returncode != 0:
+                raise RadioError(f'ffmpeg failed on {path.name}: {result.stderr.strip()[-300:]}')
+
+            made.append({'file': path.name, 'seconds': round(audio_seconds(path), 2)})
+
+    return made
+
+
+def place_clips(items: list[tuple[str, Path]]) -> tuple[list[dict], float]:
+    """Where every clip goes: ([{'path', 'start', 'volume', 'voice'}], total seconds).
+    items are ('voice' or a cue name, path), in script order. The talk runs on without
+    waiting for effects; only the jingle plays on its own."""
     placed = []
-    cursor = 0.0
+    cursor = 0.0             # where the next line starts
+    line_end = 0.0           # where the last line (or the jingle) ended
+    last_cue = None          # start of the cue just before, if the item before was a cue
     end = 0.0
 
     for kind, path in items:
@@ -656,46 +777,67 @@ def place_clips(items: list[tuple[str, Path]]) -> tuple[list[tuple[Path, float, 
 
         if kind == 'voice':
             start = cursor
-            cursor = start + length + GAP_AFTER_LINE
-            volume = 1.0
-        elif kind == 'jingle':
-            start = cursor
-            cursor = start + max(length - JINGLE_TAIL_OVERLAP, 0.5)
-            volume = CUE_VOLUME[kind]
-        elif kind == 'crowd':
-            start = max(cursor - CROWD_LEAD_IN, 0.0)
-            cursor = start + CROWD_LEAD_IN + CROWD_HOLD
-            volume = CUE_VOLUME[kind]
+            line_end = start + length
+            cursor = line_end + GAP_AFTER_LINE
+            last_cue = None
+            placed.append({'path': path, 'start': start, 'volume': 1.0, 'voice': True})
         else:
-            start = cursor
-            cursor = start + max(length - AIRHORN_HOLD_TRIM, 0.5)
-            volume = CUE_VOLUME[kind]
+            cue = CUES[kind]
 
-        placed.append((path, start, volume))
+            if cue.kind == 'sting':
+                start = cursor
+                line_end = start + length
+                cursor = max(line_end - cue.lead_in, start + 0.5)
+                last_cue = None
+            else:
+                start = max(line_end - cue.lead_in, 0.0)
+
+                if last_cue is not None:
+                    start = max(start, last_cue + CUE_STAGGER)
+
+                last_cue = start
+
+            placed.append({'path': path, 'start': start, 'volume': cue.volume, 'voice': False})
+
         end = max(end, start + length, cursor)
 
     return placed, end + END_PAD
 
 
 def mix(items: list[tuple[str, Path]], out_path: Path) -> float:
-    """Mix the clips into one mono MP3 at podcast loudness. Returns its length in seconds."""
+    """Mix the clips into one mono MP3 at podcast loudness, the effects ducked under the
+    voices. Returns its length in seconds."""
     placed, total = place_clips(items)
     inputs = []
     chains = []
 
-    for index, (path, start, volume) in enumerate(placed):
-        inputs += ['-i', str(path)]
-        delay = int(round(start * 1000))
-        chains.append(f'[{index}:a]aformat=sample_rates=44100:channel_layouts=mono,'
-                      f'adelay={delay}:all=1,volume={volume}[a{index}]')
-
     if not placed:
         raise RadioError('Nothing to mix.')
 
-    labels = ''.join(f'[a{i}]' for i in range(len(placed)))
-    chains.append(f'{labels}amix=inputs={len(placed)}:normalize=0:duration=longest,'
-                  f'atrim=0:{total:.2f},loudnorm=I={LOUDNESS_TARGET}:TP=-1.5:LRA=11,'
-                  f'aformat=sample_rates=44100:channel_layouts=mono[out]')
+    for index, clip in enumerate(placed):
+        inputs += ['-i', str(clip['path'])]
+        delay = int(round(clip['start'] * 1000))
+        chains.append(f'[{index}:a]aformat=sample_rates=44100:channel_layouts=mono,'
+                      f'adelay={delay}:all=1,volume={clip["volume"]}[a{index}]')
+
+    voices = ''.join(f'[a{i}]' for i, clip in enumerate(placed) if clip['voice'])
+    effects = ''.join(f'[a{i}]' for i, clip in enumerate(placed) if not clip['voice'])
+    count_voices = voices.count('[')
+    count_effects = effects.count('[')
+    finish = (f'atrim=0:{total:.2f},loudnorm=I={LOUDNESS_TARGET}:TP=-1.5:LRA=11,'
+              f'aformat=sample_rates=44100:channel_layouts=mono[out]')
+
+    if count_voices and count_effects:
+        # Both padded to the full length: the ducked effects end with the shorter of the two.
+        chains.append(f'{voices}amix=inputs={count_voices}:normalize=0:duration=longest,'
+                      f'apad=whole_dur={total:.2f},asplit=2[talk][key]')
+        chains.append(f'{effects}amix=inputs={count_effects}:normalize=0:duration=longest,'
+                      f'apad=whole_dur={total:.2f}[bed]')
+        chains.append(f'[bed][key]{DUCKING}[ducked]')
+        chains.append(f'[talk][ducked]amix=inputs=2:normalize=0:duration=longest,{finish}')
+    else:
+        chains.append(f'{voices}{effects}amix=inputs={len(placed)}:normalize=0:'
+                      f'duration=longest,{finish}')
 
     command = [ffmpeg_exe(), '-hide_banner', '-loglevel', 'error', '-y', *inputs,
                '-filter_complex', ';'.join(chains), '-map', '[out]',
@@ -761,9 +903,13 @@ def produce(packet: dict, script: dict, work_dir: Path, hidden: bool, dry_run: b
     items = []
     characters = 0
 
+    used = {}
+
     for line in script['lines']:
         if 'cue' in line:
-            items.append((line['cue'], SFX_DIR / f"{line['cue']}.mp3"))
+            name = line['cue']
+            items.append((name, sfx_file(name, used.get(name, 0), packet.get('duel_id') or '')))
+            used[name] = used.get(name, 0) + 1
         else:
             clip = voice_line(line['speaker'], line['text'], cache_dir)
             items.append(('voice', tighten(clip)))

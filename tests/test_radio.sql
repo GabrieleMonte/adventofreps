@@ -139,6 +139,12 @@ begin
     ka, p->>'duel_id', gen_random_uuid()), 'bad_transcript');
   perform pg_temp.expect_error(format(
     $q$select radio_publish(%L, 'duel', %L, 'T', '[{"cue": "jingle"},
+       {"speaker": "Bruno", "text": "Hi"}, {"cue": "Laugh!"}]', '2026-12-18/%s.mp3', 150)$q$,
+    ka, p->>'duel_id', gen_random_uuid()), 'bad_transcript');
+  perform aor_radio_check_transcript('[{"cue": "jingle"}, {"speaker": "Kev", "text": "Ha."},
+    {"cue": "laugh"}, {"cue": "drumroll"}, {"cue": "airhorn"}]');
+  perform pg_temp.expect_error(format(
+    $q$select radio_publish(%L, 'duel', %L, 'T', '[{"cue": "jingle"},
        {"speaker": "Bruno", "text": "Hi"}, {"cue": "airhorn"}]', '../x.mp3', 150)$q$,
     ka, p->>'duel_id'), 'bad_audio');
   perform pg_temp.expect_error(format(

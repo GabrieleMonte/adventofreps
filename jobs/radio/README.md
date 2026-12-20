@@ -25,11 +25,14 @@ account is out of credits keeps all its tries and gets its episode once credits 
   episode (fewer than 3 failed tries). Nothing pending prints `"count": 0`.
 - `packet DUEL_ID --out DIR`: the packet of one duel, for a re-run by hand.
 - `check`: shape, length (400 spoken words, numbers counted as said), every number and time
-  in the packet, both athletes named, Bruno's "amici e amiche" at both ends.
-- `produce`: voices every line (ElevenLabs, cached in `DIR/clips`), mixes them over the
-  jingle and the effects, uploads the MP3 to the `radio` bucket and publishes it.
-  `--hidden` publishes for the preview link only (`radio.html?preview=<id>`); `--dry-run`
-  stops after the mix.
+  in the packet, both athletes named, Bruno's "amici e amiche" at both ends, applause
+  in the opening, the effects within their limits.
+- `produce`: voices every line (ElevenLabs, cached in `DIR/clips`), mixes them with the
+  jingle and the effects (the talk never waits for an effect: each starts under the end of
+  its line and is ducked under the voices that follow), uploads the MP3 to the `radio`
+  bucket and publishes it. `--hidden` publishes for the preview link only
+  (`radio.html?preview=<id>`); `--dry-run` stops after the mix.
+- `sfx [--force]`: generates the missing sound effects (see Data).
 - `fail`: records a failed try. The third failure marks the episode failed for good.
 
 ## Settings
@@ -45,6 +48,11 @@ account is out of credits keeps all its tries and gets its episode once credits 
   the `radio` bucket. Tests: `tests/test_radio.sql`.
 - The play by play comes from `progress_log`. For December 18, when that record started in
   the afternoon, `timelines/<duel_id>.json` holds the athletes' own account of the morning.
-- `sfx/`: jingle, crowd roar and airhorn, made once with ElevenLabs sound generation.
+- `sfx/`: the sound effects (`CUES` in `radio.py`: jingle, applause, cheer, crowd roar, laugh,
+  ooh, rimshot, drumroll, airhorn), some in 2 or 3 variants (`laugh-2.mp3`, ...) that an episode
+  takes in turn. `python3 -m jobs.radio sfx` makes the missing ones with ElevenLabs sound
+  generation from the prompts in `CUES` (`--force`: all of them again). To add an effect,
+  add it to `CUES`, run `sfx`, and give it a label in `docs/assets/js/radio.js`; the
+  database accepts any lowercase cue name.
 - Voices: `VOICES` in `radio.py` (Bruno: "Antonio - Lively, Engaging and Energetic" from the
   voice library; Kev: "Roger"). Model `eleven_v3`, which reads audio tags like `[excited]`.

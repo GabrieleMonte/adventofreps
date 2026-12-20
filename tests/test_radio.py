@@ -5,6 +5,7 @@ No network (ElevenLabs is faked), no ffmpeg.
 """
 
 import copy
+from pathlib import Path
 
 import pytest
 
@@ -54,7 +55,7 @@ def enriched(timeline=None):
 
 
 def script(*host_lines, cues=True):
-    lines = [{'cue': 'jingle'}] if cues else []
+    lines = [{'cue': 'jingle'}, {'cue': 'applause'}] if cues else []
     lines += [{'speaker': s, 'text': t} for s, t in host_lines]
     lines += [{'cue': 'airhorn'}] if cues else []
     return {'title': 'Ada vs Bea', 'lines': lines}
@@ -99,6 +100,83 @@ def test_a_good_script_passes():
     verdict = radio.check_script(enriched(), script(*GOOD))
 
     assert verdict == {'ok': True, 'words': verdict['words'], 'errors': []}
+
+
+def with_cues(after):
+    """GOOD with effect cues inserted: after maps a host line index to a list of cue names."""
+    lines = script(*GOOD)['lines']
+    out = []
+
+    host = -1
+
+    for line in lines:
+        out.append(line)
+        host += 'speaker' in line
+        out += [{'cue': name} for name in after.get(host, [])] if 'speaker' in line else []
+
+    return {'title': 'Ada vs Bea', 'lines': out}
+
+
+def test_effects_are_allowed_in_measure():
+    fine = with_cues({1: ['laugh'], 2: ['crowd'], 3: ['drumroll'], 4: ['ooh']})
+    assert radio.check_script(enriched(), fine)['ok']
+
+    too_many = with_cues({0: ['laugh'], 1: ['laugh'], 2: ['laugh'], 3: ['laugh']})
+    assert any('4 "laugh" cues: at most 3' in e
+               for e in radio.check_script(enriched(), too_many)['errors'])
+
+    twice = with_cues({1: ['laugh', 'laugh']})
+    assert any('the same cue twice in a row' in e
+               for e in radio.check_script(enriched(), twice)['errors'])
+
+    roll_into_nothing = with_cues({1: ['drumroll', 'crowd']})
+    assert any('drumroll leads straight into a host line' in e
+               for e in radio.check_script(enriched(), roll_into_nothing)['errors'])
+
+    unknown = with_cues({1: ['kazoo']})
+    assert any('a cue is' in e for e in radio.check_script(enriched(), unknown)['errors'])
+
+    silent_opening = script(*GOOD)
+    silent_opening['lines'].remove({'cue': 'applause'})
+    assert any('applauds the opening' in e
+               for e in radio.check_script(enriched(), silent_opening)['errors'])
+
+
+def test_the_talk_never_waits_for_an_effect(monkeypatch):
+    lengths = {'jingle': 5.0, 'applause': 4.0, 'line1': 3.0, 'laugh': 2.0, 'line2': 2.0,
+               'airhorn': 2.5, 'cheer': 3.0, 'line3': 1.0}
+    monkeypatch.setattr(radio, 'audio_seconds', lambda path: lengths[path.name])
+    items = [(name if name in radio.CUES else 'voice', Path(name)) for name in lengths]
+    placed, total = radio.place_clips(items)
+    start = {clip['path'].name: clip['start'] for clip in placed}
+    gap = radio.GAP_AFTER_LINE
+
+    # The first line comes in over the jingle's tail, the applause under it.
+    assert start['line1'] == 5.0 - radio.CUES['jingle'].lead_in
+    assert start['applause'] == 5.0 - radio.CUES['applause'].lead_in
+
+    # A laugh rises under the end of its line, and the next line does not wait for it.
+    assert start['laugh'] == start['line1'] + 3.0 - radio.CUES['laugh'].lead_in
+    assert start['line2'] == start['line1'] + 3.0 + gap
+    assert start['line3'] == start['line2'] + 2.0 + gap
+
+    # Cues in a row are staggered; the episode lasts until the last sound has faded.
+    assert start['cheer'] == start['airhorn'] + radio.CUE_STAGGER
+    assert total == start['cheer'] + 3.0 + radio.END_PAD
+    assert [clip['voice'] for clip in placed].count(True) == 3
+
+
+def test_every_effect_has_its_files_and_episodes_take_the_variants_in_turn():
+    for name, cue in radio.CUES.items():
+        for variant in range(cue.variants):
+            assert radio.sfx_path(name, variant).is_file(), (name, variant)
+
+    laughs = [radio.sfx_file('laugh', use, 'duel-a').name for use in range(3)]
+    assert sorted(laughs) == ['laugh-2.mp3', 'laugh-3.mp3', 'laugh.mp3']
+    assert radio.sfx_file('jingle', 5, 'duel-a').name == 'jingle.mp3'
+
+    firsts = {radio.sfx_file('laugh', 0, f'duel-{n}').name for n in range(30)}
+    assert len(firsts) == 3
 
 
 @pytest.mark.parametrize('line, error', [
@@ -149,8 +227,8 @@ def test_spoken_words_count_numbers_as_they_sound(text, words):
 def test_transcript_drops_the_audio_tags():
     transcript = radio.transcript_of(script(('Bruno', '[shouting] Mamma mia!')))
 
-    assert transcript == [{'cue': 'jingle'}, {'speaker': 'Bruno', 'text': 'Mamma mia!'},
-                          {'cue': 'airhorn'}]
+    assert transcript == [{'cue': 'jingle'}, {'cue': 'applause'},
+                          {'speaker': 'Bruno', 'text': 'Mamma mia!'}, {'cue': 'airhorn'}]
 
 
 class FakeResponse:

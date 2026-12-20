@@ -40,6 +40,10 @@ def build_parser() -> argparse.ArgumentParser:
     produce.add_argument('--dry-run', action='store_true',
                          help='voice and mix only: no upload, nothing published')
 
+    sfx = commands.add_parser('sfx', help='generate the missing sound effects in sfx/ '
+                                           '(ElevenLabs credits)')
+    sfx.add_argument('--force', action='store_true', help='make them all again')
+
     fail = commands.add_parser('fail', help='record a failed try at a duel\'s episode')
     fail.add_argument('packet', metavar='DIR/ID.packet.json')
     fail.add_argument('--error', required=True)
@@ -58,6 +62,10 @@ def run(args: argparse.Namespace) -> tuple[dict, int]:
                                                         'p_duel': args.duel_id})
         return {'file': str(radio.write_packet(packet, Path(args.out))),
                 'is_over': packet['is_over']}, common.EXIT_OK
+
+    if args.command == 'sfx':
+        made = radio.make_sfx(force=args.force)
+        return {'made': made, 'count': len(made)}, common.EXIT_OK
 
     packet = common.load_json(args.packet, 'packet')
 
