@@ -145,6 +145,7 @@ export const api = {
   clearWager: (token) => rpc('clear_wager', { p_token: token }),
   leaderboard: () => rpc('leaderboard'),
   duelTracker: () => rpc('duel_tracker'),
+  records: () => rpc('records'),
   radioList: () => rpc('radio_list'),
   radioEpisode: (id) => rpc('radio_episode', { p_id: id }),
 };
