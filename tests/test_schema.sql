@@ -3501,6 +3501,125 @@ begin
 end
 $$;
 
+-- =====================================================================================
+-- Records: the biggest daily performances, records()
+-- =====================================================================================
+
+truncate public.participants cascade;
+select pg_temp.set_clock('2026-12-07 08:00');
+select sign_up('ann@example.com', 'Ann', 1, 50, null, '123456', 'America/Chicago') is null;
+select sign_up('ben@example.com', 'Ben', null, 100, 200, '123456', 'America/Los_Angeles') is null;
+select sign_up('cy@example.com', 'Cy', 2, null, null, '123456', 'Europe/Rome') is null;
+
+-- Ann: 5 miles and 100 push-ups on the 8th (458 of 174), her target on the 9th, and 20 miles
+-- on December 6, before the challenge. Ben: 300 push-ups and 400 sit-ups on the 8th (468 of
+-- 224), 600 sit-ups on the 10th. Cy: 5 miles on the 9th and on the 10th (334 of 168).
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select p.id, x.day, x.miles, x.pushups, x.situps
+from public.participants p
+join (values ('ann@example.com', date '2026-12-06', 20.0, 0, 0),
+             ('ann@example.com', date '2026-12-08', 5.0, 100, 0),
+             ('ann@example.com', date '2026-12-09', 1.0, 50, 0),
+             ('ben@example.com', date '2026-12-08', 0, 300, 400),
+             ('ben@example.com', date '2026-12-10', 0, 0, 600),
+             ('cy@example.com', date '2026-12-09', 5.0, 0, 0),
+             ('cy@example.com', date '2026-12-10', 5.0, 0, 0))
+  as x (email, day, miles, pushups, situps) on x.email = p.email;
+
+-- Completed days, with the time each was logged. Ann's 3:30 AM does not count as a finish,
+-- but it does count for her streak.
+insert into public.checkins (participant_id, day, logged_at)
+select p.id, x.day, x.at
+from public.participants p
+join (values ('ann@example.com', date '2026-12-08', timestamptz '2026-12-08 03:30 America/Chicago'),
+             ('ann@example.com', date '2026-12-09', timestamptz '2026-12-09 07:15 America/Chicago'),
+             ('ben@example.com', date '2026-12-08',
+              timestamptz '2026-12-08 06:05 America/Los_Angeles'),
+             ('ben@example.com', date '2026-12-10',
+              timestamptz '2026-12-10 21:00 America/Los_Angeles'),
+             ('cy@example.com', date '2026-12-09', timestamptz '2026-12-09 05:50 Europe/Rome'),
+             ('cy@example.com', date '2026-12-10', timestamptz '2026-12-10 18:00 Europe/Rome'),
+             ('cy@example.com', date '2026-12-11', timestamptz '2026-12-11 19:00 Europe/Rome'))
+  as x (email, day, at) on x.email = p.email;
+
+-- Two duels Cy wins: by 0.99 against Ann (1.99 to 1.00) and by 0.97 against Ben.
+insert into public.duels (challenger_id, opponent_id, day, stake, status)
+select a.id, b.id, x.day, 100, 'accepted'
+from (values ('ann@example.com', 'cy@example.com', date '2026-12-09'),
+             ('ben@example.com', 'cy@example.com', date '2026-12-10')) as x (c, o, day)
+join public.participants a on a.email = x.c
+join public.participants b on b.email = x.o;
+
+select pg_temp.set_clock('2026-12-12 12:00');
+
+do $$
+declare
+  v jsonb := records();
+  r jsonb;
+begin
+  assert (select jsonb_agg(x->>'key') from jsonb_array_elements(v->'records') x)
+    = '["biggest_day", "miles", "pushups", "situps", "best_factor", "earliest_finish",
+        "longest_streak", "duel_win"]'::jsonb, 'eight records, in order';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'biggest_day');
+  assert (select jsonb_agg(jsonb_build_array(t->>'name', (t->>'value')::int))
+          from jsonb_array_elements(r->'top') t)
+    = jsonb_build_array(jsonb_build_array('Ben', aor_day_score(0, 300, 400)),
+                        jsonb_build_array('Ann', aor_day_score(5, 100, 0)),
+                        jsonb_build_array('Cy', aor_day_score(5, 0, 0))),
+    'biggest day: plain work points, best three, one entry each';
+  assert r->'top'->0->>'day' = '2026-12-08' and (r->'top'->0->>'day_number')::int = 2
+    and r->'top'->0->>'public_id' = pg_temp.pid_of('ben@example.com')::text, 'with its day';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'miles');
+  assert r->'top'->0->>'name' = 'Ann' and (r->'top'->0->>'value')::numeric = 5
+    and r->'top'->1->>'name' = 'Cy' and jsonb_array_length(r->'top') = 2,
+    'a tie goes to whoever set it first; December 6 is not part of the challenge';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'pushups');
+  assert r->'top'->0->>'name' = 'Ben' and (r->'top'->0->>'value')::int = 300
+    and r->'top'->1->>'name' = 'Ann', 'most push-ups';
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'situps');
+  assert r->'top'->0->>'name' = 'Ben' and (r->'top'->0->>'value')::int = 600
+    and r->'top'->0->>'day' = '2026-12-10' and jsonb_array_length(r->'top') = 1,
+    'most sit-ups: Ben''s best day only';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'best_factor');
+  assert r->'top'->0->>'name' = 'Ann'
+    and (r->'top'->0->>'value')::numeric = round(aor_day_score(5, 100, 0) / 174.0, 2)
+    and (r->'top'->0->'detail'->>'target')::int = 174, 'best day against her target';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'earliest_finish');
+  assert (select jsonb_agg(t->>'name') from jsonb_array_elements(r->'top') t)
+           = '["Cy", "Ben", "Ann"]'::jsonb
+    and r->'top'->0->'detail'->>'time' = '5:50 AM'
+    and r->'top'->0->'detail'->>'tz' = 'Europe/Rome'
+    and r->'top'->2->'detail'->>'time' = '7:15 AM',
+    'earliest finish on each one''s own clock, from 4:00 AM';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'longest_streak');
+  assert (select jsonb_agg(jsonb_build_array(t->>'name', (t->>'value')::int))
+          from jsonb_array_elements(r->'top') t) = '[["Cy", 3], ["Ann", 2], ["Ben", 1]]'::jsonb
+    and r->'top'->0->'detail' = '{"from": "2026-12-09", "to": "2026-12-11"}'::jsonb,
+    'longest streak';
+
+  r := (select x from jsonb_array_elements(v->'records') x where x->>'key' = 'duel_win');
+  assert jsonb_array_length(r->'top') = 1 and r->'top'->0->>'name' = 'Cy'
+    and (r->'top'->0->>'value')::numeric = 0.99
+    and r->'top'->0->'detail'->>'other' = 'Ann'
+    and (r->'top'->0->'detail'->>'winner_factor')::numeric = 1.99
+    and (r->'top'->0->'detail'->>'loser_factor')::numeric = 1.00,
+    'the widest duel win, the winner''s best only';
+
+  assert v->'team'->'biggest_day' = jsonb_build_object('day', '2026-12-08', 'day_number', 2,
+           'points', aor_day_score(5, 100, 0) + aor_day_score(0, 300, 400)),
+    'the team''s biggest day';
+  assert v->'team'->'most_finishers' = '{"day": "2026-12-08", "day_number": 2, "count": 2}'::jsonb,
+    'the most days completed on one date, the first on a tie';
+  assert has_function_privilege('anon', 'public.records()', 'execute'), 'records are public';
+end
+$$;
+
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 truncate public.daily_content;

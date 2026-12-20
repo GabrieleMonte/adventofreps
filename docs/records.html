@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Records · Advent of Reps</title>
+  <meta name="description" content="The biggest days of Advent of Reps so far.">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-bold.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="checkin.html">Check in</a>
+        <a href="leaderboard.html" aria-current="page">Leaderboard</a>
+        <a href="duels.html">Duels</a>
+        <a href="rules.html">Rules</a>
+      </nav>
+    </header>
+    <nav class="subnav" aria-label="Leaderboard">
+      <a href="leaderboard.html">Standings</a>
+      <a href="records.html" aria-current="page">Records</a>
+    </nav>
+
+    <main>
+      <p class="muted" id="loading">Loading…</p>
+
+      <!-- The records: built by records.js. -->
+      <section id="records-section" class="stack" hidden>
+        <div class="daymark">
+          <p class="label accent" id="records-label">Records</p>
+        </div>
+        <h2 class="display">Records</h2>
+        <p class="summary" id="records-summary">The biggest days of Advent of Reps so far.</p>
+        <ul class="records" id="records-list"></ul>
+
+        <div class="records-team" id="records-team" hidden>
+          <h3>The whole group</h3>
+          <ul class="records-team-list" id="records-team-list"></ul>
+        </div>
+
+        <p class="caption muted">Points here are work points: what was logged, without bonuses
+          or theme days. Each person counts once per record, with their best. A tie goes to
+          whoever set it first. Finishes count from 4:00 AM on each person's own clock.
+          <a href="scoring.html">How points work</a></p>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="./">Sign up</a> &middot; <a href="rules.html">Rules</a></span>
+    </footer>
+  </div>
+
+  <script type="module" src="assets/js/records.js"></script>
+  <script type="module" src="assets/js/radio-player.js"></script>
+</body>
+</html>
