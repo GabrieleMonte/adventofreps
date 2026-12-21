@@ -97,6 +97,32 @@ async function rpc(name, params = {}) {
   return data;
 }
 
+// The last answer of each public read (leaderboard, duels, records), kept on this device for
+// up to 6 hours, so that a page can show it at once while the fresh one comes.
+const KEPT_PREFIX = 'aor_kept_';
+const KEEP_MS = 6 * 60 * 60 * 1000;
+
+// {data, at (Date.now() when it came)}, or null when there is none young enough.
+export function keptAnswer(name) {
+  try {
+    const kept = JSON.parse(localStorage.getItem(KEPT_PREFIX + name));
+    const age = kept ? Date.now() - kept.at : Infinity;
+    return kept && kept.data && age >= 0 && age < KEEP_MS ? kept : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+async function keep(name) {
+  const data = await rpc(name);
+  try {
+    localStorage.setItem(KEPT_PREFIX + name, JSON.stringify({ at: Date.now(), data }));
+  } catch (error) {
+    // A full or private store: the page simply waits next time.
+  }
+  return data;
+}
+
 export const api = {
   // `tz` is one of the five IANA names in ui.js.
   signUp: ({ email, name, miles, pushups, situps, pin, tz }) => rpc('sign_up', {
@@ -143,9 +169,9 @@ export const api = {
   // `times` is 2, 3, 4, 5, 7, 10 or 15: the amounts to reach and the stake follow from it.
   setWager: (token, times) => rpc('set_wager', { p_token: token, p_times: times }),
   clearWager: (token) => rpc('clear_wager', { p_token: token }),
-  leaderboard: () => rpc('leaderboard'),
-  duelTracker: () => rpc('duel_tracker'),
-  records: () => rpc('records'),
+  leaderboard: () => keep('leaderboard'),
+  duelTracker: () => keep('duel_tracker'),
+  records: () => keep('records'),
   radioList: () => rpc('radio_list'),
   radioEpisode: (id) => rpc('radio_episode', { p_id: id }),
 };

@@ -3283,3 +3283,22 @@ body.has-radio-bar {
     column-gap: var(--gap-l);
   }
 }
+
+/* While a page shows what it kept from the last visit and the fresh data is slow to come. */
+.kept-note {
+  position: fixed;
+  left: 50%;
+  bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  transform: translateX(-50%);
+  z-index: 50;
+  max-width: calc(100vw - 2 * var(--edge));
+  margin: 0;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: 18px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: var(--fs-caption);
+  text-align: center;
+  white-space: nowrap;
+}

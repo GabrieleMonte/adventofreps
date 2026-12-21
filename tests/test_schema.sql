@@ -3726,4 +3726,65 @@ update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 truncate public.daily_content;
 
+-- =====================================================================================
+-- The leaderboard's answer, kept for up to 30 seconds
+-- =====================================================================================
+
+select pg_temp.set_clock('2026-12-07 08:00');
+select sign_up('kim@example.com', 'Kim', 2, null, null, '123456', 'America/Chicago') is null;
+select pg_temp.set_clock('2026-12-10 12:00');
+
+do $$
+declare
+  v_first jsonb;
+  v jsonb;
+begin
+  v_first := leaderboard();
+  assert (select version from board_cache) = (select last_value from aor_data_version),
+    'the answer is kept with the version it was computed at';
+
+  -- A marker in the kept answer shows when it is served again.
+  update board_cache set body = body || '{"kept": true}';
+  v := leaderboard();
+  assert v->>'kept' = 'true', 'nothing changed: the kept answer is served';
+  assert v - 'kept' = v_first, 'and it is the same answer';
+
+  -- The fields that follow the clock alone are always fresh.
+  update board_cache set body = body || '{"seconds_left": -1, "phase": "x", "day_number": 0}';
+  v := leaderboard();
+  assert v->>'kept' = 'true' and (v->>'seconds_left')::int = aor_seconds_left()
+    and v->>'phase' = 'during' and (v->>'day_number')::int = 4,
+    'phase, day and countdown are never kept';
+
+  -- Any change to what it reads makes a fresh one, even later in the same transaction.
+  perform log_progress(pg_temp.token_of('kim@example.com'), 'miles', 1.5);
+  v := leaderboard();
+  assert v->>'kept' is null, 'a log makes a fresh answer';
+  assert (pg_temp.board_row(v, 'Kim')->'work_today'->>'miles')::numeric = 1.5,
+    'with the log in it';
+
+  -- An answer over 30 seconds old is not served.
+  update board_cache set body = body || '{"kept": true}',
+                         computed_at = aor_now() - interval '31 seconds';
+  assert leaderboard()->>'kept' is null, 'too old: computed afresh';
+  update board_cache set body = body || '{"kept": true}',
+                         computed_at = aor_now() - interval '29 seconds';
+  assert leaderboard()->>'kept' = 'true', 'under 30 seconds: served';
+
+  -- A change to any table it reads moves the version on.
+  update board_cache set body = body || '{"kept": true}';
+  update participants set display_name = display_name
+  where email = 'kim@example.com';
+  assert leaderboard()->>'kept' is null, 'a changed athlete makes a fresh answer';
+
+  assert not has_table_privilege('anon', 'public.board_cache', 'select'), 'cache closed';
+  assert not has_function_privilege('anon', 'public.aor_leaderboard_build()', 'execute'),
+    'the builder is internal';
+  assert has_function_privilege('anon', 'public.leaderboard()', 'execute'), 'board open';
+end
+$$;
+
+update public.config set clock_offset = interval '0';
+truncate public.participants cascade;
+
 \echo 'All schema rule checks passed.'

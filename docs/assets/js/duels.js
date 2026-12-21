@@ -6,11 +6,11 @@
 // The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
 // Times are on the viewer's clock when it is one of the five zones, else Central.
 
-import { api, storedName } from './api.js';
+import { api, keptAnswer, storedName } from './api.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
-  ACTIVITIES, browserZone, clockIn, el, formatAmount, formatDate, formatPoints, plural, unitFor,
-  zoneOf, zoneTime,
+  ACTIVITIES, browserZone, clockIn, el, formatAmount, formatDate, formatPoints, noteFresh,
+  noteKept, noteNotUpdated, plural, unitFor, zoneOf, zoneTime,
 } from './ui.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -547,18 +547,43 @@ function render() {
   $('duels-zone').textContent = `Times in ${zoneTime(zoneOf(zone).tz)}`;
 }
 
+let keptAt = null;           // while the duels shown are kept from an earlier visit: when
+
 async function load() {
   try {
     data = await api.duelTracker();
     fetchedAt = Date.now();
   } catch (error) {
-    if (!data) {
+    if (keptAt !== null) {
+      noteNotUpdated(keptAt);
+    } else if (!data) {
       $('loading').replaceChildren(`${error.message} `,
         el('button', { class: 'linklike', type: 'button', onclick: load }, 'Try again'));
     }
     return;
   }
+  keptAt = null;
+  noteFresh();
   render();
+}
+
+// The duels from the last visit at once, while the fresh ones come. Their clock moves on from
+// when they came, as for a fresh answer.
+function renderKept() {
+  const kept = keptAnswer('duel_tracker');
+  if (!kept) {
+    return;
+  }
+  try {
+    data = kept.data;
+    fetchedAt = kept.at;
+    keptAt = kept.at;
+    render();
+    noteKept();
+  } catch (error) {
+    data = null;
+    keptAt = null;
+  }
 }
 
 setInterval(() => {
@@ -582,6 +607,7 @@ addEventListener('resize', () => {
 // The race charts measure the page's face: draw again once it has loaded.
 document.fonts?.ready.then(render);
 
+renderKept();
 load();
 
 // The radio episodes of the finished duels, once: a play button joins each one's card.

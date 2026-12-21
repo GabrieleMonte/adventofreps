@@ -343,6 +343,58 @@ grant all on public.config, public.participants, public.commitments, public.chec
 -- Explicit, so the file does not depend on a project's default grants.
 grant usage on schema public to anon, authenticated, service_role;
 
+-- The leaderboard's last answer, kept for up to 30 seconds (see leaderboard()). The sequence
+-- aor_data_version moves on with every change to a table the leaderboard reads (the
+-- aor_bump_version triggers, as each change commits), so any change makes the next answer a
+-- fresh one. A sequence takes no row lock: two athletes logging at once never wait on it.
+create sequence if not exists public.aor_data_version;
+-- Moved on once here: a new sequence reads the same before and after its first nextval.
+do $$ begin perform nextval('public.aor_data_version'); end $$;
+
+create table if not exists public.board_cache (
+  id          integer primary key default 1 check (id = 1),
+  version     bigint not null,
+  computed_at timestamptz not null,
+  body        jsonb not null
+);
+
+alter table public.board_cache enable row level security;
+revoke all on public.board_cache from anon, authenticated;
+revoke all on sequence public.aor_data_version from anon, authenticated;
+grant all on public.board_cache to service_role;
+
+create or replace function public.aor_bump_version()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform nextval('public.aor_data_version');
+  return null;
+end
+$$;
+
+-- Twice for each change: at once after the statement, so a read later in the same
+-- transaction is fresh, and again as it commits (deferred), so a leaderboard computed by
+-- someone else while it was not yet visible is never kept.
+do $$
+declare
+  v_table text;
+begin
+  foreach v_table in array array['config', 'participants', 'commitments', 'checkins',
+                                 'daily_content', 'timezones', 'progress', 'day_rules',
+                                 'heists', 'duels', 'wagers', 'matchmaker_rounds'] loop
+    execute format('drop trigger if exists aor_bump_version on public.%I', v_table);
+    execute format('drop trigger if exists aor_bump_version_now on public.%I', v_table);
+    execute format('create trigger aor_bump_version_now after insert or update or delete '
+                   'or truncate on public.%I for each statement '
+                   'execute function public.aor_bump_version()', v_table);
+    execute format('create constraint trigger aor_bump_version after insert or update or delete '
+                   'on public.%I deferrable initially deferred for each row '
+                   'execute function public.aor_bump_version()', v_table);
+  end loop;
+end
+$$;
+
 
 -- =====================================================================================
 -- 3. Internal helpers (not callable with the public key)
@@ -2780,7 +2832,8 @@ $$;
 -- goal (only for scripts from before December 17, 2026)}, unless there was nothing left to win
 -- or lose.
 -- Challenges that were not accepted and wagers still pending never appear.
-create or replace function public.leaderboard()
+-- The whole leaderboard, computed afresh: leaderboard() serves it, kept for up to 30 seconds.
+create or replace function public.aor_leaderboard_build()
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
@@ -2941,6 +2994,49 @@ begin
     'photos', v_photos,
     'moves', v_moves
   );
+end
+$$;
+
+-- The leaderboard (public). The last answer is served again while nothing it reads has
+-- changed (aor_data_version) and it is under 30 seconds old on the database clock; the
+-- fields that follow the clock alone (phase, today, the countdown, today's rule, whether
+-- sign-up is open) are always fresh. A change that comes from the clock alone, such as a
+-- duel window closing, shows within 30 seconds.
+create or replace function public.leaderboard()
+returns jsonb
+language plpgsql volatile security definer set search_path = public
+as $$
+declare
+  v_cfg     config;
+  v_now     timestamptz := aor_now();
+  v_today   date := aor_today();
+  v_version bigint;
+  v_body    jsonb;
+begin
+  select * into v_cfg from config;
+  select last_value into v_version from aor_data_version;
+
+  select c.body into v_body
+  from board_cache c
+  where c.id = 1 and c.version = v_version
+    and c.computed_at <= v_now and c.computed_at > v_now - interval '30 seconds';
+
+  if v_body is null then
+    v_body := aor_leaderboard_build();
+    insert into board_cache (id, version, computed_at, body)
+    values (1, v_version, v_now, v_body)
+    on conflict (id) do update
+      set version = excluded.version, computed_at = excluded.computed_at, body = excluded.body;
+  end if;
+
+  return v_body || jsonb_build_object(
+    'phase', aor_phase(),
+    'today', v_today,
+    'day_number', v_today - v_cfg.start_date + 1,
+    'seconds_left', aor_seconds_left(),
+    'today_rule', case when aor_phase() = 'during' then aor_rule_json(v_today) end,
+    'signup_open', v_today <= v_cfg.signup_deadline,
+    'signup_deadline', v_cfg.signup_deadline);
 end
 $$;
 
@@ -3491,6 +3587,7 @@ revoke all on function
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),
   public.leaderboard(), public.duel_tracker(), public.records(), public.job_roster(),
+  public.aor_leaderboard_build(), public.aor_bump_version(),
   public.job_log_email(uuid, text, text),
   public.aor_check_mailer_key(text), public.mailer_roster(text),
   public.mailer_log_email(text, uuid, text, text),

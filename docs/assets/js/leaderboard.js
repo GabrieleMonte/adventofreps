@@ -3,13 +3,14 @@
 // for each other day. A tap plays them full screen (stories.js). Which stories this device
 // has already shown is kept in its localStorage only.
 
-import { api, photoUrl, readToken, storedName } from './api.js';
+import { api, keptAnswer, photoUrl, readToken, storedName } from './api.js';
 import { artworkAt, cleanSong } from './songs.js';
 import { openStories } from './stories.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
   ACTIVITIES, barWidth, chosen, describeProgress, describeShort, el, formatAmount, formatCount,
-  formatDate, formatPoints, plural, unitFor, zoneOf, zoneTime,
+  formatDate, formatPoints, noteFresh, noteKept, noteNotUpdated, plural, unitFor, zoneOf,
+  zoneTime,
 } from './ui.js';
 
 const REFRESH_MS = 60000;
@@ -1413,17 +1414,26 @@ for (const button of document.querySelectorAll('[data-chart-mode]')) {
 // Load and refresh
 // ---------------------------------------------------------------------------------------
 
+let keptAt = null;           // while the board shown is one kept from an earlier visit: when
+
 async function load() {
   try {
     board = await api.leaderboard();
   } catch (error) {
-    if (!board) {
+    if (keptAt !== null) {
+      noteNotUpdated(keptAt);
+    } else if (!board) {
       $('loading').replaceChildren(`${error.message} `,
         el('button', { class: 'linklike', type: 'button', onclick: load }, 'Try again'));
     }
     return;
   }
+  keptAt = null;
+  noteFresh();
+  draw();
+}
 
+function draw() {
   $('loading').hidden = true;
   buildStories();
   renderHead();
@@ -1431,6 +1441,23 @@ async function load() {
   renderFeed();
   renderChart();
   renderStories();
+}
+
+// The board from the last visit at once, while the fresh one comes.
+function drawKept() {
+  const kept = keptAnswer('leaderboard');
+  if (!kept) {
+    return;
+  }
+  try {
+    board = kept.data;
+    keptAt = kept.at;
+    draw();
+    noteKept();
+  } catch (error) {
+    board = null;
+    keptAt = null;
+  }
 }
 
 setInterval(() => {
@@ -1454,6 +1481,7 @@ addEventListener('resize', () => {
 // The end labels are measured in the page's face: draw again once it has loaded.
 document.fonts?.ready.then(() => board && renderChart());
 
+drawKept();
 load();
 
 // Duel challenges to answer, when this device knows its athlete. Loaded on its own, so the

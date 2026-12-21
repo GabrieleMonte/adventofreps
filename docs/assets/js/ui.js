@@ -351,3 +351,34 @@ export function buildCalendar(container, {
     container.append(el('div', { class: cls, 'aria-label': label, role: 'listitem' }, `${day}`));
   }
 }
+
+// A small note while a page shows the answer kept from an earlier visit: "Updating…" once the
+// fresh one is slow to come, or, if it does not come, the time the kept one is from:
+// "Not updated · as of 9:03 PM".
+let keptNote = null;
+let keptTimer = null;
+
+function showKeptNote(text) {
+  if (!keptNote) {
+    keptNote = el('p', { class: 'kept-note', role: 'status' });
+    document.body.append(keptNote);
+  }
+  keptNote.textContent = text;
+}
+
+export function noteKept() {
+  clearTimeout(keptTimer);
+  keptTimer = setTimeout(() => showKeptNote('Updating…'), 700);
+}
+
+export function noteFresh() {
+  clearTimeout(keptTimer);
+  keptNote?.remove();
+  keptNote = null;
+}
+
+export function noteNotUpdated(at) {
+  clearTimeout(keptTimer);
+  const time = new Date(at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+  showKeptNote(`Not updated · as of ${time}`);
+}

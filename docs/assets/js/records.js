@@ -3,8 +3,11 @@
 // the records of the whole group) and on which day, and the next two in small type. Fetched
 // again every minute while the page is open.
 
-import { api } from './api.js';
-import { ACTIVITIES, el, formatAmount, formatCount, plural, unitFor, zoneOf } from './ui.js';
+import { api, keptAnswer } from './api.js';
+import {
+  ACTIVITIES, el, formatAmount, formatCount, noteFresh, noteKept, noteNotUpdated, plural, unitFor,
+  zoneOf,
+} from './ui.js';
 
 const REFRESH_MS = 60000;
 
@@ -129,14 +132,19 @@ function render(data) {
 }
 
 let shown = false;
+let keptAt = null;           // while the records shown are kept from an earlier visit: when
 
 async function load() {
   try {
     const data = await api.records();
     shown = true;
+    keptAt = null;
+    noteFresh();
     render(data);
   } catch (error) {
-    if (!shown) {
+    if (keptAt !== null) {
+      noteNotUpdated(keptAt);
+    } else if (!shown) {
       $('loading').replaceChildren(`${error.message} `,
         el('button', { class: 'linklike', type: 'button', onclick: load }, 'Try again'));
     }
@@ -154,5 +162,17 @@ document.addEventListener('visibilitychange', () => {
     load();
   }
 });
+
+// The records from the last visit at once, while the fresh ones come.
+const kept = keptAnswer('records');
+if (kept) {
+  try {
+    render(kept.data);
+    keptAt = kept.at;
+    noteKept();
+  } catch (error) {
+    keptAt = null;
+  }
+}
 
 load();
