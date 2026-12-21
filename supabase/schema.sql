@@ -785,10 +785,13 @@ $$;
 
 -- Duel target: what a duel on p_day measures the athlete against, in points: the more of
 -- their target day (aor_target_day) and their usual day before p_day, by the plain table.
--- The usual day is the final wager's (aor_wager_goals with p_times 1): for each activity the
--- average per day over the challenge days before p_day with any work logged, rounded (miles
--- to 0.1, reps to 1). Days with nothing logged are left out, so missing days does not lower
--- it. Duels before December 19, 2026 kept the target day alone.
+-- The usual day is worked out like the final wager's (aor_wager_goals with p_times 1): for
+-- each activity the average per day over the challenge days before p_day with any work
+-- logged, rounded (miles to 0.1, reps to 1). Days with nothing logged are left out, so
+-- missing days does not lower it. From December 21, 2026 the athlete's own duel days (an
+-- accepted duel) are left out too: they are days of pushing past the usual, not usual days.
+-- Duels before December 19 kept the target day alone; those of December 19 and 20 kept the
+-- average over every day with work.
 create or replace function public.aor_duel_target(p_id uuid, p_day date)
 returns integer
 language sql stable security definer set search_path = public
@@ -801,6 +804,10 @@ as $$
       from progress g cross join config f
       where g.participant_id = p_id and g.day >= f.start_date and g.day < p_day
         and g.day <= f.end_date and (g.miles > 0 or g.pushups > 0 or g.situps > 0)
+        and (p_day < date '2026-12-21' or not exists (
+          select 1 from duels d
+          where d.day = g.day and d.status = 'accepted'
+            and p_id in (d.challenger_id, d.opponent_id)))
       having count(*) > 0), 0)) end
 $$;
 

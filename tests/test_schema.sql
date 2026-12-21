@@ -3525,6 +3525,42 @@ begin
 end
 $$;
 
+-- From December 21 the usual day leaves out the athlete's own duel days (accepted duels only):
+-- Ada's big day on her December 19 duel counts for a duel on the 20th, not on the 21st. A
+-- cancelled duel on December 16 leaves that day in. Undone at the end, for the tests below.
+do $$
+declare
+  ada  uuid := (select id from participants where email = 'ada@example.com');
+  maya uuid := (select id from participants where email = 'maya@example.com');
+  ali  uuid := (select id from participants where email = 'ali@example.com');
+  usual integer := aor_day_score(3.0, 50, 30);
+begin
+  begin
+    assert exists (select 1 from duels where day = '2026-12-19' and status = 'accepted'
+                   and ada in (challenger_id, opponent_id)), 'Ada duels on December 19';
+    delete from progress where participant_id = ada and day between '2026-12-17' and '2026-12-20';
+    insert into progress (participant_id, day, miles, pushups, situps)
+    values (ada, '2026-12-19', 10.0, 300, 300);
+    insert into duels (challenger_id, opponent_id, day, stake, status)
+    values (ada, coalesce(ali, maya), '2026-12-16', 100, 'cancelled');
+
+    assert aor_duel_target(ada, '2026-12-20')
+           = greatest(aor_target_day(ada, '2026-12-20'), aor_day_score(5.3, 133, 120)),
+      'a duel on December 20 still counts the duel day: 16 mi, 400 and 360 over three days';
+    assert aor_duel_target(ada, '2026-12-21')
+           = greatest(aor_target_day(ada, '2026-12-21'), usual)
+      and aor_duel_target(ada, '2026-12-21') < aor_duel_target(ada, '2026-12-20'),
+      'from December 21 the duel day is left out, the day of a cancelled duel is not';
+    assert aor_duel_target(maya, '2026-12-21') = aor_target_day(maya, '2026-12-21'),
+      'Maya: no days of work outside a duel, the target day';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+  assert aor_duel_target(ada, '2026-12-19') = usual, 'undone';
+end
+$$;
+
 -- From December 20 a duel runs in a shared window: from 6:00 AM for the one furthest west
 -- to midnight for the one furthest east. Ada (Central) and Maya (Italy): 6:00 AM to 17:00
 -- Central. Only what is logged in the window counts.
