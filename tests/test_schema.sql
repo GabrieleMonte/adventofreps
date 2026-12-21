@@ -3120,6 +3120,30 @@ begin
 end
 $$;
 
+-- The rest rule: a duel the day before or after keeps an athlete out of a round; one two days
+-- away does not.
+do $$
+begin
+  insert into duels (challenger_id, opponent_id, day, stake, status, created_at)
+  select a.id, b.id, x.day, 100, x.status, aor_now()
+  from (values ('amy', 'ben', date '2026-12-18', 'accepted'),
+               ('cal', 'dot', date '2026-12-20', 'pending'),
+               ('eli', 'ren', date '2026-12-21', 'accepted')) as x (a, b, day, status)
+  join participants a on a.email = x.a || '@example.com'
+  join participants b on b.email = x.b || '@example.com';
+
+  assert not exists (
+    select 1 from aor_match_pairs('2026-12-19', 300) m
+    join participants q on q.id in (m.side, m.opponent)
+    where q.email in ('amy@example.com', 'ben@example.com', 'cal@example.com',
+                      'dot@example.com')), 'a duel or open challenge next to the day: resting';
+  assert (select count(side) + count(opponent) from aor_match_pairs('2026-12-19', 300)) = 3,
+    'Eli, Ren and Pia are still paired';
+
+  delete from duels where day <> '2026-12-19';
+end
+$$;
+
 -- A read-only call, a failure and a round that is past its time never get in the way.
 update public.matchmaker_rounds set made_at = null where day = '2026-12-19';
 delete from public.duels;

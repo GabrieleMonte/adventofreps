@@ -1208,8 +1208,9 @@ $$;
 -- -------------------------------------------------------------------------------------
 
 -- The pairs for a duel on p_day, at p_stake points. Everyone who has ever logged work can be
--- paired, unless they already have a duel that day or their answer window is over. Reads
--- only; the same data always gives the same pairs.
+-- paired, unless they already have a duel that day, the day before or the day after (the rest
+-- rule, from December 21, 2026: a duel agreed or a challenge still open, as aor_duel_busy), or
+-- their answer window is over. Reads only; the same data always gives the same pairs.
 --
 -- The chance of each side, from their last 7 finished days: the factor (work / duel target) of
 -- every day of one is compared with that of every day of the other, close factors counting
@@ -1253,6 +1254,8 @@ begin
     where exists (select 1 from progress g where g.participant_id = q.id
                     and (g.miles > 0 or g.pushups > 0 or g.situps > 0))
       and not aor_duel_busy(q.id, p_day)
+      and not aor_duel_busy(q.id, p_day - 1)
+      and not aor_duel_busy(q.id, p_day + 1)
       and aor_now() < aor_day_end(q.id, p_day - 1)
     order by (select count(*) from matchmaker_rounds r where r.sat_out = q.id) desc,
              q.created_at, q.id
