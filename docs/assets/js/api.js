@@ -40,7 +40,7 @@ const MESSAGES = {
   not_above: 'You can only take points from someone ranked above you.',
   victim_hit_today: 'Someone already pulled a heist on them today. Pick someone else.',
   unknown_athlete: 'That athlete is not in the challenge.',
-  bad_day: 'Pick a day at least two days from now, up to December 31.',
+  bad_day: 'Pick a day at least two days from now, up to December 30.',
   bad_stake: 'The stake is 100, 200 or 300 points.',
   busy_day: 'One of you already has a duel on that day.',
   unknown_duel: 'That duel is not yours to change.',

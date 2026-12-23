@@ -297,11 +297,11 @@ function renderDuels(s) {
   const past = duels.filter((d) => !live(d)).reverse();
 
   $('duel-text').textContent = during || s.phase === 'before'
-    ? 'Pick a day at least two days ahead and a stake. On the day, whoever beats their duel '
-      + 'target by the bigger factor wins the stake, and the loser keeps their points. Your duel '
-      + 'target is your usual day or your target day, whichever is more. Only what you log in '
-      + 'the hours you are both between 6 AM and midnight counts. The Matchmaker also '
-      + 'proposes duels.'
+    ? 'Pick a day at least two days ahead, up to December 30, and a stake. On the day, '
+      + 'whoever beats their duel target by the bigger factor wins the stake, and the loser '
+      + 'keeps their points. Your duel target is your usual day or your target day, whichever '
+      + 'is more. Only what you log in the hours you are both between 6 AM and midnight '
+      + 'counts. The Matchmaker also proposes duels.'
     : '';
   $('duel-text').hidden = !$('duel-text').textContent;
 

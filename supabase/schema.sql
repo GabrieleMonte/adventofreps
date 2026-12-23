@@ -1507,7 +1507,8 @@ $$;
 --   duel_proposals     open proposals of the Matchmaker: {id, opponent: {name, public_id},
 --                       day, day_number, stake, answer_by, accepted (the athlete said yes
 --                       and the other has not answered), other_accepted}
---   duel_days          the days the athlete can challenge someone for: [{day, day_number}]
+--   duel_days          the days the athlete can challenge someone for: [{day, day_number}],
+--                       up to the day before the last
 --   wager              {times, percent, amount, goals: {miles, pushups, situps} to reach on
 --                       December 31, an activity outside the usual day being null (all null
 --                       without a wager), settled (the amount can no longer change),
@@ -1695,7 +1696,7 @@ begin
       select jsonb_agg(jsonb_build_object(
         'day', g.day::date, 'day_number', g.day::date - v_cfg.start_date + 1) order by g.day)
       from generate_series(greatest(v_today + 2, v_cfg.start_date)::timestamp,
-                           v_cfg.end_date::timestamp, interval '1 day') as g (day)
+                           (v_cfg.end_date - 1)::timestamp, interval '1 day') as g (day)
       where not aor_duel_busy(p_id, g.day::date)
     ), '[]'::jsonb),
     'wager', jsonb_build_object(
@@ -2518,8 +2519,8 @@ end
 $$;
 
 -- Challenge an athlete to a duel on day p_day for a stake of 100, 200 or 300 points. The day
--- is at least two days after the challenger's own current day and no later than the last
--- day. Neither athlete may already have a pending challenge or an accepted duel on that day;
+-- is at least two days after the challenger's own current day and before the last day (the
+-- last day has the final wager, from December 2026). Neither athlete may already have a pending challenge or an accepted duel on that day;
 -- an open proposal of the Matchmaker does not count.
 -- Errors: challenge_over, unknown_athlete (no such athlete, or oneself), bad_stake, bad_day,
 -- busy_day.
@@ -2559,7 +2560,7 @@ begin
   end if;
 
   if p_day is null or p_day < v_today + 2 or p_day < v_cfg.start_date
-     or p_day > v_cfg.end_date
+     or p_day >= v_cfg.end_date
      or aor_now() >= aor_day_end(v_opponent.id, p_day - 1) then
     raise exception 'bad_day';
   end if;

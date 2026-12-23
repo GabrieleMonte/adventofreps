@@ -1866,7 +1866,11 @@ begin
 
   s := get_me(th);
   assert s->'duel_days'->0 = '{"day": "2026-12-12", "day_number": 6}'::jsonb
-    and jsonb_array_length(s->'duel_days') = 20, 'from today + 2 to December 31';
+    and jsonb_array_length(s->'duel_days') = 19, 'from today + 2 to December 30';
+  assert not s->'duel_days' @> '[{"day": "2026-12-31"}]'::jsonb, 'no duel on the last day';
+  perform pg_temp.expect_error(
+    format($q$select challenge_duel(%L, %L, '2026-12-31', 100)$q$, th,
+           pg_temp.pid_of('kit@example.com')), 'bad_day');
 
   -- Duel A: Hal challenges Kit for December 12, then takes it back.
   s := challenge_duel(th, pg_temp.pid_of('kit@example.com'), '2026-12-12', 200);
