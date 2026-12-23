@@ -1686,6 +1686,25 @@ begin
   perform pg_temp.add_photo('hal@example.com', '2026-12-09');
   s := get_me(th);
   assert (s->'heist'->>'ready')::boolean and s->'heist'->'missing' = '[]'::jsonb, 'ready';
+  assert (s->'heist'->>'open')::boolean, 'heists are open before the last day';
+
+  -- On the last day heists are closed, ready or not (today made the last day, then undone).
+  begin
+    update config set end_date = '2026-12-09';
+    s := get_me(th);
+    assert s->'heist'->'missing' = '["closed"]'::jsonb and not (s->'heist'->>'ready')::boolean
+      and not (s->'heist'->>'open')::boolean and s->'heist'->'targets' = 'null'::jsonb,
+      'no heist on the last day';
+    perform pg_temp.expect_error(
+      format('select claim_heist(%L, %L)', th, pg_temp.pid_of('ivy@example.com')),
+      'heist_closed');
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+  s := get_me(th);
+  assert (s->'heist'->>'ready')::boolean and (select end_date from config) = '2026-12-31',
+    'undone';
   assert (s->>'score')::int = 576, 'Hal has 576 points';
   assert (select jsonb_agg(t->>'name') from jsonb_array_elements(s->'heist'->'targets') t)
            = '["Kit", "Ivy"]'::jsonb, 'only the athletes ranked above, highest first';

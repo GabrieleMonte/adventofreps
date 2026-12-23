@@ -34,6 +34,7 @@ const MESSAGES = {
   not_logged: 'Log today first, then add a note or a song.',
   bad_note: 'Keep it to one line of 140 characters or fewer.',
   bad_song: 'That song could not be saved. Pick another one.',
+  heist_closed: 'Heists ended on December 30. Today is for the final wager.',
   heist_used: 'You have already pulled your heist.',
   heist_not_ready: 'Not yet: log today, add a photo and reach 3 times your target day.',
   not_above: 'You can only take points from someone ranked above you.',

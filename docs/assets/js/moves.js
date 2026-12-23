@@ -137,7 +137,8 @@ function setupDialog() {
 
 function renderHeist(s) {
   const h = s.heist;
-  const during = s.phase === 'during';
+  const during = s.phase === 'during' && h.open !== false;
+  const lastDay = s.phase === 'during' && h.open === false;
   const ready = Boolean(h.ready);
   const targets = h.targets || [];
 
@@ -151,6 +152,9 @@ function renderHeist(s) {
     const c = h.claimed;
     $('heist-text').replaceChildren(`Day ${c.day_number}: you took `,
       el('b', {}, formatPoints(c.amount)), ` from ${c.name}.`);
+  } else if (lastDay) {
+    $('heist-text').textContent = 'Not used. Heists ended on December 30: today is for the '
+      + 'final wager.';
   } else if (!during) {
     $('heist-text').textContent = 'Not used.';
   } else if (ready && targets.length === 0) {
@@ -628,7 +632,7 @@ function heistNow(s) {
   if (h.used) {
     return { text: `Used on day ${h.claimed.day_number}` };
   }
-  if (s.phase !== 'during') {
+  if (s.phase !== 'during' || h.open === false) {
     return { text: 'Not used' };
   }
   return h.ready && h.targets?.length

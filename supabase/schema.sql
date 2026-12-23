@@ -1552,7 +1552,8 @@ begin
   select * into v_heist from heists where thief_id = p_id;
 
   -- ---- Heist: what is still missing today ----
-  if v_phase <> 'during' then
+  -- Heists close after the day before the last: the last day has the final wager.
+  if v_phase <> 'during' or v_today >= v_cfg.end_date then
     v_missing := array['closed'];
   else
     if v_checkin.participant_id is null then
@@ -1583,6 +1584,7 @@ begin
     'moves_points', (select coalesce(sum(m.points), 0) from aor_move_points(p_id) m)::integer,
     'heist', jsonb_build_object(
       'used', v_heist.thief_id is not null,
+      'open', v_phase = 'during' and v_today < v_cfg.end_date,
       'claimed', (
         select jsonb_build_object(
           'name', q.display_name, 'public_id', q.public_id, 'day', v_heist.day,
@@ -2431,12 +2433,13 @@ as $$
   ) locked
 $$;
 
--- Pull the heist: once per athlete, on their own current day. Allowed when today is logged,
--- today's check-in has a photo and today's work points are at least 3 times today's target
--- day. Takes 10% of the victim's current score (rounded) from an athlete ranked strictly
--- above. Nobody is hit by more than one heist on one date (the thief's day).
--- Errors: not_started, challenge_over, heist_used, heist_not_ready, unknown_athlete,
--- not_above, victim_hit_today.
+-- Pull the heist: once per athlete, on their own current day, up to the day before the last
+-- (the last day has the final wager). Allowed when today is logged, today's check-in has a
+-- photo and today's work points are at least 3 times today's target day. Takes 10% of the
+-- victim's current score (rounded) from an athlete ranked strictly above. Nobody is hit by
+-- more than one heist on one date (the thief's day).
+-- Errors: not_started, challenge_over, heist_closed, heist_used, heist_not_ready,
+-- unknown_athlete, not_above, victim_hit_today.
 create or replace function public.claim_heist(p_token text, p_victim uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -2470,6 +2473,10 @@ begin
 
   if v_phase = 'after' then
     raise exception 'challenge_over';
+  end if;
+
+  if v_today >= (select end_date from config) then
+    raise exception 'heist_closed';
   end if;
 
   if exists (select 1 from heists where thief_id = v_p.id) then
