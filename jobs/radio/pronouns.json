@@ -1,6 +1,20 @@
 {
  "about": "How the hosts refer to each athlete, by public_id (name for reference). An athlete not listed here is called by name, never by a pronoun guessed from a name, note or song.",
  "athletes": {
-  "4d7d33df-058a-45e7-a701-7344957549c1": {"name": "Gab", "pronouns": "he/him"}
+  "4d7d33df-058a-45e7-a701-7344957549c1": {"name": "Gab", "pronouns": "he/him"},
+  "20fe4e78-c72b-43d7-9592-f481354ae33d": {"name": "JC", "pronouns": "he/him"},
+  "548bd089-53a1-421d-aa4b-d549c5b4a088": {"name": "Jim", "pronouns": "he/him"},
+  "ff88cefc-cd57-4ec6-af4c-6a7900bfb906": {"name": "Mama (Ali)", "pronouns": "she/her"},
+  "f6e03fa8-7d40-4601-9cbb-2866accf58bc": {"name": "Sherry", "pronouns": "she/her"},
+  "6dfa309f-ffcd-40e8-8fbe-8f1e4e0c4a52": {"name": "Cook Chris", "pronouns": "he/him"},
+  "045af0bf-911b-42ef-9681-767fb26ca968": {"name": "Lane", "pronouns": "he/him"},
+  "9ce45910-58e1-45e8-a766-90721cb48d14": {"name": "Manu", "pronouns": "she/her"},
+  "e2e6faed-babf-4beb-939c-fb1f165b68ab": {"name": "Gilron", "pronouns": "he/him"},
+  "dc6ce662-e4c4-44bb-8149-bbead62556d6": {"name": "Giacomo Montefalcone", "pronouns": "he/him"},
+  "740b1f5d-8ceb-443b-b830-dd7d3cfbda77": {"name": "Smellis", "pronouns": "he/him"},
+  "35ea470a-28c4-4adf-b8c9-c18ca6caed7a": {"name": "Andrea🇮🇹", "pronouns": "he/him"},
+  "eecb15bb-524b-43d0-bd25-a3b7e7e194f1": {"name": "Andrew Diehl", "pronouns": "he/him"},
+  "59a57400-97c9-422f-9c7c-56872f25168d": {"name": "Brennan", "pronouns": "he/him"},
+  "c6169660-8da4-44a6-9d45-915f07e7ba01": {"name": "Gulli", "pronouns": "he/him"}
  }
 }
