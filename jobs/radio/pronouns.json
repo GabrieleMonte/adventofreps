@@ -1,0 +1,6 @@
+{
+ "about": "How the hosts refer to each athlete, by public_id (name for reference). An athlete not listed here is called by name, never by a pronoun guessed from a name, note or song.",
+ "athletes": {
+  "4d7d33df-058a-45e7-a701-7344957549c1": {"name": "Gab", "pronouns": "he/him"}
+ }
+}

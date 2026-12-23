@@ -59,6 +59,10 @@ Over-the-top sports radio, as if the duel decided the fate of the free world. Tw
   for words an American understands at once ("Che bello", "Bravissimo", "Mamma mia",
   "amici e amiche"). **Kev** does not speak Italian.
 - Use athletes' names as `name` gives them (a first word alone is fine: "Chris").
+- **Pronouns.** Use an athlete's `pronouns` (on their side, or on `leader`) when the packet
+  gives them. When it does not, never guess from a name, a note or a song: say the name
+  again, or "they". The same goes for gendered words ("queen", "king", "the man who..."):
+  only when they match the athlete's `pronouns`.
 - **Special shapes.** A tie (`tie`), a blowout, a comeback in the last hour, a duel where
   only one athlete logs, and a duel where nobody logs, which gets a 30 to 60 second comedy
   report instead of the four beats.
@@ -118,7 +122,10 @@ Laughter after a line that is not funny is worse than silence: when in doubt, le
   [dramatic], [gasps], [breathless], [deadpan], [pause], [impressed], [amazed]. Bruno often
   [excited] or [shouting]; Kev mostly [deadpan] or [sarcastic]. One tag per line at most,
   at its start.
-- The title names the two athletes and the story in a few words.
+- The title names the two athletes and the story in a few words, in fresh words each
+  time: no story word of any title in `recent_titles` (the checker enforces it), and no
+  stock headline words ("ambush", "showdown", "heist", "clash", "battle"). Build the title
+  on what made this duel different: a time, a note, a number, a joke from the episode.
 
 Then run `python3 -m jobs.radio check PACKET SCRIPT` and fix every error it lists (up to
 three rewrites) before `produce`.

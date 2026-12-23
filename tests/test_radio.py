@@ -5,6 +5,7 @@ No network (ElevenLabs is faked), no ffmpeg.
 """
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -140,6 +141,43 @@ def test_effects_are_allowed_in_measure():
     silent_opening['lines'].remove({'cue': 'applause'})
     assert any('applauds the opening' in e
                for e in radio.check_script(enriched(), silent_opening)['errors'])
+
+
+def test_a_title_steers_clear_of_recent_story_words():
+    packet = enriched()
+    packet['recent_titles'] = ['Cook Chris vs Lane: the midnight ambush',
+                               'Gab vs Gilron: the 10:10 AM ambush']
+    stale = {'title': 'Ada vs Bea: the morning ambush', 'lines': script(*GOOD)['lines']}
+    errors = radio.check_script(packet, stale)['errors']
+
+    assert errors == ['Title: "ambush" was in a recent title; tell this story in fresh words.']
+
+    # Names and common words are free to repeat; "midnight" is only stale once it was used.
+    fresh = {'title': 'Ada vs Bea: Bea with the midnight oil', 'lines': stale['lines']}
+    assert radio.stale_title_words(packet, fresh['title']) == {'midnight'}
+    fresh['title'] = 'Ada vs Bea: Bea with 9 miles before breakfast'
+    assert radio.check_script(packet, fresh)['ok']
+
+
+def test_only_listed_athletes_get_pronouns(monkeypatch, tmp_path):
+    listed = {'athletes': {'id-gab': {'name': 'Gab', 'pronouns': 'he/him'}}}
+    path = tmp_path / 'pronouns.json'
+    path.write_text(json.dumps(listed))
+    monkeypatch.setattr(radio, 'PRONOUNS_FILE', path)
+    packet = {'sides': [{'public_id': 'id-gab', 'name': 'Gab'}, {'public_id': 'id-x', 'name': 'X'}],
+              'leader': {'name': 'Gab', 'score': 6418}}
+    radio.add_pronouns(packet)
+
+    assert packet['sides'][0]['pronouns'] == 'he/him'
+    assert 'pronouns' not in packet['sides'][1]
+    assert packet['leader'] == {'name': 'Gab', 'score': 6418, 'pronouns': 'he/him'}
+
+
+def test_the_pronouns_file_is_well_formed():
+    listed = json.loads(radio.PRONOUNS_FILE.read_text())['athletes']
+
+    assert listed['4d7d33df-058a-45e7-a701-7344957549c1'] == {'name': 'Gab', 'pronouns': 'he/him'}
+    assert all(set(entry) == {'name', 'pronouns'} for entry in listed.values())
 
 
 def test_the_talk_never_waits_for_an_effect(monkeypatch):

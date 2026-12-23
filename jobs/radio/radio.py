@@ -48,6 +48,7 @@ from jobs import common
 RADIO_DIR = Path(__file__).resolve().parent
 SFX_DIR = RADIO_DIR / 'sfx'
 TIMELINES_DIR = RADIO_DIR / 'timelines'
+PRONOUNS_FILE = RADIO_DIR / 'pronouns.json'
 ENV_FILE = RADIO_DIR.parent.parent / '.env'
 
 # Voices (ElevenLabs). Bruno: play by play, Italian-accented English ("Antonio - Lively,
@@ -141,6 +142,10 @@ MAX_WORDS = 400
 MIN_LINES = 6
 MAX_LINES = 80
 MAX_LINE_CHARS = 600
+RECENT_TITLES = 12                         # a new title shares no story word with these
+TITLE_WORD_RE = re.compile(r"[a-z][a-z'-]{3,}")    # story words: 4 letters or more
+TITLE_COMMON_WORDS = {'with', 'from', 'that', 'this', 'into', 'over', 'than', 'their',
+                      'when', 'what', 'just', 'still', 'after', 'before', 'versus'}
 OPENING_LINES = 4                          # the applause comes within these
 FREE_NUMBERS = {0, 1, 2, 3}                # small counts need no source in the packet
 SIGN_OFF = 'amici e amiche'
@@ -357,6 +362,7 @@ def enrich(packet: dict) -> dict:
 
     packet = dict(packet)
     packet['play_by_play'] = timeline_events
+    add_pronouns(packet)
     packet['play_by_play_note'] = (
         timeline['about'] if timeline else
         'Every logged change of the day, as it was logged.' if packet.get('timeline_complete')
@@ -365,10 +371,43 @@ def enrich(packet: dict) -> dict:
     return packet
 
 
+def add_pronouns(packet: dict) -> None:
+    """Give each side, and the leader, their 'pronouns' from pronouns.json when it lists
+    them. Nobody else gets any: the hosts call them by name."""
+    listed = common.load_json(str(PRONOUNS_FILE), 'pronouns')['athletes']
+    by_name = {entry['name']: entry['pronouns'] for entry in listed.values()}
+    sides = [dict(side) for side in packet.get('sides', [])]
+
+    for side in sides:
+        if side.get('public_id') in listed:
+            side['pronouns'] = listed[side['public_id']]['pronouns']
+
+    packet['sides'] = sides
+
+    if isinstance(packet.get('leader'), dict) and packet['leader'].get('name') in by_name:
+        packet['leader'] = {**packet['leader'], 'pronouns': by_name[packet['leader']['name']]}
+
+
+def recent_titles(duel_id: str | None) -> list[str]:
+    """The titles of the latest published episodes but this duel's own, newest first, so a
+    new title can steer clear of their words. Empty if the list cannot be read."""
+    try:
+        episodes = database().rpc('radio_list', {}).get('episodes') or []
+    except (common.DatabaseError, common.ConfigError) as error:
+        log.warning('recent titles unavailable: %s', error)
+        return []
+
+    episodes = sorted((e for e in episodes if e.get('duel_id') != duel_id),
+                      key=lambda e: e.get('published_at') or '', reverse=True)
+    return [e['title'] for e in episodes[:RECENT_TITLES]]
+
+
 def write_packet(packet: dict, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{packet['duel_id']}.packet.json"
-    path.write_text(json.dumps(enrich(packet), indent=1, ensure_ascii=False), encoding='utf-8')
+    packet = enrich(packet)
+    packet['recent_titles'] = recent_titles(packet.get('duel_id'))
+    path.write_text(json.dumps(packet, indent=1, ensure_ascii=False), encoding='utf-8')
     return path
 
 
@@ -485,6 +524,26 @@ def allowed_facts(packet: dict) -> tuple[set, set]:
     return numbers, clocks
 
 
+def title_words(title: str, names: set[str]) -> set[str]:
+    """The story words of a title: after the colon if it has one, 4 letters or more, not
+    an athlete's name and not a common word."""
+    story = title.split(':', 1)[-1].lower()
+    return {w for w in TITLE_WORD_RE.findall(story)
+            if w not in names and w not in TITLE_COMMON_WORDS}
+
+
+def stale_title_words(packet: dict, title: str) -> set[str]:
+    """Story words of the title that a recent episode's title already used."""
+    names = {w.lower() for side in packet.get('sides', [])
+             for w in re.findall(r'\w+', side['name'])}
+    used = set()
+
+    for recent in packet.get('recent_titles') or []:
+        used |= title_words(recent, names)
+
+    return title_words(title, names) & used
+
+
 def check_script(packet: dict, script: dict) -> dict:
     """{'ok', 'words', 'errors': [...]}: the rules of STYLE.md that a program can check."""
     errors = []
@@ -588,6 +647,10 @@ def check_script(packet: dict, script: dict) -> dict:
                 continue
 
             errors.append(f'Line {number}: {raw} is not a number in the packet.')
+
+    for word in sorted(stale_title_words(packet, script.get('title', ''))):
+        errors.append(f'Title: "{word}" was in a recent title; tell this story in fresh '
+                      f'words.')
 
     for side in packet.get('sides', []):
         name_words = [w for w in re.split(r'\s+', side['name']) if len(w) > 1]
