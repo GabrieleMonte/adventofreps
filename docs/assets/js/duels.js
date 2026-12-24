@@ -5,8 +5,11 @@
 // Pointing at a step of the chart (or tapping it) writes that one move beside it.
 // The data comes from duel_tracker() (supabase/schema.sql) and is fetched again every minute.
 // Times are on the viewer's clock when it is one of the five zones, else Central.
+// On a device that knows its athlete, their own live duel also shows what wins it for them
+// (duel-plan.js), from their state as duel-prompt.js fetches it; nobody else sees it.
 
 import { api, keptAnswer, storedName } from './api.js';
+import { renderPlan } from './duel-plan.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
   ACTIVITIES, browserZone, clockIn, el, formatAmount, formatDate, formatPoints, noteFresh,
@@ -27,6 +30,8 @@ let data = null;              // the last duel_tracker() answer
 let fetchedAt = 0;            // Date.now() when it came, to move its clock on
 let chosenDay = null;         // the duel day the viewer picked, or null for the default
 let episodes = [];            // the radio episodes (radio_list()), for the finished duels
+let me = null;                // the athlete's own state on a device that knows them, or null
+let duelPrompt = null;        // duel-prompt.js once loaded: { reload() }
 const shownMoves = new Map(); // duel id -> the key of the move its chart is showing
 
 // The database clock now, in ms.
@@ -434,6 +439,12 @@ function withMoves(duel, root, steps, frame) {
   return box;
 }
 
+// The athlete's own side of a live duel, with its plan, when this device knows them.
+function myDuel(duel) {
+  const mine = (me?.duels || []).find((d) => d.id === duel.id);
+  return mine && mine.plan && mine.status === 'accepted' && !mine.result ? mine : null;
+}
+
 function card(duel, width) {
   const live = duel.started && !duel.over;
   const list = moves(duel);
@@ -454,7 +465,11 @@ function card(duel, width) {
     duel, index, scale,
     winner ? duel.winner_id === side.public_id : !duel.over && lead === (index === 0 ? -1 : 1))));
 
-  const parts = [head, rows, el('p', { class: 'small duel-verdict' }, verdict(duel))];
+  const mine = live && myDuel(duel);
+  const parts = [head,
+    mine && renderPlan(mine, me, { id: `duel-plan-${duel.id}`, title: 'Your duel: what wins it',
+      compact: true }),
+    rows, el('p', { class: 'small duel-verdict' }, verdict(duel))].filter(Boolean);
   const episode = duel.over && findEpisode(episodes, { duelId: duel.id });
   if (episode) {
     parts.push(el('div', { class: 'duel-radio' }, playButton(episode, { label: 'Radio' })));
@@ -589,6 +604,8 @@ function renderKept() {
 setInterval(() => {
   if (document.visibilityState === 'visible') {
     load();
+    // The athlete's own state, for what wins it (on a visit, duel-prompt.js looks itself).
+    duelPrompt?.reload();
   }
 }, REFRESH_MS);
 
@@ -618,6 +635,14 @@ loadEpisodes().then((list) => {
   }
 });
 
-// Duel challenges to answer, when this device knows its athlete, as on the leaderboard.
-import('./duel-prompt.js').then((module) => module.promptOnLeaderboard({ refresh: load }))
-  .catch(() => {});
+// Duel challenges to answer, when this device knows its athlete, as on the leaderboard, and
+// their state for what wins it.
+import('./duel-prompt.js').then((module) => {
+  duelPrompt = module.promptOnLeaderboard({
+    refresh: load,
+    onState: (state) => {
+      me = state;
+      render();
+    },
+  });
+}).catch(() => {});

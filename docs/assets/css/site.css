@@ -3344,3 +3344,51 @@ body.has-radio-bar {
   text-align: center;
   white-space: nowrap;
 }
+
+/* What wins it: top card and Duels page */
+/* Open by default (duel-plan.js, compact): in the Duel day card at the top of the check-in
+   page, set off by a hairline; on the athlete's own duel on the Duels page, as a panel. The
+   headline at body size, the mixes folded under "More options". */
+.plan-card.plan-open {
+  padding: 0;
+  border-left: 0;
+}
+.duel-card .plan-card.plan-open {
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.duel-match .plan-card.plan-open {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius);
+  background: var(--panel);
+}
+.plan-card .plan-title {
+  margin-bottom: 6px;
+}
+.plan-open .plan-head {
+  font-size: var(--fs-body);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.plan-more {
+  margin: 0 0 8px;
+}
+.plan-more > summary {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  color: var(--muted);
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.plan-more > summary::-webkit-details-marker {
+  display: none;
+}
+.plan-more[open] > summary {
+  margin-bottom: 6px;
+}

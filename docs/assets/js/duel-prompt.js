@@ -1,11 +1,13 @@
 // Duels, where nobody can miss them. On top of the page: each challenge and each proposal of
 // the Matchmaker to answer, what became of the athlete's own challenges and of the proposals
 // they accepted (told once) and the first look at a duel day. At the top of the check-in
-// page: a banner while an answer is due, a card on the day of a duel and a quiet line the
-// day before. The list under "Big moves" (moves.js) stays as it is. Both pages load this
-// module on their own and work the same without it.
+// page: a banner while an answer is due, a card on the day of a duel (with what wins it,
+// duel-plan.js, while the duel is on) and a quiet line the day before. The list under "Big
+// moves" (moves.js) stays as it is. The pages load this module on their own and work the
+// same without it.
 
 import { api, storedToken } from './api.js';
+import { renderPlan } from './duel-plan.js';
 import { duelFactor, duelHours } from './moves.js';
 import { el, formatDate, formatPoints, plural, zoneTime } from './ui.js';
 
@@ -598,6 +600,7 @@ function cardOf(d, s) {
     el('h2', { id: 'duel-card-title' }, `Today you duel ${d.opponent.name}.`),
     el('p', { class: 'duel-factor' }, el('b', { class: 'num' }, duelFactor(d, s)),
       ' times your duel target so far'),
+    d.plan && renderPlan(d, s, { id: 'duel-card-plan', title: 'What wins it', compact: true }),
     el('p', { class: 'small muted' }, duelHours(d, s.tz)
       ? `${whatToDo(d, s)} Times are ${zoneTime(s.tz)}.`
       : `${whatToDo(d, s)} Your day ends at midnight, ${zoneTime(s.tz)}.`),
@@ -674,9 +677,11 @@ export function setupDuelPrompt(options) {
   return { update };
 }
 
-// The leaderboard, on a device that knows its athlete: what is to answer and what came of
-// their own duels, nothing else. Every failure is silent. `refresh` redraws the leaderboard.
-export function promptOnLeaderboard({ refresh }) {
+// The leaderboard and the Duels page, on a device that knows its athlete: what is to answer
+// and what came of their own duels, nothing else. Every failure is silent. `refresh` redraws
+// the page; `onState(state)`, if given, gets each new state of the athlete (null once the
+// device forgets them). Returns { reload() }, to fetch the state again.
+export function promptOnLeaderboard({ refresh, onState = null }) {
   let me = null;
   // "Decide later" on the check-in page a moment ago holds here too.
   let putOff = saidLaterRecently();
@@ -684,6 +689,10 @@ export function promptOnLeaderboard({ refresh }) {
   const load = async () => {
     const token = storedToken();
     if (!token) {
+      if (me) {
+        me = null;
+        onState?.(null);
+      }
       return;
     }
     try {
@@ -691,6 +700,7 @@ export function promptOnLeaderboard({ refresh }) {
     } catch (error) {
       return;
     }
+    onState?.(me);
     if (putOff) {
       putOff = false;
       putOffAll();
@@ -703,6 +713,7 @@ export function promptOnLeaderboard({ refresh }) {
     token: storedToken,
     accept: (newState) => {
       me = newState;
+      onState?.(me);
       refresh();
     },
     reload: load,
@@ -715,4 +726,5 @@ export function promptOnLeaderboard({ refresh }) {
       load();
     }
   });
+  return { reload: load };
 }
