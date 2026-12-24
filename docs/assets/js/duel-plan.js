@@ -4,13 +4,19 @@
 // day card at the top of the check-in page and on the athlete's own duel on the Duels page
 // (duel-prompt.js). No plan (an older database, or outside the duel's window): no card.
 
-import { ACTIVITIES, clockIn, el, formatAmount, formatCount, unitFor } from './ui.js';
+import {
+  ACTIVITIES, clockIn, el, factorPair, formatAmount, formatCount, unitFor,
+} from './ui.js';
 
 // The duels whose "More options" are open, so a card drawn again keeps them open.
 const moreOpen = new Set();
 
-function factor(value) {
-  return Number(value).toFixed(2);
+// The other side's factor, with a third decimal when two would make it look level with the
+// athlete's own. From the work and targets, exact; the rounded factors when they are missing.
+function theirFactor(p) {
+  const ratio = (work, target, rounded) => (target > 0 ? work / target : Number(rounded) || 0);
+  return factorPair(ratio(p.their_work, p.their_target, p.their_factor),
+    ratio(p.my_work, p.my_target, p.my_factor))[0];
 }
 
 function points(count) {
@@ -50,8 +56,8 @@ export function planHeadline(d, s) {
     return el('p', { class: 'plan-head' }, `You lead: ${other} needs `,
       el('b', {}, points(p.their_need)), ' to pass you.');
   }
-  const where = p.level ? `${other} is level with you at ${factor(p.their_factor)}×. `
-    : `${other} is at ${factor(p.their_factor)}×. `;
+  const where = p.level ? `${other} is level with you at ${theirFactor(p)}×. `
+    : `${other} is at ${theirFactor(p)}×. `;
   return el('p', { class: 'plan-head' }, where, 'You need ', el('b', {}, points(p.need)),
     ` (${formatCount(p.goal)} in total) by ${clockIn(d.ends, s.tz)}.`);
 }

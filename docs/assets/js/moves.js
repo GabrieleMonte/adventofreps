@@ -8,7 +8,7 @@ import { api } from './api.js';
 import { renderPlan } from './duel-plan.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
-  ACTIVITIES, barWidth, chosen, clockIn, el, formatCount, formatDate, formatPoints,
+  ACTIVITIES, barWidth, chosen, clockIn, el, factorPair, formatCount, formatDate, formatPoints,
 } from './ui.js';
 
 const STAKES = [100, 200, 300];
@@ -54,10 +54,26 @@ export function todayFactor(s) {
 
 // Where the athlete stands in a duel that is on: their work in its window over their duel
 // target. Without a standing (an older database), today's work over the duel target.
+// With the other side's numbers from the duel's plan (my_hints), a third decimal when two
+// would make the two look level.
 export function duelFactor(d, s) {
   const standing = d?.standing;
-  return standing ? factor(standing.my_target > 0 ? standing.my_work / standing.my_target : 0)
-    : todayFactor(s);
+  if (!standing) {
+    return todayFactor(s);
+  }
+  const mine = standing.my_target > 0 ? standing.my_work / standing.my_target : 0;
+  const p = d.plan;
+  return p && p.their_target > 0 ? factorPair(mine, p.their_work / p.their_target)[0]
+    : factor(mine);
+}
+
+// The two factors of a finished duel, [mine, theirs], from the work and targets when they are
+// there (exact, a third decimal if needed), else the rounded factors.
+function resultFactors(r) {
+  if (r.my_target > 0 && r.their_target > 0) {
+    return factorPair(r.my_work / r.my_target, r.their_work / r.their_target);
+  }
+  return factorPair(r.my_factor, r.their_factor);
 }
 
 // The hours of a duel from December 20 on the athlete's clock, "6:00 AM to 9:00 PM", or null
@@ -221,15 +237,14 @@ function renderHeist(s) {
 // The result of a duel that is over, in one sentence.
 function resultText(d) {
   const r = d.result;
+  const [mine, theirs] = resultFactors(r);
   if (r.outcome === 'tie') {
-    return `A tie at ${factor(r.my_factor)} each. No points moved.`;
+    return `A tie at ${mine} each. No points moved.`;
   }
   if (r.outcome === 'lost') {
-    return `You lost, ${factor(r.my_factor)} against ${factor(r.their_factor)}. `
-      + 'Your points stay.';
+    return `You lost, ${mine} against ${theirs}. Your points stay.`;
   }
-  return `You won ${formatPoints(d.stake)}: ${factor(r.my_factor)} against `
-    + `${factor(r.their_factor)}.`;
+  return `You won ${formatPoints(d.stake)}: ${mine} against ${theirs}.`;
 }
 
 // The "What wins it" button of a duel that is on, and its card when open.

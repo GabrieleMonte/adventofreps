@@ -12,7 +12,8 @@ import { api, keptAnswer, storedName, storedToken, withHints } from './api.js';
 import { renderPlan } from './duel-plan.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
-  ACTIVITIES, browserZone, clockIn, el, formatAmount, formatDate, formatPoints, noteFresh,
+  ACTIVITIES, browserZone, clockIn, el, factorPair, formatAmount, formatDate, formatPoints,
+  noteFresh,
   noteKept, noteNotUpdated, plural, unitFor, zoneOf, zoneTime,
 } from './ui.js';
 
@@ -141,12 +142,13 @@ function sideState(duel, side) {
 function sideRow(duel, index, scale, ahead) {
   const side = duel.sides[index];
   const factor = factorOf(side.work, side.target);
+  const shown = factorPair(...duel.sides.map((s) => factorOf(s.work, s.target)))[index];
   const fill = Math.min(1, factor / scale) * 100;
   return el('div', { class: `duel-side${ahead ? ' ahead' : ''}`, 'data-side': index },
     el('div', { class: 'duel-name' },
       el('span', { class: 'who' }, side.name),
       el('span', { class: 'caption muted' }, sideState(duel, side))),
-    el('b', { class: 'num duel-score' }, duel.started ? times(factor) : ''),
+    el('b', { class: 'num duel-score' }, duel.started ? `${shown}×` : ''),
     !duel.started ? null : el('div', { class: 'duel-bar', 'aria-hidden': 'true' },
       el('span', { class: 'fill', style: `width: ${fill}%` }),
       el('span', { class: 'goal', style: `left: ${(1 / scale) * 100}%` })),
@@ -176,7 +178,8 @@ function verdict(duel) {
     }
     const won = duel.winner_id === a.public_id;
     const [winner, loser, high, low] = won ? [a, b, fa, fb] : [b, a, fb, fa];
-    return `${winner.name} beat ${loser.name}, ${times(high)} to ${times(low)}: `
+    const [sh, sl] = factorPair(high, low);
+    return `${winner.name} beat ${loser.name}, ${sh}× to ${sl}×: `
       + `${formatPoints(duel.stake)}.`;
   }
   const lead = leader([a.work, b.work], duel.sides);
@@ -185,7 +188,8 @@ function verdict(duel) {
       : `Level at ${times(fa)}. ${formatPoints(duel.stake)} at stake.`;
   }
   const [first, second, high, low] = lead < 0 ? [a, b, fa, fb] : [b, a, fb, fa];
-  return `${first.name} leads ${second.name}, ${times(high)} to ${times(low)}. `
+  const [sh, sl] = factorPair(high, low);
+  return `${first.name} leads ${second.name}, ${sh}× to ${sl}×. `
     + `${formatPoints(duel.stake)} at stake.`;
 }
 

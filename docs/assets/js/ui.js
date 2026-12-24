@@ -162,6 +162,19 @@ export function formatCount(value) {
   return (Number(value) || 0).toLocaleString('en-US');
 }
 
+// Two duel factors as the pages write them: to two decimals, or to as many more (up to four)
+// as it takes to tell them apart, so a lead never looks like a tie: 1.3145 and 1.3061 ->
+// "1.314" and "1.306". An exact tie stays at two decimals.
+export function factorPair(a, b) {
+  const x = Number(a) || 0;
+  const y = Number(b) || 0;
+  let digits = 2;
+  while (digits < 4 && x !== y && x.toFixed(digits) === y.toFixed(digits)) {
+    digits += 1;
+  }
+  return [x.toFixed(digits), y.toFixed(digits)];
+}
+
 // "1 point", "1,083 points": the score, never a count of days.
 export function formatPoints(value) {
   return `${formatCount(value)} ${Number(value) === 1 ? 'point' : 'points'}`;

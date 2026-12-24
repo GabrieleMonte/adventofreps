@@ -392,8 +392,10 @@ function moveText(move) {
   const [won, lost] = challengerWon
     ? [move.challenger_factor, move.opponent_factor]
     : [move.opponent_factor, move.challenger_factor];
+  // The feed has the factors to two decimals only: a win by less than that says so.
+  const close = factor(won) === factor(lost) ? ', by less than 0.01' : '';
   return `${move.winner} beat ${loser} in a duel: ${formatPoints(move.stake)}, `
-    + `${factor(won)} to ${factor(lost)}.`;
+    + `${factor(won)} to ${factor(lost)}${close}.`;
 }
 
 function moveItem(move) {
