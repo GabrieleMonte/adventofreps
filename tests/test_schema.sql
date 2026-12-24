@@ -4253,6 +4253,493 @@ begin
 end
 $$;
 
+-- -------------------------------------------------------------------------------------
+-- The memo (aor_memo_days, aor_memo_duels, filled by aor_freeze) never changes a result
+-- -------------------------------------------------------------------------------------
+-- Eight athletes in four zones, December 7 to 23, with duels on most days (those of the 23rd
+-- still on at the start), heists, wagers and special days. At every step below, everything the
+-- pages and the jobs read is compared with the same read without the memo (aor.memo 'off').
+
+-- The reads without the memo.
+create or replace function pg_temp.fresh_state(p_id uuid) returns jsonb
+language sql set aor.memo = 'off' as $$ select public.aor_participant_state(p_id) $$;
+
+create or replace function pg_temp.fresh_hints(p_token text) returns jsonb
+language sql set aor.memo = 'off' as $$ select public.my_hints(p_token) $$;
+
+create or replace function pg_temp.fresh_roster() returns jsonb
+language sql set aor.memo = 'off' as $$ select public.job_roster() $$;
+
+create or replace function pg_temp.fresh_tracker() returns jsonb
+language sql set aor.memo = 'off' as $$ select public.duel_tracker() $$;
+
+create or replace function pg_temp.fresh_records() returns jsonb
+language sql set aor.memo = 'off' as $$ select public.records() $$;
+
+-- One athlete's days and bonuses as aor_daily_parts, aor_daily, aor_bonus_on and
+-- aor_bonus_parts give them, and their big moves and wager.
+create or replace function pg_temp.memo_days(p_id uuid) returns jsonb
+language sql as $$
+  select jsonb_build_object(
+    'parts', (select jsonb_agg(to_jsonb(a) order by a.day) from public.aor_daily_parts(p_id) a),
+    'daily', (select jsonb_agg(to_jsonb(a) order by a.day) from public.aor_daily(p_id) a),
+    'bonus', (select jsonb_agg(jsonb_build_array(g.day::date,
+                                                 public.aor_bonus_on(p_id, g.day::date),
+                                                 public.aor_bonus_parts(p_id, g.day::date))
+                               order by g.day)
+              from generate_series(timestamp '2026-12-06', timestamp '2027-01-01',
+                                   interval '1 day') g (day)),
+    'moves', (select jsonb_agg(to_jsonb(m) order by m.day, m.kind, m.points)
+              from public.aor_move_points(p_id) m),
+    'wager', (select jsonb_agg(to_jsonb(w)) from public.aor_wager_outcome(p_id) w),
+    'base', public.aor_wager_base(p_id))
+$$;
+
+create or replace function pg_temp.fresh_days(p_id uuid) returns jsonb
+language sql set aor.memo = 'off' as $$ select pg_temp.memo_days(p_id) $$;
+
+-- Every duel's outcome.
+create or replace function pg_temp.memo_outcomes() returns jsonb
+language sql as $$
+  select jsonb_object_agg(d.id::text, to_jsonb(o))
+  from public.duels d left join lateral public.aor_duel_outcome(d.id) o on true
+$$;
+
+create or replace function pg_temp.fresh_outcomes() returns jsonb
+language sql set aor.memo = 'off' as $$ select pg_temp.memo_outcomes() $$;
+
+-- Compares the reads with and without the memo, after filling it (p_freeze), and returns how
+-- many memo rows the reads could use (over on the current clock): every score, place, day,
+-- bonus, big move, duel outcome, the leaderboard, the duel tracker and the records; with
+-- p_full also every athlete's state and hints, and the roster (slower: those add nothing the
+-- rest does not read, but they are what the pages get).
+create or replace function pg_temp.memo_check(p_label text, p_freeze boolean default true,
+                                              p_full boolean default false)
+returns integer
+language plpgsql as $$
+declare
+  r      record;
+  v_used integer;
+begin
+  if p_freeze then
+    perform public.aor_freeze();
+  end if;
+
+  create temp table if not exists memo_fresh_scores (id uuid, score integer);
+  truncate memo_fresh_scores;
+  insert into memo_fresh_scores select q.id, public.aor_score_fresh(q.id) from participants q;
+
+  for r in select q.id, q.token, q.display_name, q.created_at = (select min(x.created_at)
+                                                                 from participants x) as first
+           from participants q order by q.created_at loop
+    assert public.aor_score(r.id) = (select s.score from memo_fresh_scores s where s.id = r.id),
+      format('%s: score of %s', p_label, r.display_name);
+    assert not r.first or public.aor_rank(r.id) = public.aor_rank_fresh(r.id),
+      format('%s: rank of %s, afresh', p_label, r.display_name);
+    assert public.aor_rank(r.id) = 1 + (
+         select count(*) from memo_fresh_scores s
+         where s.score > (select x.score from memo_fresh_scores x where x.id = r.id)),
+      format('%s: rank of %s', p_label, r.display_name);
+    assert pg_temp.memo_days(r.id) = pg_temp.fresh_days(r.id),
+      format('%s: days, bonuses and moves of %s', p_label, r.display_name);
+    assert not p_full or public.aor_participant_state(r.id) = pg_temp.fresh_state(r.id),
+      format('%s: state of %s', p_label, r.display_name);
+    assert not p_full or public.my_hints(r.token) = pg_temp.fresh_hints(r.token),
+      format('%s: hints of %s', p_label, r.display_name);
+  end loop;
+
+  assert public.aor_leaderboard_build() = public.aor_leaderboard_build_fresh(),
+    format('%s: leaderboard', p_label);
+  assert not p_full or public.job_roster() = pg_temp.fresh_roster(),
+    format('%s: roster', p_label);
+  assert public.duel_tracker() = pg_temp.fresh_tracker(), format('%s: duel tracker', p_label);
+  assert public.records() = pg_temp.fresh_records(), format('%s: records', p_label);
+  assert pg_temp.memo_outcomes() is not distinct from pg_temp.fresh_outcomes(),
+    format('%s: duel outcomes', p_label);
+
+  select (select count(*) from aor_memo_days m where m.ends <= aor_now())
+       + (select count(*) from aor_memo_duels m where m.ends <= aor_now())
+  into v_used;
+
+  return v_used;
+end
+$$;
+
+-- Athlete n of the scenario.
+create or replace function pg_temp.memo_ath(p_n integer) returns uuid
+language sql as $$
+  select id from public.participants where email = 'memo' || p_n || '@example.com'
+$$;
+
+truncate public.participants cascade;
+delete from public.day_rules;
+update public.matchmaker_rounds set made_at = coalesce(made_at, now());
+select pg_temp.set_clock('2026-12-23 19:00');
+
+insert into public.day_rules (day, label, completion_bonus, double_activity, all_three_bonus)
+values ('2026-12-10', 'Tough day.', 50, null, 0),
+       ('2026-12-14', 'Push-ups score double.', 0, 'pushups', 0),
+       ('2026-12-18', 'All three.', 0, null, 100),
+       ('2026-12-22', 'Tough day.', 75, null, 0),
+       ('2026-12-23', 'Miles score double.', 0, 'miles', 40);
+
+insert into public.participants (email, display_name, created_at, first_day)
+select 'memo' || n || '@example.com', 'Memo ' || n,
+       timestamptz '2026-12-05 12:00-06' + n * interval '1 minute',
+       case when n = 8 then date '2026-12-08' else date '2026-12-07' end
+from generate_series(1, 8) n;
+
+-- Zones: 2 Eastern, 3 Pacific, 4 Italy, 5 Central until Eastern from December 15.
+insert into public.timezones (participant_id, effective_date, tz)
+values (pg_temp.memo_ath(2), '-infinity', 'America/New_York'),
+       (pg_temp.memo_ath(3), '-infinity', 'America/Los_Angeles'),
+       (pg_temp.memo_ath(4), '-infinity', 'Europe/Rome'),
+       (pg_temp.memo_ath(5), '2026-12-15', 'America/New_York');
+
+insert into public.commitments (participant_id, effective_date, miles, pushups, situps)
+select pg_temp.memo_ath(n), '2026-12-07',
+       case when n % 3 <> 0 then (1 + n % 3)::numeric end,
+       case when n % 2 = 0 then 40 + 10 * (n % 3) end,
+       case when n % 3 <> 1 or n = 1 then 60 + 20 * (n % 4) end
+from generate_series(1, 8) n;
+
+insert into public.commitments (participant_id, effective_date, miles, pushups, situps)
+values (pg_temp.memo_ath(6), '2026-12-16', 3, 60, 100);
+
+-- Work on every day but a few (n + day divisible by 7), less of it today; check-ins on the
+-- days that reach every target, in the evening.
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select pg_temp.memo_ath(n), d::date,
+       round(((n * 7 + extract(day from d)::integer * 3) % 25) / 5.0 + 0.5, 1)
+         / case when d::date = '2026-12-23' then 2 else 1 end,
+       ((n * 31 + extract(day from d)::integer * 17) % 150 + 20)
+         / case when d::date = '2026-12-23' then 2 else 1 end,
+       ((n * 43 + extract(day from d)::integer * 29) % 250 + 40)
+         / case when d::date = '2026-12-23' then 2 else 1 end
+from generate_series(1, 8) n
+cross join generate_series(timestamp '2026-12-07', timestamp '2026-12-23', interval '1 day') d
+where (n + extract(day from d)::integer) % 7 <> 0 and not (n = 8 and d::date = '2026-12-07');
+
+insert into public.checkins (participant_id, day, logged_at, photo_path)
+select g.participant_id, g.day,
+       (g.day + time '20:00')::timestamp at time zone public.aor_zone(g.participant_id, g.day),
+       case when extract(day from g.day)::integer % 2 = 0
+            then g.day::text || '/' || gen_random_uuid() || '.jpg' end
+from public.progress g
+cross join lateral (
+  select m.miles, m.pushups, m.situps from public.commitments m
+  where m.participant_id = g.participant_id and m.effective_date <= g.day
+  order by m.effective_date desc limit 1) c
+where g.day < '2026-12-23'
+  and (c.miles is null or g.miles >= c.miles) and (c.pushups is null or g.pushups >= c.pushups)
+  and (c.situps is null or g.situps >= c.situps);
+
+-- The log of each day from December 18: each total in three steps, 7:00, 11:00 and 15:00 on
+-- the athlete's clock (only those before now).
+insert into public.progress_log (participant_id, day, at, activity, amount, total)
+select g.participant_id, g.day, x.at, v.activity, v.total * s.share, v.total * s.upto
+from public.progress g
+cross join lateral (values ('miles', g.miles), ('pushups', g.pushups::numeric),
+                           ('situps', g.situps::numeric)) v (activity, total)
+cross join (values (1, 0.25, 0.25), (2, 0.25, 0.5), (3, 0.5, 1.0)) s (k, share, upto)
+cross join lateral (
+  select (g.day + time '03:00' + s.k * interval '4 hours')::timestamp
+           at time zone public.aor_zone(g.participant_id, g.day) as at) x
+where g.day >= '2026-12-18' and x.at < public.aor_now();
+
+-- Duels: athlete challenges on the 15th, 17th, 20th and 22nd; the Matchmaker's four pairs
+-- on the 19th, 21st and 23rd (still on); and some that were never accepted.
+insert into public.duels (challenger_id, opponent_id, day, stake, status, source,
+                          challenger_yes_at, opponent_yes_at, created_at, responded_at)
+select pg_temp.memo_ath(x.c), pg_temp.memo_ath(x.o), x.day, x.stake, x.status, x.source,
+       case when x.source = 'matchmaker' then timestamptz '2026-12-01' end,
+       case when x.source = 'matchmaker' then timestamptz '2026-12-01' end,
+       (x.day - 3)::timestamp at time zone 'America/Chicago',
+       (x.day - 2)::timestamp at time zone 'America/Chicago'
+from (values
+  (date '2026-12-15', 1, 2, 100, 'accepted', 'athlete'),
+  (date '2026-12-17', 3, 4, 200, 'accepted', 'athlete'),
+  (date '2026-12-19', 1, 2, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-19', 3, 4, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-19', 5, 6, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-19', 7, 8, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-20', 1, 5, 200, 'accepted', 'athlete'),
+  (date '2026-12-21', 1, 3, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-21', 2, 4, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-21', 5, 7, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-21', 6, 8, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-22', 2, 6, 100, 'accepted', 'athlete'),
+  (date '2026-12-23', 1, 4, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-23', 2, 3, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-23', 5, 8, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-23', 6, 7, 300, 'accepted', 'matchmaker'),
+  (date '2026-12-16', 5, 6, 100, 'declined', 'athlete'),
+  (date '2026-12-26', 7, 1, 100, 'pending', 'athlete')) x (day, c, o, stake, status, source);
+
+insert into public.heists (thief_id, victim_id, day, amount, created_at)
+select pg_temp.memo_ath(x.t), pg_temp.memo_ath(x.v), x.day, x.amount,
+       (x.day + time '21:00')::timestamp at time zone 'America/Chicago'
+from (values (1, 2, date '2026-12-10', 150), (3, 4, date '2026-12-14', 220),
+             (5, 6, date '2026-12-18', 260), (7, 1, date '2026-12-21', 300))
+     x (t, v, day, amount);
+
+insert into public.wagers (participant_id, times, goal_miles, goal_pushups, goal_situps)
+select c.participant_id, 2, 2 * c.miles, 2 * c.pushups, 2 * c.situps
+from public.commitments c
+where c.effective_date = '2026-12-07'
+  and c.participant_id in (pg_temp.memo_ath(1), pg_temp.memo_ath(2), pg_temp.memo_ath(4),
+                           pg_temp.memo_ath(6));
+
+-- Every table the memo is worked out from has the triggers that empty it, the memo is out of
+-- reach of the public key, and so are the functions that fill it.
+do $$
+begin
+  assert (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+          where t.tgname = 'aor_memo_forget'
+            and c.relname in ('progress', 'progress_log', 'checkins', 'commitments',
+                              'timezones', 'duels', 'participants')) = 7, 'row triggers';
+  assert (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid
+          where t.tgname = 'aor_memo_forget_all') = 9, 'statement triggers';
+  assert not has_table_privilege('anon', 'public.aor_memo_days', 'select')
+     and not has_table_privilege('anon', 'public.aor_memo_duels', 'insert')
+     and not has_function_privilege('anon', 'public.aor_freeze()', 'execute')
+     and not has_function_privilege('anon', 'public.aor_score_fresh(uuid)', 'execute'),
+    'the memo is internal';
+end
+$$;
+
+-- December 23, 7:00 PM Central: days and duels that are over go into the memo. Athlete 4
+-- (Italy) is already past midnight, and so is their duel of the 23rd (it ended at midnight in
+-- Italy, 5:00 PM Central); the other three duels of the day are still on.
+do $$
+declare
+  v_added integer;
+begin
+  assert (select count(*) from aor_memo_days) = 0, 'nothing yet';
+  v_added := public.aor_freeze();
+  assert (select count(*) from aor_memo_duels) = 13, '12 duels before the 23rd, 1 on it';
+  assert (select count(*) from aor_memo_days) = 8 * 16 + 1, 'December 7 to 22, and 23 in Italy';
+  assert v_added = 8 * 16 + 1 + 13, 'what was added';
+  assert not (select present from aor_memo_days
+              where participant_id = pg_temp.memo_ath(8) and day = '2026-12-07'),
+    'athlete 8 started on the 8th: nothing on the 7th';
+  assert public.aor_freeze() = 0, 'nothing more to add';
+  assert pg_temp.memo_check('December 23, evening', true, true) = 8 * 16 + 1 + 13,
+    'all of it is read';
+end
+$$;
+
+-- The clock goes back to December 20, noon, with the memo of the 23rd kept (its trigger on the
+-- config set aside): the rows of days and duels that are not over on that clock are not read.
+alter table public.config disable trigger aor_memo_forget_all;
+select pg_temp.set_clock('2026-12-20 12:00');
+do $$
+begin
+  assert (select count(*) from aor_memo_days where ends > aor_now()) > 0
+     and (select count(*) from aor_memo_duels where ends > aor_now()) > 0, 'rows from later';
+  assert pg_temp.memo_check('December 20 with the memo of the 23rd', false, true) > 0, 'read';
+  assert pg_temp.memo_check('December 20, filled again') > 0, 'read';
+  assert exists (select 1 from aor_duel_outcome(
+                   (select id from duels where day = '2026-12-21' limit 1)) o
+                 where not o.is_over), 'a duel of the 21st is not over on the 20th';
+end
+$$;
+alter table public.config enable trigger aor_memo_forget_all;
+
+-- Any change to the config empties the memo.
+select pg_temp.set_clock('2026-12-23 19:00');
+do $$
+begin
+  assert (select count(*) from aor_memo_days) + (select count(*) from aor_memo_duels) = 0,
+    'emptied by the clock';
+  assert pg_temp.memo_check('December 23, again') = 8 * 16 + 1 + 13, 'filled again';
+end
+$$;
+
+-- A make-up entry on a past day (December 12 of athlete 3, a day they missed, and a check-in
+-- for it): their rows from that day on go, and nobody else's.
+do $$
+declare
+  v_3     uuid := pg_temp.memo_ath(3);
+  v_other integer := (select count(*) from aor_memo_days where participant_id <> v_3);
+begin
+  assert not exists (select 1 from checkins where participant_id = v_3 and day = '2026-12-11');
+  insert into progress (participant_id, day, miles, pushups, situps)
+  values (v_3, '2026-12-11', 5, 0, 300)
+  on conflict (participant_id, day) do update set miles = 5, situps = 300;
+  insert into checkins (participant_id, day, logged_at)
+  values (v_3, '2026-12-11', aor_now());
+
+  assert not exists (select 1 from aor_memo_days where participant_id = v_3
+                     and day >= '2026-12-11'), 'from the 11th on';
+  assert (select count(*) from aor_memo_days where participant_id = v_3) = 4, '7 to 10 stay';
+  assert (select count(*) from aor_memo_days where participant_id <> v_3) = v_other, 'others';
+  assert not exists (select 1 from aor_memo_duels where v_3 in (challenger_id, opponent_id)),
+    'their duels (all after the 11th)';
+  perform pg_temp.memo_check('after a make-up entry, before filling', false, true);
+  perform pg_temp.memo_check('after a make-up entry');
+  assert (select count(*) from aor_memo_days where participant_id = v_3) = 16, 'filled again';
+end
+$$;
+
+-- A duel of the 23rd ends: not in the memo before its end, nor in the 5 minutes after it;
+-- then it is.
+do $$
+declare
+  v_duel duels := (select d from duels d where d.day = '2026-12-23' and d.status = 'accepted'
+                   order by (select w.ends from aor_duel_span(d) w) limit 1);
+  v_ends timestamptz := (select w.ends from aor_duel_span(v_duel) w);
+begin
+  perform pg_temp.set_clock((v_ends - interval '1 minute') at time zone 'America/Chicago');
+  perform pg_temp.memo_check('a minute before a duel ends');
+  assert not exists (select 1 from aor_memo_duels where duel_id = v_duel.id), 'not yet';
+  perform pg_temp.set_clock((v_ends + interval '2 minutes') at time zone 'America/Chicago');
+  perform pg_temp.memo_check('two minutes after');
+  assert not exists (select 1 from aor_memo_duels where duel_id = v_duel.id), 'not yet either';
+  perform pg_temp.set_clock((v_ends + interval '10 minutes') at time zone 'America/Chicago');
+  perform pg_temp.memo_check('ten minutes after');
+  assert exists (select 1 from aor_memo_duels where duel_id = v_duel.id), 'now it is';
+end
+$$;
+
+-- December 24, 9:00 AM: every duel of the 23rd is over and in the memo.
+select pg_temp.set_clock('2026-12-24 09:00');
+do $$
+begin
+  perform pg_temp.memo_check('December 24, morning');
+  assert (select count(*) from aor_memo_duels) = 16, 'all 16 duels';
+  assert (select count(*) from aor_memo_days) = 8 * 17, 'December 7 to 23';
+end
+$$;
+
+-- A heist moves points; the memo does not hold them.
+insert into public.heists (thief_id, victim_id, day, amount, created_at)
+values (pg_temp.memo_ath(2), pg_temp.memo_ath(5), '2026-12-24', 333, now());
+do $$ begin perform pg_temp.memo_check('after a heist', false); end $$;
+
+-- Every other change that the memo depends on empties what it touches.
+do $$
+declare
+  v_1 uuid := pg_temp.memo_ath(1);
+  v_2 uuid := pg_temp.memo_ath(2);
+  v_5 uuid := pg_temp.memo_ath(5);
+  v_6 uuid := pg_temp.memo_ath(6);
+  v_8 uuid := pg_temp.memo_ath(8);
+begin
+  -- A commitment changes the targets of the athlete's duels.
+  insert into commitments (participant_id, effective_date, miles, pushups, situps)
+  values (v_2, '2026-12-18', 4, 80, null);
+  assert not exists (select 1 from aor_memo_duels where v_2 in (challenger_id, opponent_id));
+  assert (select count(*) from aor_memo_duels) = 16 - 5, 'only theirs';
+  perform pg_temp.memo_check('after a new commitment');
+
+  -- A zone changes when the athlete's days and duels end.
+  insert into timezones (participant_id, effective_date, tz)
+  values (v_6, '2026-12-21', 'America/Denver');
+  assert not exists (select 1 from aor_memo_days where participant_id = v_6);
+  assert not exists (select 1 from aor_memo_duels where v_6 in (challenger_id, opponent_id));
+  perform pg_temp.memo_check('after a zone change');
+
+  -- A special day changes everyone's days.
+  update day_rules set completion_bonus = 90 where day = '2026-12-10';
+  assert not exists (select 1 from aor_memo_days), 'all days';
+  perform pg_temp.memo_check('after a special day changed');
+
+  -- A past duel undone: it, and the later duels of both sides (their targets), go.
+  update duels set status = 'cancelled'
+  where day = '2026-12-19' and challenger_id = v_1 and opponent_id = v_2;
+  assert not exists (select 1 from aor_memo_duels
+                     where (v_1 in (challenger_id, opponent_id)
+                            or v_2 in (challenger_id, opponent_id))
+                       and day >= '2026-12-19');
+  assert exists (select 1 from aor_memo_duels where day = '2026-12-15'), 'the 15th stays';
+  perform pg_temp.memo_check('after a past duel was cancelled');
+
+  -- A step of the log of a duel day.
+  delete from progress_log where participant_id = v_5 and day = '2026-12-21'
+    and activity = 'situps' and at = (select max(at) from progress_log
+                                      where participant_id = v_5 and day = '2026-12-21');
+  assert not exists (select 1 from aor_memo_duels where v_5 in (challenger_id, opponent_id)
+                     and day >= '2026-12-21');
+  assert exists (select 1 from aor_memo_duels where v_5 in (challenger_id, opponent_id)
+                 and day < '2026-12-21'), 'earlier duels stay';
+  perform pg_temp.memo_check('after a change to a duel day''s log');
+
+  -- An athlete leaves.
+  delete from participants where id = v_8;
+  assert not exists (select 1 from aor_memo_days where participant_id = v_8);
+  assert not exists (select 1 from aor_memo_duels where v_8 in (challenger_id, opponent_id));
+  perform pg_temp.memo_check('after an athlete left');
+end
+$$;
+
+-- January 1: the wagers are settled. Athlete 1 reached the goals on December 31, with a
+-- photo; the other wagers were lost.
+insert into public.progress (participant_id, day, miles, pushups, situps)
+select w.participant_id, '2026-12-31', coalesce(w.goal_miles, 0), coalesce(w.goal_pushups, 0),
+       coalesce(w.goal_situps, 0)
+from public.wagers w where w.participant_id = pg_temp.memo_ath(1);
+insert into public.checkins (participant_id, day, logged_at, photo_path)
+values (pg_temp.memo_ath(1), '2026-12-31', now(),
+        '2026-12-31/' || gen_random_uuid() || '.jpg');
+select pg_temp.set_clock('2027-01-01 12:00');
+do $$
+begin
+  assert pg_temp.memo_check('January 1', true, true) > 0;
+  assert exists (select 1 from aor_move_points(pg_temp.memo_ath(1)) where kind = 'wager'
+                 and points > 0), 'a wager won';
+  assert exists (select 1 from aor_move_points(pg_temp.memo_ath(2)) where kind = 'wager'
+                 and points < 0), 'a wager lost';
+  assert (select count(*) from aor_memo_days) = 7 * 25, 'every day of everyone left';
+end
+$$;
+
+-- Nothing is added outside read committed, or with the memo off; adding twice adds nothing.
+truncate public.aor_memo_days, public.aor_memo_duels;
+begin isolation level repeatable read;
+do $$ begin assert public.aor_freeze() = 0, 'not under repeatable read'; end $$;
+commit;
+do $$
+begin
+  perform set_config('aor.memo', 'off', true);
+  assert public.aor_freeze() = 0, 'not with the memo off';
+  perform set_config('aor.memo', 'on', true);
+  assert public.aor_freeze() > 0 and public.aor_freeze() = 0, 'once';
+end
+$$;
+
+-- The leaderboard, the state and the roster fill it as they are read.
+truncate public.aor_memo_days, public.aor_memo_duels;
+delete from public.board_cache;
+do $$
+begin
+  perform leaderboard();
+  assert (select count(*) from aor_memo_days) = 7 * 25, 'by the leaderboard';
+end
+$$;
+truncate public.aor_memo_days, public.aor_memo_duels;
+do $$
+begin
+  perform get_me(pg_temp.token_of('memo1@example.com'));
+  assert (select count(*) from aor_memo_duels) > 0, 'by get_me';
+end
+$$;
+truncate public.aor_memo_days, public.aor_memo_duels;
+do $$
+begin
+  perform job_roster();
+  assert (select count(*) from aor_memo_duels) > 0, 'by job_roster';
+end
+$$;
+
+truncate public.participants cascade;
+do $$
+begin
+  assert (select count(*) from aor_memo_days) + (select count(*) from aor_memo_duels) = 0,
+    'emptied with the athletes';
+end
+$$;
+
 delete from public.day_rules;
 
 update public.config set clock_offset = interval '0';
