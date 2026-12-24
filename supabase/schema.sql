@@ -1388,6 +1388,215 @@ as $$
 $$;
 
 -- -------------------------------------------------------------------------------------
+-- "To pass": how the athlete moves up the leaderboard as things stand, on the check-in
+-- page. Built from today's points exactly as the leaderboard counts them (aor_daily_parts):
+-- today's theme doubling and all-three bonus, and the streak and tough-day bonuses that
+-- completing today would add. Only today's rule is used (aor_rule_json of today, which the
+-- pages already show). Scoring is unchanged: these only read.
+-- -------------------------------------------------------------------------------------
+
+-- Today's points (work and bonus) if today's totals were p_miles, p_pushups, p_situps, as
+-- aor_daily_parts counts them. p_rule: today's rule (aor_rule_json) or null; p_t_*: today's
+-- targets (null for an activity that is not chosen); p_completion: the streak and tough-day
+-- bonus of a completed today, counted when p_done (today is logged) or when the totals
+-- reach every target, as log_progress then logs the day.
+create or replace function public.aor_pass_points(
+  p_rule jsonb, p_completion integer, p_done boolean,
+  p_t_miles numeric, p_t_pushups integer, p_t_situps integer,
+  p_miles numeric, p_pushups integer, p_situps integer
+)
+returns integer
+language sql immutable
+as $$
+  select aor_activity_score('miles', p_miles)
+           * case when p_rule->>'double_activity' = 'miles' then 2 else 1 end
+       + aor_activity_score('pushups', p_pushups)
+           * case when p_rule->>'double_activity' = 'pushups' then 2 else 1 end
+       + aor_activity_score('situps', p_situps)
+           * case when p_rule->>'double_activity' = 'situps' then 2 else 1 end
+       + case when coalesce((p_rule->>'all_three_bonus')::integer, 0) > 0 and p_miles >= 1
+                   and p_pushups >= 25 and p_situps >= 50
+              then (p_rule->>'all_three_bonus')::integer else 0 end
+       + case when p_done or ((p_t_miles is null or p_miles >= p_t_miles)
+                              and (p_t_pushups is null or p_pushups >= p_t_pushups)
+                              and (p_t_situps is null or p_situps >= p_t_situps))
+              then coalesce(p_completion, 0) else 0 end
+$$;
+
+-- The least amount of one activity to add to today's totals so that today's points
+-- (aor_pass_points, same arguments) reach p_points: at least one step (0.1 mile or 1 rep),
+-- at most p_max. Found by halving, as the points never drop when an amount grows. Null when
+-- even p_max is not enough.
+create or replace function public.aor_pass_least(
+  p_activity text, p_rule jsonb, p_completion integer, p_done boolean,
+  p_t_miles numeric, p_t_pushups integer, p_t_situps integer,
+  p_miles numeric, p_pushups integer, p_situps integer, p_points integer, p_max numeric
+)
+returns numeric
+language plpgsql immutable
+as $$
+declare
+  v_scale integer := case when p_activity = 'miles' then 10 else 1 end;
+  v_low   integer := 0;                                     -- steps known not to be enough
+  v_high  integer := floor(greatest(p_max, 0) * v_scale);   -- steps known to be enough
+  v_mid   integer;
+  v_add   numeric;
+begin
+  if v_high < 1 then
+    return null;
+  end if;
+
+  v_add := v_high::numeric / v_scale;
+  if aor_pass_points(p_rule, p_completion, p_done, p_t_miles, p_t_pushups, p_t_situps,
+       p_miles + case when p_activity = 'miles' then v_add else 0 end,
+       p_pushups + case when p_activity = 'pushups' then v_add::integer else 0 end,
+       p_situps + case when p_activity = 'situps' then v_add::integer else 0 end) < p_points
+  then
+    return null;
+  end if;
+
+  while v_high - v_low > 1 loop
+    v_mid := (v_low + v_high) / 2;
+    v_add := v_mid::numeric / v_scale;
+    if aor_pass_points(p_rule, p_completion, p_done, p_t_miles, p_t_pushups, p_t_situps,
+         p_miles + case when p_activity = 'miles' then v_add else 0 end,
+         p_pushups + case when p_activity = 'pushups' then v_add::integer else 0 end,
+         p_situps + case when p_activity = 'situps' then v_add::integer else 0 end) >= p_points
+    then
+      v_high := v_mid;
+    else
+      v_low := v_mid;
+    end if;
+  end loop;
+
+  return case when v_scale = 10 then round(v_high::numeric / v_scale, 1) else v_high end;
+end
+$$;
+
+-- How the athlete moves up, as things stand: only while the challenge is on by their own
+-- clock (aor_local_phase 'during'), else null; null too when nobody else is on the board.
+-- Scores are the leaderboard totals worked out afresh (aor_score, as rank and score in the
+-- athlete's state), so the numbers match the place shown above them.
+--   rank, score: the athlete's place and total
+--   ahead: up to two athletes with as many points or more, nearest first, each {name,
+--          public_id, score, need (the points that put the athlete strictly above them),
+--          miles, pushups, situps (the least of each, alone and added today, that brings
+--          need; null when a day cannot hold it: 30 miles, 2,000 reps)}; [] when first
+--   lead:  when first, {name, public_id, score, by} of the runner-up, else null
+--   per_extra: the points that 1 more mile, 50 more push-ups and 50 more sit-ups would add
+--          today (null when the day cannot hold them)
+-- Read through aor_participant_state, so only the athlete with the token sees it.
+create or replace function public.aor_pass(p_id uuid)
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_today      date := aor_local_today(p_id);
+  v_rule       jsonb;
+  v_cur        commitments;
+  v_done       progress;
+  v_logged     boolean;
+  v_completion integer;      -- streak and tough-day bonus of a completed today
+  v_miles      numeric;
+  v_pushups    integer;
+  v_situps     integer;
+  v_before     integer;      -- today's points as the leaderboard counts them now
+  v_score      integer;
+  v_board      jsonb;        -- everyone else, [{name, public_id, score}]
+  v_ahead      jsonb := '[]';
+  v_lead       jsonb;
+  v_need       integer;
+  r            jsonb;
+begin
+  if aor_local_phase(p_id) <> 'during' then
+    return null;
+  end if;
+
+  v_rule := aor_rule_json(v_today);
+
+  select * into v_cur from commitments
+  where participant_id = p_id and effective_date <= v_today
+  order by effective_date desc limit 1;
+
+  select * into v_done from progress where participant_id = p_id and day = v_today;
+
+  v_logged := exists (select 1 from checkins where participant_id = p_id and day = v_today);
+  v_miles := coalesce(v_done.miles, 0);
+  v_pushups := coalesce(v_done.pushups, 0);
+  v_situps := coalesce(v_done.situps, 0);
+
+  -- Logged: the streak and tough-day bonus already earned today. Not yet: what completing
+  -- today would add, the run so far plus today, and today's tough-day bonus.
+  if v_logged then
+    select (b->>'streak')::integer + (b->>'tough_day')::integer into v_completion
+    from aor_bonus_parts(p_id, v_today) b;
+  else
+    v_completion := aor_milestone_bonus(aor_streak(p_id) + 1)
+                    + coalesce((v_rule->>'completion_bonus')::integer, 0);
+  end if;
+
+  v_before := aor_rule_work(v_today, v_miles, v_pushups, v_situps) + aor_bonus_on(p_id, v_today);
+
+  -- ---- The board, afresh ----
+  v_score := aor_score(p_id);
+
+  select coalesce(jsonb_agg(jsonb_build_object(
+           'name', q.display_name, 'public_id', q.public_id, 'score', s.score)
+           order by s.score, lower(q.display_name)), '[]')
+  into v_board
+  from participants q
+  cross join lateral (select aor_score(q.id) as score) s
+  where q.id <> p_id;
+
+  if jsonb_array_length(v_board) = 0 then
+    return null;
+  end if;
+
+  -- ---- Ahead: the nearest two with as many points or more ----
+  for r in
+    select x from jsonb_array_elements(v_board) with ordinality as e (x, n)
+    where (x->>'score')::integer >= v_score
+    order by e.n limit 2
+  loop
+    v_need := (r->>'score')::integer - v_score + 1;
+    v_ahead := v_ahead || jsonb_build_array(r || jsonb_build_object(
+      'need', v_need,
+      'miles', aor_pass_least('miles', v_rule, v_completion, v_logged, v_cur.miles,
+                 v_cur.pushups, v_cur.situps, v_miles, v_pushups, v_situps,
+                 v_before + v_need, 30 - v_miles),
+      'pushups', aor_pass_least('pushups', v_rule, v_completion, v_logged, v_cur.miles,
+                   v_cur.pushups, v_cur.situps, v_miles, v_pushups, v_situps,
+                   v_before + v_need, 2000 - v_pushups),
+      'situps', aor_pass_least('situps', v_rule, v_completion, v_logged, v_cur.miles,
+                  v_cur.pushups, v_cur.situps, v_miles, v_pushups, v_situps,
+                  v_before + v_need, 2000 - v_situps)));
+  end loop;
+
+  -- ---- First: the runner-up, the last of the board ----
+  if jsonb_array_length(v_ahead) = 0 then
+    r := v_board->-1;
+    v_lead := r || jsonb_build_object('by', v_score - (r->>'score')::integer);
+  end if;
+
+  return jsonb_build_object(
+    'rank', 1 + (select count(*)::integer from jsonb_array_elements(v_board) x
+                 where (x->>'score')::integer > v_score),
+    'score', v_score,
+    'ahead', v_ahead,
+    'lead', v_lead,
+    'per_extra', jsonb_build_object(
+      'miles', case when v_miles + 1 <= 30 then aor_pass_points(v_rule, v_completion, v_logged,
+        v_cur.miles, v_cur.pushups, v_cur.situps, v_miles + 1, v_pushups, v_situps) - v_before end,
+      'pushups', case when v_pushups + 50 <= 2000 then aor_pass_points(v_rule, v_completion,
+        v_logged, v_cur.miles, v_cur.pushups, v_cur.situps, v_miles, v_pushups + 50, v_situps)
+        - v_before end,
+      'situps', case when v_situps + 50 <= 2000 then aor_pass_points(v_rule, v_completion,
+        v_logged, v_cur.miles, v_cur.pushups, v_cur.situps, v_miles, v_pushups, v_situps + 50)
+        - v_before end));
+end
+$$;
+
+-- -------------------------------------------------------------------------------------
 -- The Matchmaker: duels proposed to pairs of athletes on the days of matchmaker_rounds. A
 -- fixed formula, the same for everyone: nobody picks the pairs.
 -- -------------------------------------------------------------------------------------
@@ -1920,7 +2129,7 @@ $$;
 
 -- Everything the check-in page needs to know about one athlete. The day, the phase, the
 -- time left, the check-in and the progress are on the athlete's own clock. The big moves
--- are in aor_moves_state.
+-- are in aor_moves_state; pass is how to move up the leaderboard (aor_pass).
 create or replace function public.aor_participant_state(p_id uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -2013,6 +2222,7 @@ begin
     'points', jsonb_array_length(v_days),
     'streak', aor_streak(p_id),
     'rank', aor_rank(p_id),
+    'pass', aor_pass(p_id),
     'days_done', v_days,
     'days_missed', v_missed,
     'has_pin', v_p.pin_hash is not null,
@@ -3802,6 +4012,11 @@ revoke all on function
   public.aor_duel_plan_from(numeric, integer, integer, numeric, integer, integer, integer,
                             integer, integer),
   public.aor_duel_plan(duels, uuid),
+  public.aor_pass_points(jsonb, integer, boolean, numeric, integer, integer, numeric, integer,
+                         integer),
+  public.aor_pass_least(text, jsonb, integer, boolean, numeric, integer, integer, numeric,
+                        integer, integer, integer, numeric),
+  public.aor_pass(uuid),
   public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),
   public.aor_wager_stake(integer, integer), public.aor_wager_base(uuid),
   public.aor_amounts_json(numeric, integer, integer), public.aor_wager_outcome(uuid),
