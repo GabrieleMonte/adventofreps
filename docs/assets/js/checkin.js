@@ -12,8 +12,9 @@ import {
   searchSongs, songStrip, stopSong,
 } from './songs.js';
 import {
-  ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatCount, formatPoints,
-  formatTimeLeft, formatValue, ordinal, plural, writeSummary, zoneOf, zoneTime,
+  ACTIVITIES, ICONS, ZONES, buildCalendar, buildPicker, chosen, describe, el, formatAmount,
+  formatCount, formatPoints, formatTimeLeft, formatValue, ordinal, plural, unitFor, writeSummary,
+  zoneOf, zoneTime,
 } from './ui.js';
 
 const PHOTO_MAX_SIDE = 1400;     // px, longest side after shrinking
@@ -127,6 +128,7 @@ function render({ celebrate = false } = {}) {
   fillTargets(s.commitment);
   renderRule();
   renderProgress();
+  renderPass();
 
   if (s.status === 'finished') {
     celebrate = renderFinished() && !celebrated;
@@ -271,6 +273,63 @@ function renderRule() {
   for (const node of document.querySelectorAll('[data-rule]')) {
     node.textContent = rule ? rule.label : '';
     node.hidden = !rule;
+  }
+}
+
+// "1.7 miles", "46 push-ups": an amount of one activity, kept on one line, and what it adds
+// when `points` is given ("50 push-ups +148").
+function passAmount(key, value, points = null) {
+  const activity = ACTIVITIES.find((a) => a.key === key);
+  const text = `${key === 'miles' ? formatAmount(value) : formatCount(value)} `
+    + unitFor(activity, value) + (points === null ? '' : ` +${formatCount(points)}`);
+  return el('span', { class: 'pass-amount' }, text);
+}
+
+// Nodes joined as words: "a, b or c" (or "a, b, c" with last ', ').
+function passJoin(nodes, last) {
+  return nodes.flatMap((node, i) => {
+    if (i === 0) {
+      return [node];
+    }
+    return [i === nodes.length - 1 ? last : ', ', node];
+  });
+}
+
+// How to move up the leaderboard as things stand (aor_pass), under today's progress:
+// "You are 5th. 42 points to pass Sherry: 46 push-ups, 0.9 miles or 120 sit-ups today.
+// Then 130 to pass Gab." or, when first, "You lead Sherry by 120 points." with what more of
+// each adds today. Hidden outside the challenge, and when an older database sends no pass.
+function renderPass() {
+  const s = state;
+  const p = s.pass;
+  const ok = p && typeof p === 'object' && Array.isArray(p.ahead) && s.status === 'active'
+    && s.phase === 'during' && (p.ahead.length > 0 || p.lead);
+  const rows = [];
+
+  if (ok && p.ahead.length > 0) {
+    const [next, then] = p.ahead;
+    const options = ['miles', 'pushups', 'situps']
+      .filter((key) => next[key] != null)
+      .map((key) => passAmount(key, next[key]));
+    rows.push(el('p', {}, `You are ${ordinal(p.rank)}. `,
+      el('b', {}, formatPoints(next.need)), ` to pass ${next.name}`,
+      ...(options.length ? [': ', ...passJoin(options, ' or '), ' today.'] : ['.']),
+      then ? ` Then ${formatCount(then.need)} to pass ${then.name}.` : ''));
+    rows.push(el('p', { class: 'pass-note' }, `As things stand: ${next.name} can log too.`));
+  } else if (ok) {
+    const extras = [['miles', 1], ['pushups', 50], ['situps', 50]]
+      .filter(([key]) => p.per_extra && p.per_extra[key] != null)
+      .map(([key, amount]) => passAmount(key, amount, p.per_extra[key]));
+    rows.push(el('p', {}, `You lead ${p.lead.name} by `, el('b', {}, formatPoints(p.lead.by)),
+      '.', ...(extras.length ? [' More today adds to it: ', ...passJoin(extras, ', '), '.'] : [])));
+    rows.push(el('p', { class: 'pass-note' }, `As things stand: ${p.lead.name} can log too.`));
+  }
+
+  for (const id of ['todo-pass', 'done-pass']) {
+    if ($(id)) {                      // a page cached from before has neither
+      $(id).replaceChildren(...rows.map((row) => row.cloneNode(true)));
+      $(id).hidden = rows.length === 0;
+    }
   }
 }
 

@@ -4056,6 +4056,189 @@ begin
 end
 $$;
 
+-- =====================================================================================
+-- "To pass": how to move up the leaderboard as things stand (aor_pass, in the state)
+-- =====================================================================================
+
+truncate public.participants cascade;
+delete from public.day_rules;
+select pg_temp.set_clock('2026-12-07 08:00');
+select sign_up('ann@example.com', 'Ann', null, 50, null, null, 'America/Chicago') is null;
+select sign_up('ben@example.com', 'Ben', 2, null, null, null, 'America/Chicago') is null;
+select sign_up('cal@example.com', 'Cal', null, null, 100, null, 'America/Chicago') is null;
+select sign_up('dot@example.com', 'Dot', 1, null, null, null, 'America/Chicago') is null;
+select sign_up('eve@example.com', 'Eve', 3, null, null, null, 'America/Chicago') is null;
+
+-- December 8 to 11: Ann and Dot log every day (4 in a row), Ben twice, Cal three times.
+-- Ann 4 x 74 = 296, Ben 2 x 228 = 456, Cal 3 x 136 = 408, Dot 4 x 100 = 400.
+do $$
+declare
+  d integer;
+begin
+  for d in 8..11 loop
+    perform pg_temp.set_clock(make_timestamp(2026, 12, d, 12, 0, 0));
+    perform log_progress(pg_temp.token_of('ann@example.com'), 'pushups', 50);
+    perform log_progress(pg_temp.token_of('dot@example.com'), 'miles', 1);
+    if d <= 9 then
+      perform log_progress(pg_temp.token_of('ben@example.com'), 'miles', 3);
+    end if;
+    if d <= 10 then
+      perform log_progress(pg_temp.token_of('cal@example.com'), 'situps', 300);
+    end if;
+  end loop;
+end
+$$;
+
+-- December 12, noon: Eve has 1 mile and 25 push-ups so far today (100 + 44 = 144).
+select pg_temp.set_clock('2026-12-12 12:00');
+select log_progress(pg_temp.token_of('eve@example.com'), 'miles', 1) is not null;
+select log_progress(pg_temp.token_of('eve@example.com'), 'pushups', 25) is not null;
+
+-- Every option in an athlete's pass, logged today, puts them strictly above the athlete it
+-- names, and one step less does not. Returns how many options were checked.
+create or replace function pg_temp.check_pass(p_email text) returns integer
+language plpgsql as $$
+declare
+  v_token text := pg_temp.token_of(p_email);
+  v_me    uuid := (select id from participants where email = p_email);
+  v_pass  jsonb := get_me(pg_temp.token_of(p_email))->'pass';
+  v_them  uuid;
+  v_step  numeric;
+  v_n     integer := 0;
+  a       jsonb;
+  k       text;
+begin
+  for a in select x from jsonb_array_elements(v_pass->'ahead') x loop
+    v_them := (select id from participants where public_id::text = a->>'public_id');
+    assert (a->>'score')::int = aor_score(v_them)
+      and (a->>'need')::int = aor_score(v_them) - aor_score(v_me) + 1, a::text;
+    foreach k in array array['miles', 'pushups', 'situps'] loop
+      continue when a->>k is null;
+      v_step := case when k = 'miles' then 0.1 else 1 end;
+      begin
+        perform log_progress(v_token, k, (a->>k)::numeric);
+        assert aor_score(v_me) > aor_score(v_them), format('%s: %s %s passes', p_email, k, a);
+        raise exception 'undo';
+      exception when raise_exception then
+        assert sqlerrm = 'undo', sqlerrm;
+      end;
+      if (a->>k)::numeric > v_step then
+        begin
+          perform log_progress(v_token, k, (a->>k)::numeric - v_step);
+          assert aor_score(v_me) <= aor_score(v_them),
+            format('%s: one step less of %s does not pass %s', p_email, k, a);
+          raise exception 'undo';
+        exception when raise_exception then
+          assert sqlerrm = 'undo', sqlerrm;
+        end;
+      end if;
+      v_n := v_n + 1;
+    end loop;
+  end loop;
+  return v_n;
+end
+$$;
+
+do $$
+declare
+  s    jsonb := get_me(pg_temp.token_of('ann@example.com'));
+  p    jsonb := s->'pass';
+  ben  jsonb := get_me(pg_temp.token_of('ben@example.com'))->'pass';
+  eve  jsonb := get_me(pg_temp.token_of('eve@example.com'))->'pass';
+  ben_id uuid := (select id from participants where email = 'ben@example.com');
+  before integer;
+begin
+  assert (p->>'score')::int = 296 and (p->>'score')::int = (s->>'score')::int
+    and (p->>'rank')::int = 4 and (p->>'rank')::int = (s->>'rank')::int,
+    'Ann: 296 points, 4th, as her state says';
+  assert p->'ahead'->0->>'name' = 'Dot' and (p->'ahead'->0->>'need')::int = 105
+    and p->'ahead'->1->>'name' = 'Cal' and (p->'ahead'->1->>'need')::int = 113
+    and jsonb_array_length(p->'ahead') = 2 and p->'lead' = 'null'::jsonb,
+    'Ann: 105 to pass Dot, then 113 to pass Cal';
+  -- 50 push-ups complete her day: 74 points and the 50-point bonus of 5 in a row.
+  assert (p->'ahead'->0->>'pushups')::int = 50 and (p->'ahead'->0->>'miles')::numeric = 1.1,
+    'Ann: 50 push-ups (her day and its streak bonus) or 1.1 miles pass Dot';
+
+  -- Ben leads: by 48 over Cal, and what 50 push-ups would add is what they add.
+  assert jsonb_array_length(ben->'ahead') = 0 and (ben->>'rank')::int = 1
+    and ben->'lead'->>'name' = 'Cal' and (ben->'lead'->>'by')::int = 48,
+    'Ben leads Cal by 48';
+  assert (ben->'per_extra'->>'miles')::int = 100, '1 more mile adds 100';
+  before := aor_score(ben_id);
+  begin
+    perform log_progress(pg_temp.token_of('ben@example.com'), 'pushups', 50);
+    assert aor_score(ben_id) - before = (ben->'per_extra'->>'pushups')::int,
+      '50 push-ups add what the pass says';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+
+  -- Eve, last: 153 to pass Ann.
+  assert eve->'ahead'->0->>'name' = 'Ann' and (eve->'ahead'->0->>'need')::int = 153, 'Eve';
+
+  assert pg_temp.check_pass('ann@example.com') = 6 and pg_temp.check_pass('dot@example.com') > 0
+    and pg_temp.check_pass('cal@example.com') > 0 and pg_temp.check_pass('eve@example.com') > 0,
+    'every option passes, one step less does not';
+end
+$$;
+
+-- A theme day for December 12: push-ups score double, and 40 points for all three. The pass
+-- counts both, as the leaderboard does.
+insert into day_rules (day, label, completion_bonus, double_activity, all_three_bonus)
+values ('2026-12-12', 'Push-ups score double. 40 points for all three.', 0, 'pushups', 40);
+
+do $$
+declare
+  p   jsonb := get_me(pg_temp.token_of('ann@example.com'))->'pass';
+  eve jsonb := get_me(pg_temp.token_of('eve@example.com'))->'pass';
+begin
+  assert (p->'ahead'->0->>'need')::int = 105 and (p->'ahead'->0->>'pushups')::int < 50
+    and 2 * aor_activity_score('pushups', (p->'ahead'->0->>'pushups')::int) >= 105
+    and 2 * aor_activity_score('pushups', (p->'ahead'->0->>'pushups')::int - 1) < 105,
+    'push-ups count double: fewer pass Dot';
+  -- Eve has 1 mile and 25 push-ups (now 100 + 88): 50 sit-ups bring 40 more.
+  assert (eve->'ahead'->0->>'need')::int = 296 - 188 + 1
+    and (eve->'ahead'->0->>'situps')::int
+          < aor_least_extra('situps', 0, (eve->'ahead'->0->>'need')::int, 2000),
+    'the all-three bonus counts: fewer sit-ups than without it';
+  assert (get_me(pg_temp.token_of('ann@example.com'))->'pass'->'per_extra'->>'pushups')::int
+           = 2 * aor_activity_score('pushups', 50) + 50, '50 push-ups: double, and her day';
+  assert pg_temp.check_pass('ann@example.com') = 6 and pg_temp.check_pass('eve@example.com') > 0
+    and pg_temp.check_pass('dot@example.com') > 0 and pg_temp.check_pass('cal@example.com') > 0,
+    'every option passes on the theme day, one step less does not';
+end
+$$;
+
+-- No pass before or after the challenge, nobody else sees one, and no way in without the
+-- token.
+do $$
+begin
+  begin
+    perform pg_temp.set_clock('2026-12-06 12:00');
+    assert get_me(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not before';
+    perform pg_temp.set_clock('2027-01-01 12:00');
+    assert get_me(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not after';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+  assert get_me(pg_temp.token_of('ann@example.com'))->'pass' <> 'null'::jsonb, 'undone';
+
+  assert not exists (select 1 from jsonb_array_elements(leaderboard()->'athletes') a
+                     where a ? 'pass'), 'the leaderboard has no pass';
+  perform pg_temp.expect_error('select get_me(''nope'')', 'unknown_token');
+  assert not has_function_privilege('anon', 'public.aor_pass(uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.aor_pass_points(jsonb, integer, boolean, '
+      || 'numeric, integer, integer, numeric, integer, integer)', 'execute')
+    and not has_function_privilege('anon', 'public.aor_pass_least(text, jsonb, integer, '
+      || 'boolean, numeric, integer, integer, numeric, integer, integer, integer, numeric)',
+      'execute'), 'the pass is internal: only the state of the athlete with the token has it';
+end
+$$;
+
+delete from public.day_rules;
+
 update public.config set clock_offset = interval '0';
 truncate public.participants cascade;
 
