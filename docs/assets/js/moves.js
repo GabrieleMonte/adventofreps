@@ -7,7 +7,8 @@
 import { api } from './api.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
-  ACTIVITIES, barWidth, chosen, clockIn, el, formatCount, formatDate, formatPoints,
+  ACTIVITIES, barWidth, chosen, clockIn, el, formatAmount, formatCount, formatDate, formatPoints,
+  unitFor,
 } from './ui.js';
 
 const STAKES = [100, 200, 300];
@@ -23,6 +24,7 @@ let wagerEditing = false;    // the choices are open over a wager already set
 let wagerTimes = null;       // the choice picked, not saved yet
 let dialogAction = null;     // what the confirm button of the dialog does
 let radioEpisodes = [];      // the radio episodes (radio_list()), for the finished duels
+const plansOpen = new Set(); // ids of the duels whose "What wins it" card is open
 
 // ---------------------------------------------------------------------------------------
 // Small helpers
@@ -230,6 +232,91 @@ function resultText(d) {
     + `${factor(r.their_factor)}.`;
 }
 
+// "1.7 miles", "97 push-ups": an amount of one activity, the free one in bold.
+function planAmount(key, value, bold) {
+  const activity = ACTIVITIES.find((a) => a.key === key);
+  const text = `${key === 'miles' ? formatAmount(value) : formatCount(value)} `
+    + unitFor(activity, value);
+  return bold ? el('b', { class: 'num' }, text) : el('span', { class: 'num' }, text);
+}
+
+// One option of a plan, "0.5 miles + 70 push-ups", as a small chip.
+function planOption(option) {
+  const parts = [];
+  for (const key of ['miles', 'pushups', 'situps']) {
+    if (option[key]) {
+      parts.push(parts.length ? ' + ' : '', planAmount(key, option[key], option.free === key));
+    }
+  }
+  return el('li', { class: 'plan-chip' }, ...parts);
+}
+
+// The card of "What wins it": what the athlete needs, as things stand, to pass the other
+// side of a duel that is on, from the plan in their own state (aor_duel_plan).
+function planCard(d, s) {
+  const p = d.plan;
+  const other = d.opponent.name;
+  const end = clockIn(d.ends, s.tz);
+  const rows = [];
+
+  if (p.ahead) {
+    rows.push(el('p', {}, `You lead: ${other} needs `,
+      el('b', {}, `${formatCount(p.their_need)} more ${p.their_need === 1 ? 'point' : 'points'}`),
+      ' to pass you.'));
+    const extras = [['pushups', 50], ['miles', 1], ['situps', 50]]
+      .filter(([key]) => p.per_extra?.[key] != null);
+    if (extras.length) {
+      rows.push(el('p', { class: 'plan-label' }, 'To build your lead, per extra:'),
+        el('ul', { class: 'plan-chips' }, ...extras.map(([key, amount]) =>
+          el('li', { class: 'plan-chip' }, planAmount(key, amount, false),
+            el('b', { class: 'num' }, ` +${formatCount(p.per_extra[key])}`)))));
+    }
+  } else {
+    const where = p.level ? `${other} is level with you at ${factor(p.their_factor)}×. `
+      : `${other} is at ${factor(p.their_factor)}×. `;
+    rows.push(el('p', {}, where, 'You need ',
+      el('b', {}, `${formatCount(p.need)} more ${p.need === 1 ? 'point' : 'points'}`),
+      ` (${formatCount(p.goal)} in total) by ${end}.`));
+    const quickest = p.quickest || [];
+    const mixed = p.mixed || [];
+    if (quickest.length) {
+      rows.push(el('p', { class: 'plan-label' }, 'Quickest:'),
+        el('ul', { class: 'plan-chips' }, ...quickest.map(planOption)));
+    }
+    if (mixed.length) {
+      rows.push(el('p', { class: 'plan-label' }, 'Or a mix:'),
+        el('ul', { class: 'plan-chips' }, ...mixed.map(planOption)));
+    }
+    if (!quickest.length && !mixed.length) {
+      rows.push(el('p', {}, 'Nothing that fits in what is left of your day gets there.'));
+    }
+  }
+
+  rows.push(el('p', { class: 'plan-note' }, `As things stand: ${other} can keep logging `
+    + `until ${end}. Duels count plain points.`));
+  return el('div', { class: 'plan-card', id: `plan-${d.id}` }, ...rows);
+}
+
+// The "What wins it" button of a duel that is on, and its card when open.
+function planToggle(d, s) {
+  const open = plansOpen.has(d.id);
+  const button = el('button', {
+    class: 'linklike small', type: 'button', 'aria-expanded': String(open),
+    'aria-controls': `plan-${d.id}`,
+    onclick: () => {
+      if (plansOpen.has(d.id)) {
+        plansOpen.delete(d.id);
+      } else {
+        plansOpen.add(d.id);
+      }
+      renderDuels(ctx.state());
+      // The list was drawn again: keep the focus on the button.
+      document.querySelector(`[aria-controls="plan-${d.id}"]`)?.focus({ preventScroll: true });
+    },
+  }, open ? 'Hide' : 'What wins it');
+  return [button, open ? planCard(d, s) : null];
+}
+
 // One line for a duel of the athlete's list, and the button that goes with it, if any.
 function duelItem(d, s) {
   const other = d.opponent.name;
@@ -253,6 +340,9 @@ function duelItem(d, s) {
     const hours = duelHours(d, s.tz);
     line = `Today${hours ? `, ${hours}` : ''}. Beat your duel target by more than ${other} `
       + `beats theirs. You are at ${duelFactor(d, s)} times yours.`;
+    if (d.plan) {
+      action = planToggle(d, s);
+    }
   } else if (d.status === 'accepted' && d.day < s.today) {
     line = `Waiting for ${other}'s day to end.`;
   } else if (d.status === 'accepted') {

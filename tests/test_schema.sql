@@ -3646,6 +3646,191 @@ begin
 end
 $$;
 
+-- "What wins it": the plan of a duel that is on (aor_duel_plan_from, aor_duel_plan). The least
+-- of each option that wins as things stand, with plain points. First from the numbers alone:
+-- 3.0 mi, 200 push-ups and 200 sit-ups (537) over a target of 305, against 653 over 319.
+do $$
+declare
+  p   jsonb := aor_duel_plan_from(3.0, 200, 200, 3.0, 200, 200, 305, 653, 319);
+  o   jsonb;
+  less numeric;
+  a   jsonb;
+begin
+  assert (p->>'my_work')::int = 537 and not (p->>'ahead')::boolean
+    and not (p->>'level')::boolean and (p->>'goal')::int = 625 and (p->>'need')::int = 88,
+    '625 wins, 88 more points';
+  assert 625::bigint * 319 > 653::bigint * 305 and not 624::bigint * 319 > 653::bigint * 305,
+    '625 beats 653 / 319 over 305, 624 does not';
+  assert (p->>'my_factor')::numeric = 1.76 and (p->>'their_factor')::numeric = 2.05, 'factors';
+  assert p->'quickest' = '[{"miles": 1.7, "free": "miles", "work": 628},
+                           {"pushups": 97, "free": "pushups", "work": 625},
+                           {"situps": 263, "free": "situps", "work": 625}]'::jsonb,
+    'one activity alone: 1.7 mi, 97 push-ups or 263 sit-ups';
+  assert p->'mixed' = '[{"miles": 0.5, "pushups": 70, "free": "pushups", "work": 625},
+                        {"miles": 1.0, "situps": 92, "free": "situps", "work": 625},
+                        {"pushups": 61, "situps": 100, "free": "pushups", "work": 625},
+                        {"miles": 1.0, "pushups": 19, "situps": 50, "free": "pushups",
+                         "work": 625}]'::jsonb, 'four mixes';
+
+  -- Each option wins, and one step less of its free activity does not.
+  for o in select x from jsonb_array_elements(p->'quickest' || p->'mixed') x loop
+    assert aor_day_score(3.0 + coalesce((o->>'miles')::numeric, 0),
+                         200 + coalesce((o->>'pushups')::int, 0),
+                         200 + coalesce((o->>'situps')::int, 0)) >= 625, o::text;
+    less := case when o->>'free' = 'miles' then 0.1 else 1 end;
+    assert aor_day_score(3.0 + coalesce((o->>'miles')::numeric, 0)
+                           - case when o->>'free' = 'miles' then less else 0 end,
+                         200 + coalesce((o->>'pushups')::int, 0)
+                           - case when o->>'free' = 'pushups' then less else 0 end::int,
+                         200 + coalesce((o->>'situps')::int, 0)
+                           - case when o->>'free' = 'situps' then less else 0 end::int) < 625,
+      'one less loses: ' || o::text;
+  end loop;
+
+  -- The other mixes, by the same search: 1.0 mi + 41, 79 + 50 sit-ups, 0.5 mi + 173 sit-ups,
+  -- 0.5 mi + 51 push-ups + 50 sit-ups.
+  assert aor_least_extra('pushups', 200, 625 - aor_day_score(4.0, 0, 200), 1000) = 41, '1 mi';
+  assert aor_least_extra('pushups', 200, 625 - aor_day_score(3.0, 0, 250), 1000) = 79, '50 su';
+  assert aor_least_extra('situps', 200, 625 - aor_day_score(3.5, 200, 0), 2000) = 173, '0.5';
+  assert aor_least_extra('pushups', 200, 625 - aor_day_score(3.5, 0, 250), 1000) = 51, 'both';
+  assert aor_least_extra('pushups', 200, 1, 1000) = 0, 'already there';
+  assert aor_least_extra('pushups', 200, 5000, 1000) is null, 'out of reach';
+
+  -- Ahead: what the other side needs to pass, and what more of each would add.
+  a := aor_duel_plan_from(3.0, 200, 200, 3.0, 200, 200, 305, 300, 319);
+  assert (a->>'ahead')::boolean and (a->>'their_need')::int = 262
+    and (300 + 262)::bigint * 305 > 537::bigint * 319
+    and not (300 + 261)::bigint * 305 > 537::bigint * 319, 'ahead: 262 more passes';
+  assert (a->'per_extra'->>'miles')::int
+           = aor_activity_score('miles', 4.0) - aor_activity_score('miles', 3.0)
+    and (a->'per_extra'->>'pushups')::int
+           = aor_activity_score('pushups', 250) - aor_activity_score('pushups', 200)
+    and (a->'per_extra'->>'situps')::int
+           = aor_activity_score('situps', 250) - aor_activity_score('situps', 200),
+    'the points of one more mile, 50 push-ups, 50 sit-ups';
+  assert a->'quickest' is null and a->'goal' is null, 'no options when ahead';
+
+  -- Level: one more point wins.
+  a := aor_duel_plan_from(3.0, 200, 200, 3.0, 200, 200, 300, 537, 300);
+  assert (a->>'level')::boolean and not (a->>'ahead')::boolean and (a->>'need')::int = 1,
+    'a tie so far: 1 more point';
+
+  -- What a day cannot hold is left out: 29.5 miles logged leaves 0.5 more.
+  a := aor_duel_plan_from(3.0, 200, 200, 29.5, 200, 200, 305, 653, 319);
+  assert not exists (select 1 from jsonb_array_elements(a->'quickest' || a->'mixed') x
+                     where (x->>'miles')::numeric > 0.5), 'no option past 30 miles';
+  assert jsonb_array_length(a->'quickest') = 2, 'push-ups or sit-ups alone';
+  assert aor_duel_plan_from(3.0, 200, 200, 3.0, 200, 200, 0, 653, 319) is null,
+    'no plan without a target';
+end
+$$;
+
+-- Then in the duel of December 20, at 16:59 Central: both see their plan, nobody else.
+do $$
+declare
+  ada  uuid := (select id from participants where email = 'ada@example.com');
+  maya uuid := (select id from participants where email = 'maya@example.com');
+  dd   duels := (select d from duels d where d.day = '2026-12-20');
+  o    record := (select x from aor_duel_outcome(dd.id) x);
+  ada_ahead boolean := o.challenger_work::bigint * o.opponent_target
+                       > o.opponent_work::bigint * o.challenger_target;
+  lead_email text := case when ada_ahead then 'ada@example.com' else 'maya@example.com' end;
+  back_email text := case when ada_ahead then 'maya@example.com' else 'ada@example.com' end;
+  back uuid := case when ada_ahead then maya else ada end;
+  pa   jsonb;
+  pm   jsonb;
+  lead jsonb;
+  pb   jsonb;
+  opt  jsonb;
+  amount numeric;
+begin
+  pa := pg_temp.duel_in(get_me(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
+        ->'plan';
+  pm := pg_temp.duel_in(get_me(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
+        ->'plan';
+  assert (pa->>'my_work')::int = o.challenger_work and (pa->>'their_work')::int = o.opponent_work
+    and (pa->>'my_target')::int = o.challenger_target
+    and (pa->>'their_target')::int = o.opponent_target, 'Ada''s plan has the duel''s numbers';
+  assert (pm->>'my_work')::int = o.opponent_work and (pm->>'their_work')::int = o.challenger_work,
+    'and Maya''s, from her side';
+  assert (pa->>'ahead')::boolean = ada_ahead and (pm->>'ahead')::boolean = not ada_ahead,
+    'one leads, the other is behind';
+
+  lead := case when ada_ahead then pa else pm end;
+  pb := case when ada_ahead then pm else pa end;
+  assert ((lead->>'their_work')::int + (lead->>'their_need')::int)::bigint
+           * (lead->>'my_target')::int
+         > (lead->>'my_work')::int::bigint * (lead->>'their_target')::int,
+    'the leader knows what passes them';
+  assert jsonb_array_length(pb->'quickest') > 0, 'the one behind has options';
+
+  -- Logging the quickest push-ups puts the one behind ahead; one less does not.
+  select x into opt from jsonb_array_elements(pb->'quickest') x where x->>'free' = 'pushups';
+  amount := (opt->>'pushups')::numeric;
+  begin
+    perform log_progress(pg_temp.token_of(back_email), 'pushups', amount);
+    o := (select x from aor_duel_outcome(dd.id) x);
+    assert case when back = ada
+             then o.challenger_work::bigint * o.opponent_target
+                  > o.opponent_work::bigint * o.challenger_target
+             else o.opponent_work::bigint * o.challenger_target
+                  > o.challenger_work::bigint * o.opponent_target end,
+      'the option wins as things stand';
+    assert (pg_temp.duel_in(get_me(pg_temp.token_of(back_email)),
+                            case when back = ada then 'Maya' else 'Ada' end,
+                            '2026-12-20')->'plan'->>'ahead')::boolean,
+      'and the plan turns round';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+  begin
+    perform log_progress(pg_temp.token_of(back_email), 'pushups', amount - 1);
+    o := (select x from aor_duel_outcome(dd.id) x);
+    assert not case when back = ada
+                 then o.challenger_work::bigint * o.opponent_target
+                      > o.opponent_work::bigint * o.challenger_target
+                 else o.opponent_work::bigint * o.challenger_target
+                      > o.challenger_work::bigint * o.opponent_target end,
+      'one push-up less does not';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+
+  assert aor_duel_plan(dd, gen_random_uuid()) is null, 'nobody else gets a plan';
+  assert not has_function_privilege('anon', 'public.aor_duel_plan(duels, uuid)', 'execute')
+    and not has_function_privilege('anon', 'public.aor_duel_plan_from(numeric, integer, '
+      || 'integer, numeric, integer, integer, integer, integer, integer)', 'execute')
+    and not has_function_privilege('anon',
+      'public.aor_least_extra(text, numeric, integer, numeric)', 'execute'),
+    'the plan is internal: only the state of the athlete with the token has it';
+  perform pg_temp.expect_error('select get_me(''nope'')', 'unknown_token');
+
+  -- Before the window opens there is no plan yet.
+  begin
+    perform pg_temp.set_clock('2026-12-20 05:59');
+    assert aor_duel_plan(dd, ada) is null and aor_duel_plan(dd, maya) is null
+      and pg_temp.duel_in(get_me(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
+            ->'plan' = 'null'::jsonb, 'not before 6:00 AM';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+  assert aor_duel_plan(dd, ada) is not null, 'undone';
+
+  -- A duel that is not accepted has none.
+  begin
+    update duels set status = 'cancelled' where id = dd.id;
+    dd := (select d from duels d where d.id = dd.id);
+    assert aor_duel_plan(dd, ada) is null, 'only an accepted duel';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
+end
+$$;
+
 -- At 17:00 Central the window closes for both: what Ada logs afterwards counts for her day,
 -- not for the duel.
 select pg_temp.set_clock('2026-12-20 17:30');
@@ -3656,6 +3841,10 @@ declare
   o record := (select x from aor_duel_outcome((select id from duels where day = '2026-12-20')) x);
 begin
   assert o.is_over and o.challenger_work = aor_day_score(1, 20, 0), 'over at the window''s end';
+  assert aor_duel_plan((select d from duels d where d.day = '2026-12-20'),
+                       (select id from participants where email = 'ada@example.com')) is null
+    and pg_temp.duel_in(get_me(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
+          ->'plan' = 'null'::jsonb, 'no plan once the duel is over';
   assert o.winner_id is not null and o.winner_id = case
     when aor_day_score(1, 20, 0)::bigint * o.opponent_target
          > aor_day_score(0, 0, 100)::bigint * o.challenger_target

@@ -965,6 +965,184 @@ as $$
   select round(p_work::numeric / nullif(p_target, 0), 2)
 $$;
 
+-- What wins a duel that is on, as things stand: the plan behind "What wins it" on the
+-- check-in page. Built only from plain points (aor_day_score), as duels are scored.
+-- aor_least_extra: the least amount of one activity to add to p_have (what counts already) so
+-- that its score reaches p_points, in steps of 0.1 mile or 1 rep, from one step up to p_max.
+-- Found by halving, as aor_activity_score never drops when the amount grows. 0 when p_have
+-- already scores p_points, null when even p_max is not enough.
+create or replace function public.aor_least_extra(
+  p_activity text, p_have numeric, p_points integer, p_max numeric
+)
+returns numeric
+language plpgsql immutable
+as $$
+declare
+  v_scale integer := case when p_activity = 'miles' then 10 else 1 end;
+  v_low   integer := 0;                              -- steps known not to be enough
+  v_high  integer := floor(greatest(p_max, 0) * v_scale);  -- steps known to be enough
+  v_mid   integer;
+begin
+  if aor_activity_score(p_activity, p_have) >= p_points then
+    return 0;
+  end if;
+
+  if v_high < 1 or aor_activity_score(p_activity, p_have + v_high::numeric / v_scale) < p_points
+  then
+    return null;
+  end if;
+
+  while v_high - v_low > 1 loop
+    v_mid := (v_low + v_high) / 2;
+    if aor_activity_score(p_activity, p_have + v_mid::numeric / v_scale) >= p_points then
+      v_high := v_mid;
+    else
+      v_low := v_mid;
+    end if;
+  end loop;
+
+  return round(v_high::numeric / v_scale, 1);
+end
+$$;
+
+-- The plan for one side of a duel that is on, from the numbers alone. p_miles, p_pushups,
+-- p_situps: what counts for the athlete so far (logged in the window); p_day_*: their totals
+-- of the day, so that no option goes past what a day can hold (30 miles, 2,000 reps; and at
+-- most 15 more miles, 1,000 more push-ups, 2,000 more sit-ups). Each factor is work / target
+-- and the higher wins, compared by cross-multiplying, as aor_duel_outcome does.
+--   Always:   my_work, my_target, my_factor, their_work, their_target, their_factor, ahead
+--   Ahead:    their_need (the points the other side needs to pass), per_extra: the points
+--             that 1 more mile, 50 more push-ups and 50 more sit-ups would add now (null when
+--             the day cannot hold them)
+--   Not:      level (an exact tie so far), goal (the least duel work that wins), need (goal
+--             less my_work), quickest: one activity alone, mixed: up to 4 mixes with a fixed
+--             part; each option {miles, pushups, situps (only those added), free (the
+--             activity whose amount is the least that wins), work (the duel work after it)}.
+--             An option out of reach, or a mix whose fixed part alone wins, is left out.
+-- Null when either side has no target.
+create or replace function public.aor_duel_plan_from(
+  p_miles numeric, p_pushups integer, p_situps integer,
+  p_day_miles numeric, p_day_pushups integer, p_day_situps integer,
+  p_my_target integer, p_their_work integer, p_their_target integer
+)
+returns jsonb
+language plpgsql immutable
+as $$
+declare
+  v_work      integer := aor_day_score(p_miles, p_pushups, p_situps);
+  v_room_mi   numeric := least(15, 30 - p_day_miles);
+  v_room_pu   integer := least(1000, 2000 - p_day_pushups);
+  v_room_su   integer := least(2000, 2000 - p_day_situps);
+  v_base      jsonb;
+  v_goal      integer;       -- the least duel work that beats the other side
+  v_have      numeric;       -- what counts of the free activity
+  v_room      numeric;       -- what can still be added of it
+  v_points    integer;       -- the score the free activity must reach
+  v_free      numeric;
+  v_mi        numeric;
+  v_pu        integer;
+  v_su        integer;
+  v_option    jsonb;
+  v_quickest  jsonb := '[]';
+  v_mixed     jsonb := '[]';
+  c           record;
+begin
+  if coalesce(p_my_target, 0) <= 0 or coalesce(p_their_target, 0) <= 0 then
+    return null;
+  end if;
+
+  v_base := jsonb_build_object(
+    'my_work', v_work, 'my_target', p_my_target, 'my_factor', aor_factor(v_work, p_my_target),
+    'their_work', p_their_work, 'their_target', p_their_target,
+    'their_factor', aor_factor(p_their_work, p_their_target));
+
+  -- ---- Ahead: how far ahead, and what more of each would add ----
+  if v_work::bigint * p_their_target > p_their_work::bigint * p_my_target then
+    return v_base || jsonb_build_object(
+      'ahead', true,
+      'their_need', (v_work::bigint * p_their_target) / p_my_target + 1 - p_their_work,
+      'per_extra', jsonb_build_object(
+        'miles', case when v_room_mi >= 1 then aor_activity_score('miles', p_miles + 1)
+                                              - aor_activity_score('miles', p_miles) end,
+        'pushups', case when v_room_pu >= 50 then aor_activity_score('pushups', p_pushups + 50)
+                                                 - aor_activity_score('pushups', p_pushups) end,
+        'situps', case when v_room_su >= 50 then aor_activity_score('situps', p_situps + 50)
+                                                - aor_activity_score('situps', p_situps) end));
+  end if;
+
+  -- ---- Behind or level: the least of each option that wins ----
+  v_goal := (p_their_work::bigint * p_my_target) / p_their_target + 1;
+
+  for c in
+    select * from (values
+      (1, 'quickest', 0.0, 0, 'miles'), (2, 'quickest', 0.0, 0, 'pushups'),
+      (3, 'quickest', 0.0, 0, 'situps'),
+      (4, 'mixed', 0.5, 0, 'pushups'), (5, 'mixed', 1.0, 0, 'situps'),
+      (6, 'mixed', 0.0, 100, 'pushups'), (7, 'mixed', 1.0, 50, 'pushups'),
+      (8, 'mixed', 1.0, 0, 'pushups'), (9, 'mixed', 0.0, 50, 'pushups'),
+      (10, 'mixed', 0.5, 0, 'situps'), (11, 'mixed', 0.5, 50, 'pushups')
+    ) as t (ord, kind, miles, situps, free)
+    order by t.ord
+  loop
+    continue when c.kind = 'mixed' and jsonb_array_length(v_mixed) >= 4;
+    continue when c.miles > v_room_mi or c.situps > v_room_su;
+
+    v_have := case c.free when 'miles' then p_miles when 'pushups' then p_pushups
+                          else p_situps end;
+    v_room := case c.free when 'miles' then v_room_mi when 'pushups' then v_room_pu
+                          else v_room_su end;
+
+    -- The goal less what the other two activities score with the fixed part.
+    v_points := v_goal - aor_day_score(p_miles + c.miles, p_pushups, p_situps + c.situps)
+                + aor_activity_score(c.free, v_have);
+
+    v_free := aor_least_extra(c.free, v_have, v_points, v_room);
+    continue when v_free is null or v_free = 0;
+
+    v_mi := c.miles + case when c.free = 'miles' then v_free else 0 end;
+    v_pu := case when c.free = 'pushups' then v_free else 0 end;
+    v_su := c.situps + case when c.free = 'situps' then v_free else 0 end;
+    v_option := jsonb_strip_nulls(jsonb_build_object(
+      'miles', nullif(v_mi, 0), 'pushups', nullif(v_pu, 0), 'situps', nullif(v_su, 0),
+      'free', c.free, 'work', aor_day_score(p_miles + v_mi, p_pushups + v_pu, p_situps + v_su)));
+
+    if c.kind = 'quickest' then
+      v_quickest := v_quickest || jsonb_build_array(v_option);
+    else
+      v_mixed := v_mixed || jsonb_build_array(v_option);
+    end if;
+  end loop;
+
+  return v_base || jsonb_build_object(
+    'ahead', false,
+    'level', v_work::bigint * p_their_target = p_their_work::bigint * p_my_target,
+    'goal', v_goal, 'need', v_goal - v_work,
+    'quickest', v_quickest, 'mixed', v_mixed);
+end
+$$;
+
+-- The plan of one athlete in one of their duels (aor_duel_plan_from), only while it is on:
+-- accepted, with a shared window (from December 20), and now inside that window. Null
+-- otherwise, and for anyone who is not one of the two. Read through aor_moves_state, so
+-- only the athlete with the token sees it.
+create or replace function public.aor_duel_plan(p_duel duels, p_id uuid)
+returns jsonb
+language sql stable security definer set search_path = public
+as $$
+  select aor_duel_plan_from(
+           a.miles, a.pushups, a.situps,
+           coalesce(g.miles, 0), coalesce(g.pushups, 0), coalesce(g.situps, 0),
+           aor_duel_target(p_id, p_duel.day), aor_duel_work(p_duel, o.other_id),
+           aor_duel_target(o.other_id, p_duel.day))
+  from aor_duel_window(p_duel.challenger_id, p_duel.opponent_id, p_duel.day) w
+  cross join (select case when p_duel.challenger_id = p_id then p_duel.opponent_id
+                          else p_duel.challenger_id end as other_id) o
+  cross join lateral aor_window_amounts(p_id, p_duel.day, w.starts, w.ends) a
+  left join progress g on g.participant_id = p_id and g.day = p_duel.day
+  where p_duel.status = 'accepted' and p_id in (p_duel.challenger_id, p_duel.opponent_id)
+    and aor_now() >= w.starts and aor_now() < w.ends
+$$;
+
 -- Every transfer of points from a heist or a duel that concerns the athlete, on the day it
 -- happened (the same day for both athletes): a heist on the thief's day (+ for the thief,
 -- - for the victim), a duel on its day once it is over (+ the stake for the winner; the
@@ -1498,6 +1676,8 @@ $$;
 --                       had accepted), closed (another duel was agreed for that day),
 --                       starts, ends (aor_duel_span), standing: while an accepted duel is
 --                       not over {my_work, my_target} (the work in its window so far),
+--                       plan: while it is on, inside its window, what wins it as things
+--                       stand (aor_duel_plan), else null,
 --                       result: null, or once over {outcome: won|lost|tie, my_factor,
 --                       their_factor, my_work, my_target, their_work, their_target}}.
 --                       Nobody challenged anyone in a proposal: role is 'opponent' for both.
@@ -1634,6 +1814,7 @@ begin
         'closed', d.status = 'closed',
         'starts', (select w.starts from aor_duel_span(d) w),
         'ends', (select w.ends from aor_duel_span(d) w),
+        'plan', aor_duel_plan(d, p_id),
         'standing', case when o.is_over is not null and not o.is_over then jsonb_build_object(
           'my_work', case when d.challenger_id = p_id
             then o.challenger_work else o.opponent_work end,
@@ -3617,6 +3798,10 @@ revoke all on function
   public.aor_duel_span(duels), public.aor_duel_work(duels, uuid),
   public.aor_duel_busy(uuid, date), public.aor_duel_outcome(uuid),
   public.aor_factor(integer, integer), public.aor_transfers(uuid),
+  public.aor_least_extra(text, numeric, integer, numeric),
+  public.aor_duel_plan_from(numeric, integer, integer, numeric, integer, integer, integer,
+                            integer, integer),
+  public.aor_duel_plan(duels, uuid),
   public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),
   public.aor_wager_stake(integer, integer), public.aor_wager_base(uuid),
   public.aor_amounts_json(numeric, integer, integer), public.aor_wager_outcome(uuid),

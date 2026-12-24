@@ -1813,6 +1813,48 @@ dialog.note-dialog::backdrop {
   padding: 8px 20px;
   font-size: var(--fs-small);
 }
+/* "What wins it": during a duel, what the athlete needs to pass the other side. Set like a
+   notice, under the duel's line; the options as small chips that wrap. */
+.plan-card {
+  align-self: stretch;
+  margin-top: 4px;
+  padding: 4px 0 4px 16px;
+  border-left: 2px solid var(--accent);
+  font-size: var(--fs-small);
+  line-height: 1.4;
+}
+.plan-card p {
+  margin: 0 0 8px;
+}
+.plan-card .plan-label {
+  margin-bottom: 6px;
+  color: var(--muted);
+}
+.plan-card .plan-note {
+  margin: 4px 0 0;
+  font-size: var(--fs-caption);
+  color: var(--muted);
+}
+.plan-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  list-style: none;
+  margin: 0 0 10px;
+  padding: 0;
+}
+.plan-chips .plan-chip {
+  display: inline-block;
+  padding: 3px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  font-size: var(--fs-caption);
+  font-variant-numeric: lining-nums tabular-nums;
+}
+.plan-chip b {
+  color: var(--accent);
+  font-weight: 700;
+}
 .move-picks {
   list-style: none;
   margin-bottom: 0;
