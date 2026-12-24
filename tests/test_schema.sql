@@ -1516,6 +1516,18 @@ language sql as $$
   order by d->>'status' in ('pending', 'accepted') desc limit 1
 $$;
 
+-- The state as the pages see it once the hints have come (my_hints): each duel with its plan
+-- (null when there is none) and pass.
+create or replace function pg_temp.me_h(p_token text)
+returns jsonb
+language sql as $$
+  select x.s || jsonb_build_object('pass', x.h->'pass', 'duels', coalesce((
+    select jsonb_agg(d.v || jsonb_build_object('plan',
+             coalesce(x.h->'plans'->(d.v->>'id'), 'null'::jsonb)) order by d.n)
+    from jsonb_array_elements(x.s->'duels') with ordinality d(v, n)), '[]'::jsonb))
+  from (select get_me(p_token) as s, my_hints(p_token) as h) x
+$$;
+
 -- The id of the live duel (pending or accepted) between two athletes on one day, or else
 -- of their latest one.
 create or replace function pg_temp.duel_id(p_challenger text, p_opponent text, p_day date)
@@ -3744,9 +3756,9 @@ declare
   opt  jsonb;
   amount numeric;
 begin
-  pa := pg_temp.duel_in(get_me(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
+  pa := pg_temp.duel_in(pg_temp.me_h(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
         ->'plan';
-  pm := pg_temp.duel_in(get_me(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
+  pm := pg_temp.duel_in(pg_temp.me_h(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
         ->'plan';
   assert (pa->>'my_work')::int = o.challenger_work and (pa->>'their_work')::int = o.opponent_work
     and (pa->>'my_target')::int = o.challenger_target
@@ -3776,7 +3788,7 @@ begin
              else o.opponent_work::bigint * o.challenger_target
                   > o.challenger_work::bigint * o.opponent_target end,
       'the option wins as things stand';
-    assert (pg_temp.duel_in(get_me(pg_temp.token_of(back_email)),
+    assert (pg_temp.duel_in(pg_temp.me_h(pg_temp.token_of(back_email)),
                             case when back = ada then 'Maya' else 'Ada' end,
                             '2026-12-20')->'plan'->>'ahead')::boolean,
       'and the plan turns round';
@@ -3811,7 +3823,7 @@ begin
   begin
     perform pg_temp.set_clock('2026-12-20 05:59');
     assert aor_duel_plan(dd, ada) is null and aor_duel_plan(dd, maya) is null
-      and pg_temp.duel_in(get_me(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
+      and pg_temp.duel_in(pg_temp.me_h(pg_temp.token_of('ada@example.com')), 'Maya', '2026-12-20')
             ->'plan' = 'null'::jsonb, 'not before 6:00 AM';
     raise exception 'undo';
   exception when raise_exception then
@@ -3843,7 +3855,7 @@ begin
   assert o.is_over and o.challenger_work = aor_day_score(1, 20, 0), 'over at the window''s end';
   assert aor_duel_plan((select d from duels d where d.day = '2026-12-20'),
                        (select id from participants where email = 'ada@example.com')) is null
-    and pg_temp.duel_in(get_me(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
+    and pg_temp.duel_in(pg_temp.me_h(pg_temp.token_of('maya@example.com')), 'Ada', '2026-12-20')
           ->'plan' = 'null'::jsonb, 'no plan once the duel is over';
   assert o.winner_id is not null and o.winner_id = case
     when aor_day_score(1, 20, 0)::bigint * o.opponent_target
@@ -4101,7 +4113,7 @@ language plpgsql as $$
 declare
   v_token text := pg_temp.token_of(p_email);
   v_me    uuid := (select id from participants where email = p_email);
-  v_pass  jsonb := get_me(pg_temp.token_of(p_email))->'pass';
+  v_pass  jsonb := pg_temp.me_h(pg_temp.token_of(p_email))->'pass';
   v_them  uuid;
   v_step  numeric;
   v_n     integer := 0;
@@ -4141,10 +4153,10 @@ $$;
 
 do $$
 declare
-  s    jsonb := get_me(pg_temp.token_of('ann@example.com'));
+  s    jsonb := pg_temp.me_h(pg_temp.token_of('ann@example.com'));
   p    jsonb := s->'pass';
-  ben  jsonb := get_me(pg_temp.token_of('ben@example.com'))->'pass';
-  eve  jsonb := get_me(pg_temp.token_of('eve@example.com'))->'pass';
+  ben  jsonb := pg_temp.me_h(pg_temp.token_of('ben@example.com'))->'pass';
+  eve  jsonb := pg_temp.me_h(pg_temp.token_of('eve@example.com'))->'pass';
   ben_id uuid := (select id from participants where email = 'ben@example.com');
   before integer;
 begin
@@ -4190,8 +4202,8 @@ values ('2026-12-12', 'Push-ups score double. 40 points for all three.', 0, 'pus
 
 do $$
 declare
-  p   jsonb := get_me(pg_temp.token_of('ann@example.com'))->'pass';
-  eve jsonb := get_me(pg_temp.token_of('eve@example.com'))->'pass';
+  p   jsonb := pg_temp.me_h(pg_temp.token_of('ann@example.com'))->'pass';
+  eve jsonb := pg_temp.me_h(pg_temp.token_of('eve@example.com'))->'pass';
 begin
   assert (p->'ahead'->0->>'need')::int = 105 and (p->'ahead'->0->>'pushups')::int < 50
     and 2 * aor_activity_score('pushups', (p->'ahead'->0->>'pushups')::int) >= 105
@@ -4202,7 +4214,7 @@ begin
     and (eve->'ahead'->0->>'situps')::int
           < aor_least_extra('situps', 0, (eve->'ahead'->0->>'need')::int, 2000),
     'the all-three bonus counts: fewer sit-ups than without it';
-  assert (get_me(pg_temp.token_of('ann@example.com'))->'pass'->'per_extra'->>'pushups')::int
+  assert (pg_temp.me_h(pg_temp.token_of('ann@example.com'))->'pass'->'per_extra'->>'pushups')::int
            = 2 * aor_activity_score('pushups', 50) + 50, '50 push-ups: double, and her day';
   assert pg_temp.check_pass('ann@example.com') = 6 and pg_temp.check_pass('eve@example.com') > 0
     and pg_temp.check_pass('dot@example.com') > 0 and pg_temp.check_pass('cal@example.com') > 0,
@@ -4216,18 +4228,22 @@ do $$
 begin
   begin
     perform pg_temp.set_clock('2026-12-06 12:00');
-    assert get_me(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not before';
+    assert pg_temp.me_h(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not before';
     perform pg_temp.set_clock('2027-01-01 12:00');
-    assert get_me(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not after';
+    assert pg_temp.me_h(pg_temp.token_of('ann@example.com'))->'pass' = 'null'::jsonb, 'not after';
     raise exception 'undo';
   exception when raise_exception then
     assert sqlerrm = 'undo', sqlerrm;
   end;
-  assert get_me(pg_temp.token_of('ann@example.com'))->'pass' <> 'null'::jsonb, 'undone';
+  assert pg_temp.me_h(pg_temp.token_of('ann@example.com'))->'pass' <> 'null'::jsonb, 'undone';
 
   assert not exists (select 1 from jsonb_array_elements(leaderboard()->'athletes') a
                      where a ? 'pass'), 'the leaderboard has no pass';
   perform pg_temp.expect_error('select get_me(''nope'')', 'unknown_token');
+  perform pg_temp.expect_error('select my_hints(''nope'')', 'unknown_token');
+  assert get_me(pg_temp.token_of('ann@example.com'))->'pass' is null
+    and has_function_privilege('anon', 'public.my_hints(text)', 'execute'),
+    'the state itself has no pass: it comes from my_hints, open to anon with a token';
   assert not has_function_privilege('anon', 'public.aor_pass(uuid)', 'execute')
     and not has_function_privilege('anon', 'public.aor_pass_points(jsonb, integer, boolean, '
       || 'numeric, integer, integer, numeric, integer, integer)', 'execute')

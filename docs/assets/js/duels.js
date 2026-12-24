@@ -8,7 +8,7 @@
 // On a device that knows its athlete, their own live duel also shows what wins it for them
 // (duel-plan.js), from their state as duel-prompt.js fetches it; nobody else sees it.
 
-import { api, keptAnswer, storedName } from './api.js';
+import { api, keptAnswer, storedName, storedToken, withHints } from './api.js';
 import { renderPlan } from './duel-plan.js';
 import { findEpisode, loadEpisodes, playButton } from './radio-player.js';
 import {
@@ -31,6 +31,7 @@ let fetchedAt = 0;            // Date.now() when it came, to move its clock on
 let chosenDay = null;         // the duel day the viewer picked, or null for the default
 let episodes = [];            // the radio episodes (radio_list()), for the finished duels
 let me = null;                // the athlete's own state on a device that knows them, or null
+let lastHints = null;         // the last answer of api.hints, kept in until fresh ones come
 let duelPrompt = null;        // duel-prompt.js once loaded: { reload() }
 const shownMoves = new Map(); // duel id -> the key of the move its chart is showing
 
@@ -439,6 +440,26 @@ function withMoves(duel, root, steps, frame) {
   return box;
 }
 
+// The hints (what wins their duel) for the athlete's state, asked for on their own so that a
+// slow answer never holds the page up. Drawn in only if the state has not changed meanwhile.
+async function addHints(state) {
+  const token = storedToken();
+  if (!state || !token) {
+    return;
+  }
+  try {
+    const hints = await api.hints(token);
+    if (me === state) {
+      lastHints = hints;
+      me = withHints(state, hints);
+      render();
+    }
+  } catch {
+    // An older database, or too slow: no plan this time.
+    lastHints = null;
+  }
+}
+
 // The athlete's own side of a live duel, with its plan, when this device knows them.
 function myDuel(duel) {
   const mine = (me?.duels || []).find((d) => d.id === duel.id);
@@ -641,8 +662,9 @@ import('./duel-prompt.js').then((module) => {
   duelPrompt = module.promptOnLeaderboard({
     refresh: load,
     onState: (state) => {
-      me = state;
+      me = state && withHints(state, lastHints);
       render();
+      addHints(me);
     },
   });
 }).catch(() => {});

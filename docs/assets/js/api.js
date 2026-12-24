@@ -140,6 +140,9 @@ export const api = {
     return result;
   },
   getMe: (token) => rpc('get_me', { p_token: token }),
+  // What wins a duel that is on and how to pass people: {plans: {<duel id>: plan}, pass}.
+  // Asked for on its own, after the state, so that a slow answer never holds the page up.
+  hints: (token) => rpc('my_hints', { p_token: token }),
   checkIn: (token, photoPath = null) => rpc('check_in', {
     p_token: token, p_photo_path: photoPath,
   }),
@@ -186,6 +189,20 @@ function uuid() {
   b[8] = (b[8] & 0x3f) | 0x80;
   const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+// The state with the hints of my_hints in it, as the pages read them: each duel with its
+// plan, and pass. Without hints, the state as it is.
+export function withHints(state, hints) {
+  if (!state || !hints) {
+    return state;
+  }
+  const plans = hints.plans || {};
+  return {
+    ...state,
+    pass: hints.pass ?? null,
+    duels: (state.duels || []).map((d) => (plans[d.id] ? { ...d, plan: plans[d.id] } : d)),
+  };
 }
 
 // Uploads a JPEG blob for the given day ('YYYY-MM-DD') and returns its storage path.

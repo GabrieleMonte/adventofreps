@@ -3,6 +3,7 @@
 
 import {
   api, forgetToken, photoUrl, readToken, rememberName, rememberToken, storedToken, uploadPhoto,
+  withHints,
 } from './api.js';
 import { confetti } from './confetti.js';
 import { renderMoves, setupMoves } from './moves.js';
@@ -47,6 +48,9 @@ let songChoice = null;       // the song being chosen, with its start
 let searchTimer = 0;
 let searchAbort = null;      // the search in flight
 let slideTimer = 0;
+let hints = null;            // the last answer of api.hints: duel plans and pass
+let hintsBusy = false;       // a hints call is in flight
+let hintsAgain = false;      // the state changed while it was: ask once more after it
 
 // Gab's congratulations when a day becomes complete (gab.js). Loaded on its own, so the page
 // works the same if it is missing or broken.
@@ -476,16 +480,51 @@ function renderProgress() {
 // Load and keep fresh
 // ---------------------------------------------------------------------------------------
 
-function accept(newState, options) {
+function accept(newState, options = {}) {
   // A new day starts clean: nothing to undo, and the done view is calm again.
   if (state && newState.today !== state.today) {
     lastChange = null;
     addingMore = false;
+    hints = null;
   }
-  state = newState;
-  loadedAt = performance.now();
+  // The last hints stay in until fresh ones come (refreshHints).
+  state = options.hinted ? newState : withHints(newState, hints);
+  if (!options.hinted) {
+    loadedAt = performance.now();
+  }
   rememberName(state.name);
   render(options);
+  if (!options.hinted) {
+    refreshHints();
+  }
+}
+
+// Asks for the hints (what wins a duel, how to pass people) after each new state, one call at
+// a time, and draws them in when they come. A failure, such as an older database, leaves
+// them out.
+async function refreshHints() {
+  if (!token) {
+    return;
+  }
+  if (hintsBusy) {
+    hintsAgain = true;
+    return;
+  }
+  hintsBusy = true;
+  try {
+    hints = await api.hints(token);
+    if (state) {
+      accept(withHints(state, hints), { hinted: true });
+    }
+  } catch {
+    hints = null;
+  } finally {
+    hintsBusy = false;
+    if (hintsAgain) {
+      hintsAgain = false;
+      refreshHints();
+    }
+  }
 }
 
 async function load() {

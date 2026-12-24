@@ -1885,8 +1885,6 @@ $$;
 --                       had accepted), closed (another duel was agreed for that day),
 --                       starts, ends (aor_duel_span), standing: while an accepted duel is
 --                       not over {my_work, my_target} (the work in its window so far),
---                       plan: while it is on, inside its window, what wins it as things
---                       stand (aor_duel_plan), else null,
 --                       result: null, or once over {outcome: won|lost|tie, my_factor,
 --                       their_factor, my_work, my_target, their_work, their_target}}.
 --                       Nobody challenged anyone in a proposal: role is 'opponent' for both.
@@ -2023,7 +2021,6 @@ begin
         'closed', d.status = 'closed',
         'starts', (select w.starts from aor_duel_span(d) w),
         'ends', (select w.ends from aor_duel_span(d) w),
-        'plan', aor_duel_plan(d, p_id),
         'standing', case when o.is_over is not null and not o.is_over then jsonb_build_object(
           'my_work', case when d.challenger_id = p_id
             then o.challenger_work else o.opponent_work end,
@@ -2129,7 +2126,8 @@ $$;
 
 -- Everything the check-in page needs to know about one athlete. The day, the phase, the
 -- time left, the check-in and the progress are on the athlete's own clock. The big moves
--- are in aor_moves_state; pass is how to move up the leaderboard (aor_pass).
+-- are in aor_moves_state. What wins a duel and how to pass people come apart, from
+-- my_hints, so that they never slow this down.
 create or replace function public.aor_participant_state(p_id uuid)
 returns jsonb
 language plpgsql security definer set search_path = public
@@ -2222,7 +2220,6 @@ begin
     'points', jsonb_array_length(v_days),
     'streak', aor_streak(p_id),
     'rank', aor_rank(p_id),
-    'pass', aor_pass(p_id),
     'days_done', v_days,
     'days_missed', v_missed,
     'has_pin', v_p.pin_hash is not null,
@@ -2336,6 +2333,35 @@ begin
   perform aor_open_round();
 
   return aor_participant_state(v_id);
+end
+$$;
+
+-- The hints of the check-in and Duels pages, asked for on their own after the state, so that
+-- logging in and logging never wait on them: {plans: {<duel id>: plan} for the athlete's
+-- duels that are on now (aor_duel_plan), pass: how to move up the leaderboard (aor_pass)}.
+-- Raises unknown_token.
+create or replace function public.my_hints(p_token text)
+returns jsonb
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_id uuid;
+begin
+  select id into v_id from participants where token = p_token;
+
+  if v_id is null then
+    raise exception 'unknown_token';
+  end if;
+
+  return jsonb_build_object(
+    'plans', coalesce((
+      select jsonb_object_agg(d.id::text, x.plan)
+      from duels d
+      cross join lateral (select aor_duel_plan(d, v_id) as plan) x
+      where v_id in (d.challenger_id, d.opponent_id) and d.status = 'accepted'
+        and d.day between aor_today() - 1 and aor_today() + 1
+        and x.plan is not null), '{}'::jsonb),
+    'pass', aor_pass(v_id));
 end
 $$;
 
@@ -3992,6 +4018,7 @@ revoke all on function
   public.aor_pin_hash(uuid, text), public.set_pin(text, text), public.log_in(text, text),
   public.set_note(text, text), public.aor_clean_song(jsonb), public.set_song(text, jsonb),
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
+  public.my_hints(text),
   public.check_in(text, text), public.log_progress(text, text, numeric),
   public.change_commitment(text, numeric, integer, integer),
   public.set_timezone(text, text),
@@ -4030,6 +4057,7 @@ from public, anon, authenticated;
 
 grant execute on function
   public.sign_up(text, text, numeric, integer, integer, text, text), public.get_me(text),
+  public.my_hints(text),
   public.set_pin(text, text), public.log_in(text, text), public.set_note(text, text),
   public.set_song(text, jsonb),
   public.check_in(text, text), public.log_progress(text, text, numeric),
