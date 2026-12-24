@@ -28,30 +28,32 @@
       <a href="radio.html" aria-current="page">Radio</a>
     </nav>
 
-    <main class="stack">
-      <div class="daymark">
-        <p class="label accent">Advent of Reps Radio</p>
-      </div>
-      <h2 class="display">Radio</h2>
-      <p class="summary">Every finished duel gets its own episode of two to three
-        minutes, called by Bruno and Kev. Episodes come out a few hours after the duel day is
-        over for both athletes.</p>
+    <main>
+      <section class="stack">
+        <div class="daymark">
+          <p class="label accent">Advent of Reps Radio</p>
+        </div>
+        <h2 class="display">Radio</h2>
+        <p class="summary">Every finished duel gets its own episode of two to three
+          minutes, called by Bruno and Kev. Episodes come out a few hours after the duel day is
+          over for both athletes.</p>
 
-      <p class="muted" id="loading">Loading…</p>
+        <p class="muted" id="loading">Loading…</p>
 
-      <!-- The preview of one episode (radio.html?preview=<id>): built by radio.js. -->
-      <section id="preview-section" class="stack" hidden>
-        <p class="label">Preview</p>
-        <ul class="radio-list" id="preview-list"></ul>
+        <!-- The preview of one episode (radio.html?preview=<id>): built by radio.js. -->
+        <section id="preview-section" class="stack" hidden>
+          <p class="label">Preview</p>
+          <ul class="radio-list" id="preview-list"></ul>
+        </section>
+
+        <ul class="radio-list" id="radio-list" hidden></ul>
+
+        <p id="radio-empty" hidden>No episodes yet. The first comes out once the first duel
+          after the radio started is over.</p>
+
+        <p class="caption muted">The hosts and their voices are made with ElevenLabs. Every
+          number comes from the logs; the drama is made up. Each episode has its transcript.</p>
       </section>
-
-      <ul class="radio-list" id="radio-list" hidden></ul>
-
-      <p id="radio-empty" hidden>No episodes yet. The first comes out once the first duel
-        after the radio started is over.</p>
-
-      <p class="caption muted">The hosts and their voices are made with ElevenLabs. Every
-        number comes from the logs; the drama is made up. Each episode has its transcript.</p>
     </main>
 
     <footer class="foot">

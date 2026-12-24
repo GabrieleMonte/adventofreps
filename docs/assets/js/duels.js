@@ -545,6 +545,19 @@ function defaultDay(days) {
   return (soon || !played ? next : played).day;
 }
 
+// On a phone the days are one row that scrolls sideways: bring the chosen one into view,
+// once each time the choice changes, so a refresh does not undo the athlete's own scrolling.
+let centeredDay = null;
+
+function centerChosen(picker, day) {
+  const chosen = picker.querySelector('[aria-pressed="true"]');
+  if (!chosen || day === centeredDay || picker.scrollWidth <= picker.clientWidth) {
+    return;
+  }
+  centeredDay = day;
+  picker.scrollLeft = chosen.offsetLeft - (picker.clientWidth - chosen.offsetWidth) / 2;
+}
+
 function render() {
   const section = $('duels-section');
   if (!data) {
@@ -577,6 +590,7 @@ function render() {
       render();
     },
   }, `Day ${one.day_number}`)));
+  centerChosen(picker, day);
 
   // The viewer's own duel first.
   const mine = storedName();

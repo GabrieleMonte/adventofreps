@@ -275,6 +275,7 @@ footer.foot {
   justify-content: space-between;
 }
 footer.foot a {
+  padding: 10px 0;                            /* a taller target, the line unchanged */
   color: var(--muted);
 }
 
@@ -286,6 +287,10 @@ h2,
 h3,
 p {
   margin: 0;
+}
+p,
+li {
+  text-wrap: pretty;                           /* no lone word at the end of a paragraph */
 }
 
 .hero {
@@ -359,6 +364,10 @@ h2.display {
 }
 .stack-s > * + * {
   margin-top: 10px;
+}
+/* Lists that reset their own margins still keep the stack's space above them. */
+.stack > * + :is(.records, .duel-list, .radio-list) {
+  margin-top: var(--gap);
 }
 
 .rule {
@@ -674,6 +683,7 @@ h2.display {
    --------------------------------------------------------------------------------------- */
 .activities {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 14px;
 }
 
@@ -681,7 +691,8 @@ h2.display {
   position: relative;
   display: grid;
   grid-template-rows: auto 1fr auto;
-  aspect-ratio: 1.618;
+  width: 100%;                                 /* the column's width: the golden ratio */
+  aspect-ratio: 1.618;                         /* and the minimum height never widen it */
   min-height: 208px;
   padding: 18px 20px 16px;
   border: 1px solid var(--line);
@@ -877,6 +888,9 @@ input[type="range"]:focus-visible::-webkit-slider-thumb {
   justify-content: space-between;
   gap: 2px var(--gap);
   flex-wrap: wrap;
+}
+.daymark .label {
+  text-wrap: balance;                          /* no lone word on a second line */
 }
 /* The top of a day: the figures sit close to the title they belong to. */
 .day-head > * + * {
@@ -1733,6 +1747,10 @@ dialog.note-dialog::backdrop {
   justify-content: space-between;
   gap: 6px var(--gap);
   flex-wrap: wrap;
+}
+.moves-head a {
+  margin: -8px 0;
+  padding: 8px 0;                              /* a taller target, the row unchanged */
 }
 .moves {
   display: grid;
@@ -2975,13 +2993,62 @@ dialog.duel-prompt::backdrop {
    each side's factor as a number and a bar (the challenger in the accent, the opponent in
    the text colour and dashed in the race chart), then the race chart.
    --------------------------------------------------------------------------------------- */
+/* The duel days: one chip each, the chosen one filled with the accent. Even rows on wider
+   screens; on a phone one row that scrolls sideways to the screen's edges. */
 .duel-days {
-  max-width: 100%;
-  overflow-x: auto;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(84px, 1fr));
+  gap: 8px;
 }
 .duel-days button {
-  min-width: 0;
+  appearance: none;
+  flex: none;
+  min-width: 76px;
+  min-height: 44px;
+  padding: 6px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: var(--fs-small);
+  font-variant-numeric: lining-nums tabular-nums;
   white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.duel-days button:hover {
+  color: var(--text);
+}
+.duel-days button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+.duel-days button:focus-visible {
+  outline-color: var(--text);
+  outline-offset: 2px;
+}
+@media (max-width: 519px) {
+  .duel-days {
+    display: flex;
+    margin-inline: calc(-1 * var(--edge));
+    margin-bottom: -3px;
+    padding: 3px var(--edge);
+    overflow-x: auto;
+    scroll-padding-inline: var(--edge);
+    scrollbar-width: none;
+    overscroll-behavior-x: contain;
+  }
+  .duel-days::-webkit-scrollbar {
+    display: none;
+  }
+  .duel-days button {
+    min-width: 72px;
+    padding: 6px 12px;
+  }
 }
 .duel-list {
   list-style: none;
@@ -3175,6 +3242,16 @@ dialog.duel-prompt::backdrop {
 }
 .radio-actions {
   padding-top: 4px;
+}
+/* The transcript closes its episode: the next episode's hairline is its only rule. */
+.radio-transcript {
+  border-bottom: 0;
+}
+.radio-episode:has(> .radio-transcript) {
+  padding-bottom: 0;
+}
+.radio-episode:last-child {
+  border-bottom: 1px solid var(--line);
 }
 .radio-lines {
   list-style: none;
