@@ -3391,6 +3391,7 @@ body.has-radio-bar {
 }
 .plan-more[open] > summary {
   margin-bottom: 6px;
+}
 
 /* Pass hint */
 /* "To pass": how the athlete moves up the leaderboard as things stand, under today's
