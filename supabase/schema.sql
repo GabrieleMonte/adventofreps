@@ -395,6 +395,153 @@ begin
 end
 $$;
 
+-- The memo: what can no longer change, kept so that scores are not worked out again from
+-- every row on every visit. Results are the same with or without it (aor_score_fresh and the
+-- other _fresh functions work them out without it, for checks).
+--   aor_memo_days   one row per athlete and challenge day that is over on their clock: the
+--                   row of aor_daily_parts for that day (present false when it has none).
+--   aor_memo_duels  one row per accepted duel that is over: what aor_duel_outcome returned.
+-- ends is when the day or the duel ends (aor_day_end, aor_duel_span): a row is only read once
+-- aor_now() has passed it, so moving the clock back never reads a row from later. Rows are
+-- added by aor_freeze and removed by the aor_memo_forget triggers whenever something they were
+-- worked out from changes (a make-up entry on a past day, a duel, a commitment, a zone, the
+-- special days, the config). There are no foreign keys, so that adding a row never waits on a
+-- lock: a row of a removed athlete or duel is removed by the same triggers.
+create table if not exists public.aor_memo_days (
+  participant_id uuid not null,
+  day            date not null,
+  ends           timestamptz not null,
+  present        boolean not null,
+  work           integer not null,
+  streak         integer not null,
+  tough_day      integer not null,
+  theme          integer not null,
+  primary key (participant_id, day)
+);
+
+create table if not exists public.aor_memo_duels (
+  duel_id           uuid primary key,
+  challenger_id     uuid not null,
+  opponent_id       uuid not null,
+  day               date not null,
+  ends              timestamptz not null,
+  challenger_work   integer,
+  challenger_target integer,
+  opponent_work     integer,
+  opponent_target   integer,
+  winner_id         uuid,
+  loser_id          uuid
+);
+
+alter table public.aor_memo_days enable row level security;
+alter table public.aor_memo_duels enable row level security;
+revoke all on public.aor_memo_days, public.aor_memo_duels from anon, authenticated;
+grant all on public.aor_memo_days, public.aor_memo_duels to service_role;
+
+-- The advisory lock that keeps the memo from being filled from data that is being changed:
+-- every change that removes memo rows holds it shared until it commits, and aor_freeze only
+-- adds rows while it holds it alone (it never waits for it), so a row is never added from a
+-- snapshot that misses a change whose removal has already run.
+create or replace function public.aor_memo_key()
+returns bigint
+language sql immutable
+as $$
+  select 2026120731::bigint
+$$;
+
+-- Removes the memo rows that one changed row of p_table (as JSON, before or after the change)
+-- may have been worked out from. Generous: whole days from the changed one on, and every
+-- duel of the athlete from that day on (a duel target averages the days before it and leaves
+-- out earlier duel days).
+create or replace function public.aor_memo_forget_row(p_table text, p_row jsonb)
+returns void
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_id  uuid := coalesce(p_row->>'participant_id', p_row->>'id')::uuid;
+  v_day date := (p_row->>'day')::date;
+begin
+  if p_table in ('progress', 'checkins') then
+    -- The day's work, theme and tough-day bonus, the streak bonuses from then on, and
+    -- (progress) duel work before December 20 and the duel targets of later days.
+    delete from aor_memo_days m where m.participant_id = v_id and m.day >= v_day;
+    delete from aor_memo_duels m
+    where v_id in (m.challenger_id, m.opponent_id) and m.day >= v_day;
+  elsif p_table = 'progress_log' then
+    delete from aor_memo_duels m
+    where v_id in (m.challenger_id, m.opponent_id) and m.day >= v_day;
+  elsif p_table in ('commitments', 'timezones', 'participants') then
+    -- Targets (commitments), when days and duels end (timezones): all of the athlete's.
+    delete from aor_memo_days m where m.participant_id = v_id;
+    delete from aor_memo_duels m where v_id in (m.challenger_id, m.opponent_id);
+  elsif p_table = 'duels' then
+    delete from aor_memo_duels m
+    where m.duel_id = v_id
+       or (m.day >= v_day
+           and (m.challenger_id in ((p_row->>'challenger_id')::uuid,
+                                    (p_row->>'opponent_id')::uuid)
+                or m.opponent_id in ((p_row->>'challenger_id')::uuid,
+                                     (p_row->>'opponent_id')::uuid)));
+  else
+    delete from aor_memo_days;
+    delete from aor_memo_duels;
+  end if;
+end
+$$;
+
+-- The trigger behind every removal: for one row, its rows before and after the change
+-- (aor_memo_forget_row); for a whole statement (the config, the special days, a truncate),
+-- the whole memo.
+create or replace function public.aor_memo_forget()
+returns trigger
+language plpgsql security definer set search_path = public
+as $$
+begin
+  perform pg_advisory_xact_lock_shared(aor_memo_key());
+
+  if TG_LEVEL = 'STATEMENT' then
+    delete from aor_memo_days;
+    delete from aor_memo_duels;
+    return null;
+  end if;
+
+  if TG_OP in ('UPDATE', 'DELETE') then
+    perform aor_memo_forget_row(TG_TABLE_NAME, to_jsonb(OLD));
+  end if;
+
+  if TG_OP in ('INSERT', 'UPDATE') then
+    perform aor_memo_forget_row(TG_TABLE_NAME, to_jsonb(NEW));
+  end if;
+
+  return null;
+end
+$$;
+
+do $$
+declare
+  v_table text;
+begin
+  foreach v_table in array array['progress', 'progress_log', 'checkins', 'commitments',
+                                 'timezones', 'duels', 'participants', 'config',
+                                 'day_rules'] loop
+    execute format('drop trigger if exists aor_memo_forget on public.%I', v_table);
+    execute format('drop trigger if exists aor_memo_forget_all on public.%I', v_table);
+    if v_table in ('config', 'day_rules') then
+      execute format('create trigger aor_memo_forget_all after insert or update or delete '
+                     'or truncate on public.%I for each statement '
+                     'execute function public.aor_memo_forget()', v_table);
+    else
+      execute format('create trigger aor_memo_forget after %s on public.%I for each row '
+                     'execute function public.aor_memo_forget()',
+                     case when v_table = 'participants' then 'delete'
+                          else 'insert or update or delete' end, v_table);
+      execute format('create trigger aor_memo_forget_all after truncate on public.%I '
+                     'for each statement execute function public.aor_memo_forget()', v_table);
+    end if;
+  end loop;
+end
+$$;
+
 
 -- =====================================================================================
 -- 3. Internal helpers (not callable with the public key)
@@ -710,11 +857,12 @@ as $$
        + aor_rule_activity_score(p_day, 'situps', p_situps)
 $$;
 
--- Every challenge day of one athlete with work or a bonus: the work points (theme
--- applied) and the bonus points in three parts: the streak bonus, the completion bonus of
--- a tough day (completed days only) and the all-three bonus of a theme day (at least 1
--- mile, 25 push-ups and 50 sit-ups logged that day).
-create or replace function public.aor_daily_parts(p_id uuid)
+-- Every challenge day of one athlete with work or a bonus, from day p_from on: the work
+-- points (theme applied) and the bonus points in three parts: the streak bonus, the
+-- completion bonus of a tough day (completed days only) and the all-three bonus of a theme
+-- day (at least 1 mile, 25 push-ups and 50 sit-ups logged that day). Always worked out
+-- afresh; aor_daily_parts reads the days that are over from the memo.
+create or replace function public.aor_daily_parts_from(p_id uuid, p_from date)
 returns table (day date, work integer, streak integer, tough_day integer, theme integer)
 language sql stable security definer set search_path = public
 as $$
@@ -735,8 +883,57 @@ as $$
   left join checkins k on k.participant_id = p_id and k.day = d.day
   left join aor_streak_bonuses(p_id) s on s.day = d.day
   left join day_rules r on r.day = d.day
-  where d.day between f.start_date and f.end_date
+  where d.day between f.start_date and f.end_date and d.day >= p_from
   order by d.day
+$$;
+
+-- Every day of aor_daily_parts_from, from the first day on, worked out afresh.
+create or replace function public.aor_daily_parts_fresh(p_id uuid)
+returns table (day date, work integer, streak integer, tough_day integer, theme integer)
+language sql stable security definer set search_path = public
+as $$
+  select * from aor_daily_parts_from(p_id, '-infinity')
+$$;
+
+-- Whether the memo may be read: always, except where aor.memo is 'off' (the _fresh
+-- functions, and checks).
+create or replace function public.aor_memo_on()
+returns boolean
+language sql stable
+as $$
+  select current_setting('aor.memo', true) is distinct from 'off'
+$$;
+
+-- Every challenge day of one athlete with work or a bonus, as aor_daily_parts_from from the
+-- first day: the days at the start that are in the memo and over on the athlete's clock
+-- (aor_memo_days) are read from it, the rest are worked out afresh.
+create or replace function public.aor_daily_parts(p_id uuid)
+returns table (day date, work integer, streak integer, tough_day integer, theme integer)
+language plpgsql stable security definer set search_path = public
+as $$
+declare
+  v_now  timestamptz := aor_now();
+  v_from date := '-infinity';      -- the first day worked out afresh
+begin
+  if aor_memo_on() then
+    -- The first challenge day (or the day after the last) with no memo row to read.
+    select min(g.day)::date into v_from
+    from config f
+    cross join lateral generate_series(f.start_date::timestamp, (f.end_date + 1)::timestamp,
+                                       interval '1 day') as g (day)
+    where not exists (select 1 from aor_memo_days m
+                      where m.participant_id = p_id and m.day = g.day::date
+                        and m.ends <= v_now);
+
+    return query
+      select m.day, m.work, m.streak, m.tough_day, m.theme
+      from aor_memo_days m
+      where m.participant_id = p_id and m.day < v_from and m.ends <= v_now and m.present
+      order by m.day;
+  end if;
+
+  return query select * from aor_daily_parts_from(p_id, v_from);
+end
 $$;
 
 -- Every challenge day of one athlete with work or a bonus: the work points (theme
@@ -930,8 +1127,9 @@ $$;
 -- (aor_duel_work) / duel target (aor_duel_target); the higher
 -- factor wins (compared exactly, by cross-multiplying), an exact tie has no winner.
 -- winner_id and loser_id are null until the duel is over and on a tie. No row for a duel
--- that is not accepted.
-create or replace function public.aor_duel_outcome(p_duel uuid)
+-- that is not accepted. Always worked out afresh; aor_duel_outcome reads a duel that is over
+-- from the memo.
+create or replace function public.aor_duel_outcome_fresh(p_duel uuid)
 returns table (
   is_over boolean, challenger_work integer, challenger_target integer,
   opponent_work integer, opponent_target integer, winner_id uuid, loser_id uuid
@@ -955,6 +1153,33 @@ as $$
            aor_duel_target(d.opponent_id, d.day) as ot
   ) o
   where d.id = p_duel and d.status = 'accepted'
+$$;
+
+-- The result of an accepted duel, as aor_duel_outcome_fresh: read from the memo
+-- (aor_memo_duels) once the duel is over, else worked out afresh.
+create or replace function public.aor_duel_outcome(p_duel uuid)
+returns table (
+  is_over boolean, challenger_work integer, challenger_target integer,
+  opponent_work integer, opponent_target integer, winner_id uuid, loser_id uuid
+)
+language plpgsql stable security definer set search_path = public
+as $$
+begin
+  if aor_memo_on() then
+    return query
+      select true, m.challenger_work, m.challenger_target, m.opponent_work,
+             m.opponent_target, m.winner_id, m.loser_id
+      from aor_memo_duels m
+      join duels d on d.id = m.duel_id and d.status = 'accepted'
+      where m.duel_id = p_duel and m.ends <= aor_now();
+
+    if found then
+      return;
+    end if;
+  end if;
+
+  return query select * from aor_duel_outcome_fresh(p_duel);
+end
 $$;
 
 -- A duel factor for display: work / target to two decimals, null without a target.
@@ -1264,7 +1489,9 @@ as $$
 $$;
 
 -- Every transfer of points from a big move that concerns the athlete: the heists and duels
--- (aor_transfers), and the wager on the last day once it is over (+ or - the amount).
+-- (aor_transfers), and the wager on the last day once it is over (+ or - the amount). The
+-- wager is only looked at once the athlete's last day is over (its is_over), so that its
+-- amount is not worked out for nothing before then.
 create or replace function public.aor_move_points(p_id uuid)
 returns table (day date, kind text, points integer)
 language sql stable security definer set search_path = public
@@ -1273,7 +1500,7 @@ as $$
   union all
   select f.end_date, 'wager', case when o.won then o.amount else -o.amount end
   from config f cross join lateral aor_wager_outcome(p_id) o
-  where o.is_over
+  where aor_now() >= aor_day_end(p_id, f.end_date) and o.is_over
 $$;
 
 -- Score of the athlete: work and bonuses of every challenge day added up, plus the points
@@ -1316,6 +1543,158 @@ as $$
   select 1 + count(*)::integer
   from participants q
   where aor_score(q.id) > (select aor_score(p_id))
+$$;
+
+-- Score and place worked out afresh, without the memo, for checks: always equal to aor_score
+-- and aor_rank. aor.memo is 'off' while they work, then back to what it was.
+create or replace function public.aor_score_fresh(p_id uuid)
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_memo  text := current_setting('aor.memo', true);
+  v_score integer;
+begin
+  perform set_config('aor.memo', 'off', true);
+  v_score := aor_score(p_id);
+  perform set_config('aor.memo', coalesce(v_memo, ''), true);
+  return v_score;
+end
+$$;
+
+create or replace function public.aor_rank_fresh(p_id uuid)
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_memo text := current_setting('aor.memo', true);
+  v_rank integer;
+begin
+  perform set_config('aor.memo', 'off', true);
+  v_rank := aor_rank(p_id);
+  perform set_config('aor.memo', coalesce(v_memo, ''), true);
+  return v_rank;
+end
+$$;
+
+-- Fills the memo (aor_memo_days, aor_memo_duels) with what is over and not in it yet, and
+-- returns how many rows it added. Called at the start of the calls that read scores (get_me,
+-- log_in, leaderboard, job_roster); STABLE functions cannot write, so the reads themselves
+-- only use what is there. Cheap when there is nothing to add: then it takes no lock. A day or
+-- a duel is only added 5 minutes after it ends (on top of the lock), and nothing is added
+-- unless this call holds the memo lock alone (aor_memo_key): it never waits for it, so a
+-- change being made elsewhere just leaves the work to a later call. Only under read committed,
+-- where each statement sees every change committed before it. It never raises: the memo only
+-- saves time, and a failure leaves the scores to be worked out afresh.
+create or replace function public.aor_freeze()
+returns integer
+language plpgsql security definer set search_path = public
+as $$
+declare
+  c_margin constant interval := interval '5 minutes';
+  v_cfg    config;
+  v_now    timestamptz;
+  v_ids    uuid[];           -- athletes with a day over that is not in the memo
+  v_duels  boolean;          -- an accepted duel over that is not in the memo
+  v_days   integer := 0;
+  v_count  integer := 0;
+begin
+  if current_setting('transaction_isolation') <> 'read committed' or not aor_memo_on() then
+    return 0;
+  end if;
+
+  select * into v_cfg from config;
+  v_now := aor_now();
+
+  -- ---- Anything to add? (no lock yet) ----
+  -- The last day of each athlete that ended at least c_margin ago, and whether every day from
+  -- the first one to it is in the memo.
+  with yesterday as materialized (
+    select q.id, aor_local_today(q.id) - 1 as day from participants q
+  ), last as materialized (
+    select y.id, least(v_cfg.end_date, case when aor_day_end(y.id, y.day) <= v_now - c_margin
+                                            then y.day else y.day - 1 end) as day
+    from yesterday y
+  )
+  select array_agg(l.id) into v_ids
+  from last l
+  where l.day >= v_cfg.start_date
+    and (select count(*) from aor_memo_days m
+         where m.participant_id = l.id and m.day between v_cfg.start_date and l.day)
+        < l.day - v_cfg.start_date + 1;
+
+  -- A duel on day D is over at the end of D on someone's clock, never before 23:00 UTC of D.
+  with open as materialized (
+    select d.* from duels d
+    where d.status = 'accepted' and d.day <= (v_now at time zone 'UTC')::date + 1
+      and not exists (select 1 from aor_memo_duels m where m.duel_id = d.id)
+  )
+  select exists (
+    select 1 from open d cross join lateral aor_duel_span(d::duels) w
+    where w.ends <= v_now - c_margin)
+  into v_duels;
+
+  if v_ids is null and not v_duels then
+    return 0;
+  end if;
+
+  if not pg_try_advisory_xact_lock(aor_memo_key()) then
+    return 0;
+  end if;
+
+  -- ---- Days (each statement below sees every change committed before the lock) ----
+  if v_ids is not null then
+    with parts as materialized (
+      select q.id, a.*
+      from unnest(v_ids) as q (id)
+      cross join lateral aor_daily_parts_from(q.id, '-infinity') a
+    )
+    insert into aor_memo_days (participant_id, day, ends, present, work, streak, tough_day,
+                               theme)
+    select q.id, g.day::date, e.ends, a.day is not null, coalesce(a.work, 0),
+           coalesce(a.streak, 0), coalesce(a.tough_day, 0), coalesce(a.theme, 0)
+    from unnest(v_ids) as q (id)
+    cross join lateral generate_series(v_cfg.start_date::timestamp, v_cfg.end_date::timestamp,
+                                       interval '1 day') as g (day)
+    cross join lateral (select aor_day_end(q.id, g.day::date) as ends) e
+    left join parts a on a.id = q.id and a.day = g.day::date
+    where e.ends <= v_now - c_margin
+      and not exists (select 1 from aor_memo_days m
+                      where m.participant_id = q.id and m.day = g.day::date)
+    on conflict do nothing;
+
+    get diagnostics v_days = row_count;
+  end if;
+
+  -- ---- Duels ----
+  if v_duels then
+    with open as materialized (
+      select d.* from duels d
+      where d.status = 'accepted' and d.day <= (v_now at time zone 'UTC')::date + 1
+        and not exists (select 1 from aor_memo_duels m where m.duel_id = d.id)
+    ), over as materialized (
+      select d.id, d.challenger_id, d.opponent_id, d.day, w.ends
+      from open d cross join lateral aor_duel_span(d::duels) w
+      where w.ends <= v_now - c_margin
+    )
+    insert into aor_memo_duels (duel_id, challenger_id, opponent_id, day, ends,
+                                challenger_work, challenger_target, opponent_work,
+                                opponent_target, winner_id, loser_id)
+    select v.id, v.challenger_id, v.opponent_id, v.day, v.ends, o.challenger_work,
+           o.challenger_target, o.opponent_work, o.opponent_target, o.winner_id, o.loser_id
+    from over v
+    cross join lateral aor_duel_outcome_fresh(v.id) o
+    where o.is_over
+    on conflict do nothing;
+
+    get diagnostics v_count = row_count;
+  end if;
+
+  return v_days + v_count;
+exception when others then
+  raise log 'aor_freeze: %', sqlerrm;
+  return 0;
+end
 $$;
 
 -- Missed days of the athlete: every day from their first day up to their own last finished
@@ -2331,6 +2710,7 @@ begin
   end if;
 
   perform aor_open_round();
+  perform aor_freeze();
 
   return aor_participant_state(v_id);
 end
@@ -3239,6 +3619,8 @@ begin
 
   delete from login_attempts where email = v_email;
 
+  perform aor_freeze();
+
   return jsonb_build_object('ok', true, 'token', v_p.token) || aor_participant_state(v_p.id);
 end
 $$;
@@ -3432,6 +3814,23 @@ begin
 end
 $$;
 
+-- The whole leaderboard worked out afresh, without the memo, for checks: always equal to
+-- aor_leaderboard_build(). aor.memo is 'off' while it works, then back to what it was.
+create or replace function public.aor_leaderboard_build_fresh()
+returns jsonb
+language plpgsql security definer set search_path = public
+as $$
+declare
+  v_memo  text := current_setting('aor.memo', true);
+  v_board jsonb;
+begin
+  perform set_config('aor.memo', 'off', true);
+  v_board := aor_leaderboard_build();
+  perform set_config('aor.memo', coalesce(v_memo, ''), true);
+  return v_board;
+end
+$$;
+
 -- The leaderboard (public). The last answer is served again while nothing it reads has
 -- changed (aor_data_version) and it is under 30 seconds old on the database clock; the
 -- fields that follow the clock alone (phase, today, the countdown, today's rule, whether
@@ -3457,6 +3856,7 @@ begin
     and c.computed_at <= v_now and c.computed_at > v_now - interval '30 seconds';
 
   if v_body is null then
+    perform aor_freeze();
     v_body := aor_leaderboard_build();
     insert into board_cache (id, version, computed_at, body)
     values (1, v_version, v_now, v_body)
@@ -3613,6 +4013,7 @@ begin
   v_today := aor_today();
 
   perform aor_open_round();
+  perform aor_freeze();
 
   -- Every score is worked out once and ranked here: calling aor_rank for each athlete would
   -- work out everyone's score again every time, and run into the 3 s limit of the API.
@@ -4050,6 +4451,11 @@ revoke all on function
   public.aor_move_points(uuid), public.aor_moves_state(uuid),
   public.aor_lock_athletes(uuid[]), public.aor_match_pairs(date, integer),
   public.aor_open_round(),
+  public.aor_memo_key(), public.aor_memo_forget_row(text, jsonb), public.aor_memo_forget(),
+  public.aor_memo_on(), public.aor_daily_parts_from(uuid, date),
+  public.aor_daily_parts_fresh(uuid), public.aor_duel_outcome_fresh(uuid),
+  public.aor_score_fresh(uuid), public.aor_rank_fresh(uuid),
+  public.aor_leaderboard_build_fresh(), public.aor_freeze(),
   public.claim_heist(text, uuid), public.challenge_duel(text, uuid, date, integer),
   public.respond_duel(text, uuid, boolean), public.cancel_duel(text, uuid),
   public.set_wager(text, integer), public.clear_wager(text)

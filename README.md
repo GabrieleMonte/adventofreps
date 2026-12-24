@@ -67,6 +67,13 @@ last piece of progress that completes the target, before midnight in the athlete
 zone; days, misses and streaks are derived from the check-ins and points from the logged
 work, not from when a job runs.
 
+The points of days and duels that are over are kept in a memo (`aor_memo_days`,
+`aor_memo_duels`), filled by `aor_freeze()` when a page loads, so that scores are not worked
+out again from every row on every visit. Results are the same with or without it. Editing past
+data by hand (a make-up entry, a duel, a commitment) is fine: triggers drop what the change
+touches, and it is worked out again. `aor_score_fresh`, `aor_rank_fresh` and
+`aor_leaderboard_build_fresh` give the same results without the memo, for checks.
+
 ## Set-up
 
 1. **Supabase.** Create a project, open the SQL editor, run `supabase/schema.sql`, then
