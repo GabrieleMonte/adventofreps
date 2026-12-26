@@ -9,9 +9,13 @@ export const ICONS = {
     + '<path d="M27 17.5l7.5 3.5 4.5-4.5"/><path d="M27 17.5l-7.5-1.5-4.5 5"/>'
     + '<path d="M21.5 27l8.5 4-2.5 9.5"/><path d="M21.5 27 15 33l-8-1.5"/>'
     + '<path d="M5 43.5h38" stroke-width="0.9"/></svg>',
-  pushups: `${SVG_OPEN}<circle cx="38" cy="18.5" r="4"/><path d="M33.5 23 8 36.5"/>`
-    + '<path d="M30.5 24.5v13.5"/><path d="M27.5 38h6"/><path d="M8 36.5V38"/>'
-    + '<path d="M4 40.5h40" stroke-width="0.9"/></svg>',
+  // Two small figures: a push-up, and a pull-up hanging from its bar.
+  pushups: `${SVG_OPEN}<circle cx="24.5" cy="25.5" r="3"/><path d="M21 29 5 37.5"/>`
+    + '<path d="M19 30v8.5"/><path d="M17 38.5h4"/><path d="M5 37.5v1"/>'
+    + '<path d="M2 40.5h26" stroke-width="0.9"/>'
+    + '<path d="M30 6h17"/><circle cx="38.5" cy="12" r="3"/>'
+    + '<path d="M33 6v8l5.5 4.5L44 14V6"/><path d="M38.5 18.5V29"/>'
+    + '<path d="M36 40.5 38.5 29 41 40.5"/></svg>',
   situps: `${SVG_OPEN}<circle cx="12" cy="16" r="4"/><path d="M22 36 14.5 20.5"/>`
     + '<path d="M22 36l9.5-11L40 36"/><path d="M16.5 24.5l11.5-1"/>'
     + '<path d="M4 38.5h40" stroke-width="0.9"/></svg>',
@@ -21,10 +25,12 @@ export const ICONS = {
     + 'a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.6"/></svg>',
 };
 
-// Limits match the database rules in supabase/schema.sql.
+// Limits match the database rules in supabase/schema.sql. `note` is a hint shown under
+// the buttons that log it: pull-ups go into the push-up total, one for one.
 export const ACTIVITIES = [
   { key: 'miles', name: 'Run/walk', unit: 'miles', min: 1, max: 10, step: 0.5 },
-  { key: 'pushups', name: 'Push-ups', unit: 'push-ups', min: 20, max: 500, step: 10 },
+  { key: 'pushups', name: 'Push-ups', unit: 'push-ups', min: 20, max: 500, step: 10,
+    note: 'Pull-ups count too, same value.' },
   { key: 'situps', name: 'Sit-ups', unit: 'sit-ups', min: 50, max: 500, step: 10 },
 ];
 

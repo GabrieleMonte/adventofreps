@@ -123,7 +123,9 @@ export function buildProgress(list, parts, { compact = false, onAdd, onUndo }) {
     });
 
     const controls = el('div', { class: 'progress-controls' },
-      el('div', { class: 'progress-quick' }, quick, otherOpen), other, error, undo);
+      el('div', { class: 'progress-quick' }, quick, otherOpen),
+      activity.note ? el('p', { class: 'small muted' }, activity.note) : null,
+      other, error, undo);
 
     // "20 of 30 push-ups": the count carries the target and, in a row with a head, the unit.
     const head = compact ? null : el('div', { class: 'progress-head' },

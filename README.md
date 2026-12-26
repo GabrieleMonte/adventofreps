@@ -2,7 +2,8 @@
 
 A daily athletic challenge among friends, December 7 to 31, 2026. Each athlete follows
 their own time zone (Eastern, Central, Mountain, Pacific or Italy).
-Pick run/walk, push-ups or sit-ups and log every day. Two things are counted. Days: a day
+Pick run/walk, push-ups or sit-ups and log every day (pull-ups are logged as push-ups, one
+for one, in the same total). Two things are counted. Days: a day
 counts when the full target is reached before the athlete's midnight; a missed day cannot be
 made up. Points: everything logged scores, `round(100 * (amount / benchmark) ^ 0.75)` per
 activity per day with benchmarks of 1 mile (run or walk), 75 push-ups and 200 sit-ups (about

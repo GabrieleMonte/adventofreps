@@ -1606,7 +1606,8 @@ def test_the_25_prewritten_mornings_suit_everyone():
     for number, row in enumerate(rows, start=1):
         assert row['subject'].startswith(f'Day {number}: '), row['day']
         paragraph, *news = row['body'].split('\n')
-        assert bool(news) is (row['day'] == '2026-12-18') and len(news) <= 1, row['day']
+        assert bool(news) is (row['day'] in ('2026-12-18', '2026-12-26')), row['day']
+        assert len(news) <= 1, row['day']
 
         for field in ('subject', 'headline', 'body'):
             assert not OUT_WORDS.search(row[field]), (row['day'], field)

@@ -66,7 +66,8 @@ One change to the final wager: it is now a single choice. By December 30, pick h
    'Merry Christmas. Yes, today counts; the calendar was very clear about that when you signed up. The kindest plan is to do it this morning, before lunch, while moving is still possible. Then eat, laugh, and celebrate like someone who has earned every bite. I hope your day is a happy one.',
    'https://media.giphy.com/media/l0d8yIaVXgOLgO3x39/giphy-downsized.gif', 'l0d8yIaVXgOLgO3x39', 'christmas dance', 'prewritten'),
   ('2026-12-26', 'Day 20: Leftovers are fuel', 'Powered by yesterday''s dinner.',
-   'Welcome to the day after. You are carrying some extra fuel this morning, so you may as well put it to use. Twenty days are done and only five remain after this one. The sofa has never looked better, I know, but it will still be there when you are finished. Move first.',
+   'Welcome to the day after. You are carrying some extra fuel this morning, so you may as well put it to use. Twenty days are done and only five remain after this one. The sofa has never looked better, I know, but it will still be there when you are finished. Move first.
+One small addition: pull-ups now count too, exactly like push-ups. One pull-up is worth one push-up, for your target and for your points, so just add them to your push-ups when you log.',
    'https://media.giphy.com/media/xT3i135q0kjInbkdFK/giphy.gif', 'xT3i135q0kjInbkdFK', 'food coma', 'prewritten'),
   ('2026-12-27', 'Day 21: They say 21 days makes a habit', 'Officially a habit. Allegedly.',
    'They say it takes twenty-one days to build a habit. They say a great many things, but here you are on day twenty-one, and it is clearly easier than it was on day three. Whatever the science says, something has changed, and you did that. Log today, creature of habit.',
