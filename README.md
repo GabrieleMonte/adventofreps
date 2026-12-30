@@ -38,9 +38,9 @@ unanswered or declined proposal is visible only to its two people.
 
 The final wager is one choice, made by the end of December 30: 2, 3, 4, 5, 7, 10 or 15 times
 the usual day. The usual day is, for each activity, the average per day over the finished days
-with any work logged, rounded first and then multiplied (`aor_wager_goals`). The amounts are
-frozen when the wager is set, and all of them must be reached on December 31, with a photo. The
-stake, won or lost, is the share 30% - 45% / times of the points at the end of December 30
+with any work logged, without the athlete's duel days (since December 30), rounded first and
+then multiplied (`aor_wager_goals`). The amounts are frozen when the wager is set, and all of
+them must be reached on December 31, with a photo. The stake, won or lost, is the share 30% - 45% / times of the points at the end of December 30
 (`aor_wager_percent`, `aor_wager_base`). It is never stored: `aor_wager_outcome` works it out
 for the page, the score, the leaderboard and the emails alike. A late duel of December 30 can
 still move it until that day is over for everyone, 2:00 AM Central on December 31.

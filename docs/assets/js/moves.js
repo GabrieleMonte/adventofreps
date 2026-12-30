@@ -612,7 +612,7 @@ function renderWager(s) {
   $('wager-pick-end').hidden = !picking;
   if (picking) {
     $('wager-usual').replaceChildren('Your usual day: ', el('b', {}, amounts(w.usual_day)),
-      '. It is your average over the days you logged.');
+      '. It is your average over the days you logged, without duel days.');
     renderChoices(w);
     $('wager-pick-save').hidden = !stakeOf;
     $('wager-pick-save').textContent = stakeOf ? `Set the wager at ${stakeOf.times} times` : '';

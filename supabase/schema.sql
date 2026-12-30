@@ -1399,6 +1399,8 @@ $$;
 -- nothing logged are left out, so that missing days does not make it easier. An activity
 -- that rounds to 0 is null: not part of the usual day. All null without a day of work. fits:
 -- whether it can be logged in one day (30 miles, 2,000 reps). p_times 1 is the usual day.
+-- From December 30, 2026 the athlete's own duel days (an accepted duel) are left out too, as
+-- in aor_duel_target: they are days of pushing past the usual, not usual days.
 create or replace function public.aor_wager_goals(p_id uuid, p_day date, p_times integer)
 returns table (miles numeric, pushups integer, situps integer, fits boolean)
 language sql stable security definer set search_path = public
@@ -1413,6 +1415,10 @@ as $$
     from progress g cross join config f
     where g.participant_id = p_id and g.day >= f.start_date and g.day < p_day
       and g.day <= f.end_date and (g.miles > 0 or g.pushups > 0 or g.situps > 0)
+      and (p_day < date '2026-12-30' or not exists (
+        select 1 from duels d
+        where d.day = g.day and d.status = 'accepted'
+          and p_id in (d.challenger_id, d.opponent_id)))
   ) u
 $$;
 

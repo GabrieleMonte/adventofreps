@@ -2329,8 +2329,9 @@ begin
     and (s->'wager'->'done'->>'pushups')::int = 0 and not (s->'wager'->>'reached')::boolean,
     'locked at the start of her December 31';
   s := set_wager(pg_temp.token_of('hal@example.com'), 3);
-  assert s->'wager'->'goals' = '{"miles": 10.2, "pushups": 90, "situps": 180}'::jsonb
-    and s->'wager'->'done' = 'null'::jsonb, 'Hal can still change it';
+  assert s->'wager'->'goals' = '{"miles": 24.6, "pushups": 90, "situps": 180}'::jsonb
+    and s->'wager'->'done' = 'null'::jsonb,
+    'Hal can still change it: 3 times December 9, his only day without a duel';
 end
 $$;
 
@@ -2352,7 +2353,7 @@ declare
   s  jsonb;
 begin
   -- Hal: exactly the three amounts, in steps of 0.1 among others, with a photo.
-  perform log_progress(th, 'miles', 10.1);
+  perform log_progress(th, 'miles', 24.5);
   perform log_progress(th, 'pushups', 90);
   s := log_progress(th, 'situps', 180);
   assert not (s->'wager'->>'reached')::boolean, '0.1 miles are missing';
@@ -2415,10 +2416,10 @@ declare
 begin
   s := get_me(pg_temp.token_of('hal@example.com'));
   assert s->'wager'->'result' = jsonb_build_object('won', true, 'reached', true, 'photo', true,
-    'work', aor_day_score(10.2, 90, 180)), 'Hal won';
+    'work', aor_day_score(24.6, 90, 180)), 'Hal won';
   assert v_won > 0 and (s->'wager'->>'amount')::int = v_won
     and (s->>'moves_points')::int = 70 + v_won
-    and (s->>'score')::int = v_before + aor_day_score(10.2, 90, 180) + v_won,
+    and (s->>'score')::int = v_before + aor_day_score(24.6, 90, 180) + v_won,
     'score = December 30 + the work of December 31 + 15% of December 30';
   assert (pg_temp.board_row(l, 'Hal')->>'moves')::int = 70 + v_won
     and (pg_temp.board_row(l, 'Hal')->>'score')::int = (s->>'score')::int
@@ -2634,6 +2635,36 @@ begin
   assert s->'goals' = '{"miles": 3.0, "pushups": 90, "situps": 180}'::jsonb
     and s->'usual_day' = '{"miles": 2.9, "pushups": 77, "situps": 155}'::jsonb,
     'frozen when the wager was set';
+
+  -- From December 30 the usual day leaves out the athlete's own duel days (accepted only).
+  declare
+    eve  uuid := (select id from participants where email = 'eve@example.com');
+    cam  uuid := (select id from participants where email = 'cam@example.com');
+    n    integer;
+    want jsonb;
+  begin
+    insert into duels (challenger_id, opponent_id, day, stake, status)
+    values (eve, cam, '2026-12-21', 100, 'accepted'), (cam, eve, '2026-12-22', 100, 'accepted'),
+           (eve, cam, '2026-12-23', 100, 'declined');
+    select count(*), jsonb_build_object('miles', round(sum(miles) / count(*), 1),
+             'pushups', round(sum(pushups)::numeric / count(*)),
+             'situps', round(sum(situps)::numeric / count(*)))
+    into n, want from progress
+    where participant_id = eve and day < '2026-12-30' and day not in ('2026-12-21', '2026-12-22')
+      and (miles > 0 or pushups > 0 or situps > 0);
+    s := get_me(pg_temp.token_of('eve@example.com'))->'wager';
+    assert s->'usual_day' = want and (s->'usual_day'->>'miles')::numeric < 2.9,
+      'two duel days of 5 miles are left out, the day of a declined duel is not';
+    assert s->'goals' = '{"miles": 3.0, "pushups": 90, "situps": 180}'::jsonb,
+      'a wager already set stays';
+    assert (select miles from aor_wager_goals(eve, '2026-12-29', 1))
+           = (select round(sum(miles) / count(*), 1) from progress
+              where participant_id = eve and day < '2026-12-29'
+                and (miles > 0 or pushups > 0 or situps > 0)), 'before December 30: every day';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
 
   s := set_wager(td, 2);
   assert (s->>'target_day')::int = 37 and (s->'wager'->'goals'->>'miles')::numeric = 20
