@@ -1054,12 +1054,20 @@ $$;
 -- the one furthest west to midnight for the one furthest east. Both race in the same hours
 -- and finish at the same moment, so neither knows the other's final number before the end.
 -- No row for a duel day before December 20 (each side then had their own whole day).
+-- One exception, asked for by Gab: Gab against Manu on December 30 starts at 7:00 AM in Italy
+-- (midnight Central), so that Manu has the morning too. The end is the usual one.
 create or replace function public.aor_duel_window(p_a uuid, p_b uuid, p_day date)
 returns table (starts timestamptz, ends timestamptz)
 language sql stable security definer set search_path = public
 as $$
-  select greatest(aor_day_end(p_a, p_day - 1), aor_day_end(p_b, p_day - 1))
-           + interval '6 hours',
+  select case when p_day = date '2026-12-30' and (
+             select count(*) from participants p
+             where p.id in (p_a, p_b)
+               and p.public_id in ('4d7d33df-058a-45e7-a701-7344957549c1',
+                                   '9ce45910-58e1-45e8-a766-90721cb48d14')) = 2
+           then timestamptz '2026-12-30 07:00 Europe/Rome'
+           else greatest(aor_day_end(p_a, p_day - 1), aor_day_end(p_b, p_day - 1))
+             + interval '6 hours' end,
          least(aor_day_end(p_a, p_day), aor_day_end(p_b, p_day))
   where p_day >= date '2026-12-20'
 $$;
