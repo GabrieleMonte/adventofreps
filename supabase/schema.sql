@@ -280,10 +280,10 @@ values ('2026-12-19'), ('2026-12-21'), ('2026-12-23'), ('2026-12-26'), ('2026-12
        ('2026-12-30')
 on conflict (day) do nothing;
 
--- The final wager: one row per athlete, set or changed until the end of December 30 on the
--- athlete's own clock. times is the only choice: how many times their usual day they will do
--- on December 31. goal_miles, goal_pushups and goal_situps are what that meant when it was
--- set (aor_wager_goals), null for an activity that is not part of their usual day; all of
+-- The final wager: one row per athlete, set or changed until 10 AM on December 31 on the
+-- athlete's own clock (aor_wager_locks_at). times is the only choice: how many times their
+-- usual day they will do on December 31. goal_miles, goal_pushups and goal_situps are what
+-- that meant when it was set (aor_wager_goals), null for an activity that is not part of their usual day; all of
 -- them must be reached. The points won or lost follow from times and are derived
 -- (aor_wager_outcome).
 create table if not exists public.wagers (
@@ -307,6 +307,13 @@ alter table public.wagers add constraint wagers_goals_check
 alter table public.wagers drop column if exists amount;
 alter table public.wagers drop column if exists goal;
 
+-- Who said no to the final wager, or took theirs back: the check-in page stops asking them.
+-- Only the athlete is ever told. Setting a wager removes the row.
+create table if not exists public.wager_declines (
+  participant_id uuid primary key references public.participants (id) on delete cascade,
+  declined_at    timestamptz not null default now()
+);
+
 
 -- =====================================================================================
 -- 2. Row level security: no direct table access for the public key
@@ -325,19 +332,22 @@ alter table public.day_rules     enable row level security;
 alter table public.heists        enable row level security;
 alter table public.duels         enable row level security;
 alter table public.wagers        enable row level security;
+alter table public.wager_declines enable row level security;
 alter table public.matchmaker_rounds enable row level security;
 alter table public.progress_log  enable row level security;
 
 revoke all on public.config, public.participants, public.commitments, public.checkins,
               public.daily_content, public.email_log, public.login_attempts,
               public.timezones, public.progress, public.day_rules, public.heists,
-              public.duels, public.wagers, public.matchmaker_rounds, public.progress_log
+              public.duels, public.wagers, public.matchmaker_rounds, public.progress_log,
+              public.wager_declines
   from anon, authenticated;
 
 grant all on public.config, public.participants, public.commitments, public.checkins,
              public.daily_content, public.email_log, public.login_attempts,
              public.timezones, public.progress, public.day_rules, public.heists,
-             public.duels, public.wagers, public.matchmaker_rounds, public.progress_log
+             public.duels, public.wagers, public.matchmaker_rounds, public.progress_log,
+             public.wager_declines
   to service_role;
 
 -- Explicit, so the file does not depend on a project's default grants.
@@ -1422,6 +1432,14 @@ as $$
   ) u
 $$;
 
+-- When the final wager locks: 10 AM on the last day, on the athlete's own clock.
+create or replace function public.aor_wager_locks_at(p_id uuid)
+returns timestamptz
+language sql stable security definer set search_path = public
+as $$
+  select (f.end_date + time '10:00') at time zone aor_zone(p_id, f.end_date) from config f
+$$;
+
 -- Amounts as the pages read them: {miles, pushups, situps}, each null when it is not part of
 -- the wager, or null when all are.
 create or replace function public.aor_amounts_json(
@@ -2292,12 +2310,15 @@ $$;
 --   wager              {times, percent, amount, goals: {miles, pushups, situps} to reach on
 --                       December 31, an activity outside the usual day being null (all null
 --                       without a wager), settled (the amount can no longer change),
---                       deadline, open (can still be set), locked, usual_day: the same
---                       three for today's average, or null without a finished day of work,
+--                       deadline (December 30, whose points count), locks_at (when it
+--                       locks, aor_wager_locks_at), open (can still be set), locked,
+--                       said_no (or took it back), usual_day: the same three for
+--                       the average so far, never counting December 30 itself, so that it is
+--                       the same on December 30 and 31, or null without a day of work,
 --                       options: what can be picked, [{times, percent, amount, goals, fits
 --                       (can be logged in one day)}], empty once locked, without a usual
 --                       day or with too few points to wager, done: the amounts logged on
---                       December 31, once locked with a wager, reached, photo,
+--                       December 31, from that day on with a wager, reached, photo,
 --                       result: null or {won, reached, photo, work}}
 --                       goal, work, min_goal and max_amount are from the rules before
 --                       December 17, 2026, in work points: only scripts still cached from
@@ -2321,6 +2342,7 @@ declare
   v_ready    boolean;
   v_wager    record;
   v_locked   boolean;
+  v_last_day boolean;         -- their December 31 has started
   v_base     integer;         -- the points a wager is a share of, as they stand
 begin
   select * into v_cfg from config;
@@ -2354,7 +2376,8 @@ begin
 
   -- ---- Final wager ----
   select * into v_wager from aor_wager_outcome(p_id);
-  v_locked := v_today >= v_cfg.end_date;
+  v_last_day := v_today >= v_cfg.end_date;
+  v_locked := aor_now() >= aor_wager_locks_at(p_id);
   v_base := aor_wager_base(p_id);
 
   return jsonb_build_object(
@@ -2488,7 +2511,7 @@ begin
       'settled', aor_now() >= (select max(aor_day_end(q.id, v_cfg.end_date - 1))
                                from participants q),
       'usual_day', (select aor_amounts_json(u.miles, u.pushups, u.situps)
-                    from aor_wager_goals(p_id, v_today, 1) u),
+                    from aor_wager_goals(p_id, least(v_today, v_cfg.end_date - 1), 1) u),
       'options', case when v_locked or aor_wager_stake(v_base, 2) < 1 then '[]'::jsonb else
         coalesce((
           select jsonb_agg(jsonb_build_object(
@@ -2497,17 +2520,20 @@ begin
             'goals', aor_amounts_json(o.miles, o.pushups, o.situps), 'fits', o.fits)
             order by t.times)
           from unnest(array[2, 3, 4, 5, 7, 10, 15]) as t (times)
-          cross join lateral aor_wager_goals(p_id, v_today, t.times) o
+          cross join lateral
+            aor_wager_goals(p_id, least(v_today, v_cfg.end_date - 1), t.times) o
           where num_nonnulls(o.miles, o.pushups, o.situps) > 0), '[]'::jsonb) end,
-      'done', case when v_locked then v_wager.done end,
-      'reached', case when v_locked then v_wager.reached end,
+      'done', case when v_last_day then v_wager.done end,
+      'reached', case when v_last_day then v_wager.reached end,
       'min_goal', 2 * aor_target_day(p_id, v_cfg.end_date),
       'max_amount', greatest(floor(0.15 * v_score), 0)::integer,
       'deadline', v_cfg.end_date - 1,
+      'locks_at', aor_wager_locks_at(p_id),
       'open', not v_locked,
       'locked', v_locked,
-      'work', case when v_locked then aor_work_on(p_id, v_cfg.end_date) end,
-      'photo', case when v_locked then exists (
+      'said_no', exists (select 1 from wager_declines n where n.participant_id = p_id),
+      'work', case when v_last_day then aor_work_on(p_id, v_cfg.end_date) end,
+      'photo', case when v_last_day then exists (
         select 1 from checkins k where k.participant_id = p_id and k.day = v_cfg.end_date
           and k.photo_path is not null) end,
       'result', case when v_wager.is_over then jsonb_build_object(
@@ -3515,7 +3541,7 @@ begin
 end
 $$;
 
--- Set or change the final wager, until the end of December 30 on the athlete's own clock.
+-- Set or change the final wager, until 10 AM on December 31 on the athlete's own clock.
 -- p_times: 2, 3, 4, 5, 7, 10 or 15 times their usual day. The amounts to reach are worked
 -- out now and stay; the points at stake follow from p_times (aor_wager_outcome).
 -- Errors: wager_locked, bad_times, no_usual_day (no finished day with work logged),
@@ -3539,11 +3565,12 @@ begin
     raise exception 'unknown_token';
   end if;
 
-  v_today := aor_local_today(v_p.id);
-
-  if v_today >= v_cfg.end_date then
+  if aor_now() >= aor_wager_locks_at(v_p.id) then
     raise exception 'wager_locked';
   end if;
+
+  -- The same usual day on December 31 as on December 30.
+  v_today := least(aor_local_today(v_p.id), v_cfg.end_date - 1);
 
   if p_times is null or p_times not in (2, 3, 4, 5, 7, 10, 15) then
     raise exception 'bad_times';
@@ -3570,32 +3597,35 @@ begin
         goal_pushups = excluded.goal_pushups, goal_situps = excluded.goal_situps,
         updated_at = excluded.updated_at;
 
+  delete from wager_declines where participant_id = v_p.id;
+
   return aor_participant_state(v_p.id);
 end
 $$;
 
--- Remove the final wager, until the end of December 30 on the athlete's own clock. Harmless
--- without one. Errors: wager_locked.
+-- Remove the final wager, or say no to one, until 10 AM on December 31 on the athlete's own
+-- clock. The check-in page then stops asking. Errors: wager_locked.
 create or replace function public.clear_wager(p_token text)
 returns jsonb
 language plpgsql security definer set search_path = public
 as $$
 declare
-  v_cfg config;
-  v_p   participants;
+  v_p participants;
 begin
-  select * into v_cfg from config;
   select * into v_p from participants where token = p_token;
 
   if v_p.id is null then
     raise exception 'unknown_token';
   end if;
 
-  if aor_local_today(v_p.id) >= v_cfg.end_date then
+  if aor_now() >= aor_wager_locks_at(v_p.id) then
     raise exception 'wager_locked';
   end if;
 
   delete from wagers where participant_id = v_p.id;
+
+  insert into wager_declines (participant_id, declined_at) values (v_p.id, aor_now())
+  on conflict (participant_id) do nothing;
 
   return aor_participant_state(v_p.id);
 end
@@ -4460,6 +4490,7 @@ revoke all on function
                         integer, integer, integer, numeric),
   public.aor_pass(uuid),
   public.aor_wager_goals(uuid, date, integer), public.aor_wager_percent(integer),
+  public.aor_wager_locks_at(uuid),
   public.aor_wager_stake(integer, integer), public.aor_wager_base(uuid),
   public.aor_amounts_json(numeric, integer, integer), public.aor_wager_outcome(uuid),
   public.aor_move_points(uuid), public.aor_moves_state(uuid),

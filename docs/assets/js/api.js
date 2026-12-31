@@ -50,7 +50,7 @@ const MESSAGES = {
   no_usual_day: 'You need a finished day with work logged first.',
   no_points: 'You need a few more points before there is something to wager.',
   goal_too_high: 'That is more than can be logged in one day. Pick fewer times.',
-  wager_locked: 'The final wager is locked.',
+  wager_locked: 'The final wager locked at 10 AM on December 31.',
   photo_failed: 'The photo did not upload.',
   not_configured: 'The site is not connected to its database yet.',
   network: 'No connection. Check your signal and try again.',

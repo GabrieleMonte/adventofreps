@@ -2947,6 +2947,14 @@ dialog.duel-prompt::backdrop {
   }
 }
 
+/* The final wager's question (wager-prompt.js), in the same sheet. */
+.wager-prompt .duel-body > * + * {
+  margin-top: 14px;
+}
+.wager-prompt .duel-choice .btn {
+  min-height: 60px;
+}
+
 .duel-top > * + * {
   margin-top: var(--gap);
 }

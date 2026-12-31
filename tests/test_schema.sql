@@ -2287,13 +2287,26 @@ begin
 
   s := clear_wager(th);
   assert s->'wager'->'times' = 'null'::jsonb and s->'wager'->'amount' = 'null'::jsonb, 'removed';
+  assert (s->'wager'->>'said_no')::boolean, 'taking it back is a no: the page stops asking';
   assert clear_wager(th)->'wager'->'goals' = 'null'::jsonb, 'removing twice is harmless';
 
   -- The target does not matter, only what was logged.
   s := change_commitment(th, 2, 30, 60);
   assert s->'wager'->'usual_day' = '{"miles": 3.4, "pushups": 30, "situps": 60}'::jsonb
     and (s->'wager'->>'min_goal')::int = 2 * 259, 'a new target leaves the usual day alone';
-  perform set_wager(th, 2);
+  s := set_wager(th, 2);
+  assert not (s->'wager'->>'said_no')::boolean, 'a wager after a no';
+
+  -- Lou never had one and says no. Nobody else is told.
+  s := get_me(pg_temp.token_of('lou@example.com'));
+  assert not (s->'wager'->>'said_no')::boolean, 'not asked yet';
+  s := clear_wager(pg_temp.token_of('lou@example.com'));
+  assert (s->'wager'->>'said_no')::boolean and (s->'wager'->>'open')::boolean
+    and s->'wager'->'times' = 'null'::jsonb, 'no, and free to change that';
+  assert position('said_no' in (leaderboard()::text || job_roster()::text)) = 0, 'private';
+  assert not has_table_privilege('anon', 'wager_declines', 'select')
+    and not has_function_privilege('anon', 'aor_wager_locks_at(uuid)', 'execute'),
+    'the public key cannot look';
 
   -- Kit logs 990 sit-ups a day: 3 times that does not fit in one day.
   perform pg_temp.expect_error(
@@ -2321,13 +2334,21 @@ declare
   ti text := pg_temp.token_of('ivy@example.com');
   s  jsonb;
 begin
-  perform pg_temp.expect_error(format('select set_wager(%L, 4)', ti), 'wager_locked');
-  perform pg_temp.expect_error(format('select clear_wager(%L)', ti), 'wager_locked');
+  begin
+    s := set_wager(ti, 3);
+    assert (s->'wager'->'goals'->>'pushups')::int = 3 * 525 and s->>'today' = '2026-12-31',
+      'still open on her December 31: 525 a day without the duel of December 16';
+    raise exception 'undo';
+  exception when raise_exception then
+    assert sqlerrm = 'undo', sqlerrm;
+  end;
   s := get_me(ti);
-  assert (s->'wager'->>'locked')::boolean and not (s->'wager'->>'open')::boolean
-    and (s->'wager'->'goals'->>'pushups')::int = 834 and s->'wager'->'options' = '[]'::jsonb
+  assert not (s->'wager'->>'locked')::boolean and (s->'wager'->>'open')::boolean
+    and (s->'wager'->>'locks_at')::timestamptz = '2026-12-31 10:00+01'
+    and s->'wager'->>'deadline' = '2026-12-30'
+    and (s->'wager'->'goals'->>'pushups')::int = 834
     and (s->'wager'->'done'->>'pushups')::int = 0 and not (s->'wager'->>'reached')::boolean,
-    'locked at the start of her December 31';
+    'until 10 AM in Italy, and what she does already shows';
   s := set_wager(pg_temp.token_of('hal@example.com'), 3);
   assert s->'wager'->'goals' = '{"miles": 24.6, "pushups": 90, "situps": 180}'::jsonb
     and s->'wager'->'done' = 'null'::jsonb,
@@ -2335,7 +2356,37 @@ begin
 end
 $$;
 
-select pg_temp.set_clock('2026-12-31 00:01');
+-- 10 AM in Italy is 3 AM Central.
+select pg_temp.set_clock('2026-12-31 03:00');
+
+do $$
+declare
+  ti text := pg_temp.token_of('ivy@example.com');
+  s  jsonb;
+begin
+  perform pg_temp.expect_error(format('select set_wager(%L, 4)', ti), 'wager_locked');
+  perform pg_temp.expect_error(format('select clear_wager(%L)', ti), 'wager_locked');
+  s := get_me(ti);
+  assert (s->'wager'->>'locked')::boolean and not (s->'wager'->>'open')::boolean
+    and (s->'wager'->'goals'->>'pushups')::int = 834 and s->'wager'->'options' = '[]'::jsonb,
+    'locked at 10 AM on her clock';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-31 09:59');
+
+do $$
+declare
+  s jsonb;
+begin
+  s := set_wager(pg_temp.token_of('hal@example.com'), 3);
+  assert s->'wager'->'goals' = '{"miles": 24.6, "pushups": 90, "situps": 180}'::jsonb
+    and s->'wager'->'usual_day' = '{"miles": 8.2, "pushups": 30, "situps": 60}'::jsonb,
+    'the last minute, for the same usual day as on December 30';
+end
+$$;
+
+select pg_temp.set_clock('2026-12-31 10:00');
 
 do $$
 begin
@@ -2698,11 +2749,11 @@ declare
   ada uuid := (select id from participants where email = 'ada@example.com');
   bea uuid := (select id from participants where email = 'bea@example.com');
   cam uuid := (select id from participants where email = 'cam@example.com');
+  s   jsonb;
 begin
   perform pg_temp.set_clock('2026-12-30 17:01');               -- December 31 in Italy
-  perform pg_temp.expect_error(
-    format('select set_wager(%L, 2)', pg_temp.token_of('cam@example.com')), 'wager_locked');
-  perform set_wager(pg_temp.token_of('ada@example.com'), 10);  -- still December 30 there
+  perform set_wager(pg_temp.token_of('cam@example.com'), 2);
+  perform set_wager(pg_temp.token_of('cam@example.com'), 3);   -- until 10 AM there
   assert aor_wager_base(cam) = 2900 and aor_score(cam) = 2900,
     'Cam: the duel ended at her midnight, and she keeps her points';
   assert (get_me(pg_temp.token_of('cam@example.com'))->'wager'->>'amount')::int = 435
@@ -2710,9 +2761,10 @@ begin
     'about 435';
 
   perform pg_temp.set_clock('2026-12-31 00:01');
-  perform pg_temp.expect_error(
-    format('select clear_wager(%L)', pg_temp.token_of('ada@example.com')), 'wager_locked');
-  perform set_wager(pg_temp.token_of('bea@example.com'), 5);   -- still December 30 there
+  perform clear_wager(pg_temp.token_of('ada@example.com'));
+  perform set_wager(pg_temp.token_of('ada@example.com'), 10);  -- on December 31, the same goals
+  assert (get_me(pg_temp.token_of('ada@example.com'))->'wager'->'goals'->>'miles')::numeric = 10,
+    'ten times one mile, as the day before';
   -- Ada works before the duel is decided: today's work is not part of the base.
   perform log_progress(pg_temp.token_of('ada@example.com'), 'miles', 10);
   perform check_in(pg_temp.token_of('ada@example.com'));
@@ -2720,15 +2772,15 @@ begin
     'the work and bonuses of December 31 stay out of the base';
 
   perform pg_temp.set_clock('2026-12-31 01:59');
-  perform pg_temp.expect_error(
-    format('select set_wager(%L, 4)', pg_temp.token_of('ada@example.com')), 'wager_locked');
-  perform set_wager(pg_temp.token_of('bea@example.com'), 4);
+  perform set_wager(pg_temp.token_of('bea@example.com'), 5);
   assert aor_wager_base(ada) = 2900 and (select amount from aor_wager_outcome(ada)) = 739,
     'until the last minute of December 30';
 
   perform pg_temp.set_clock('2026-12-31 02:00');
-  perform pg_temp.expect_error(
-    format('select set_wager(%L, 4)', pg_temp.token_of('bea@example.com')), 'wager_locked');
+  s := set_wager(pg_temp.token_of('bea@example.com'), 4);
+  assert (s->'wager'->>'locks_at')::timestamptz = '2026-12-31 10:00-08'
+    and (s->'wager'->'goals'->>'pushups')::int = 300,
+    'Bea sets it on December 31: the push-ups of December 30 do not raise her usual day';
   assert aor_wager_base(ada) = 2900 and aor_wager_base(cam) = 2900
     and aor_wager_base(bea) = 2900 + 109 + 300,
     'the late duels count, for all three: Bea wins both, Ada and Cam keep their points';

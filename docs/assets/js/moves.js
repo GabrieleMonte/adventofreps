@@ -474,13 +474,29 @@ function showStake(id, verb, amount, settled) {
   $(id).replaceChildren(`${verb} ${settled ? '' : 'about '}`, el('span', {}, formatPoints(amount)));
 }
 
+// When the wager locks, on the athlete's clock: "10 AM on December 31", or "10 AM today".
+export function wagerLock(s) {
+  const w = s.wager;
+  const onDay = s.today > w.deadline;
+  const hour = clockIn(w.locks_at, s.tz).replace(':00', '');
+  return `${hour} ${onDay ? 'today' : `on ${day(s.end_date)}`}`;
+}
+
+// True from the day before the last until the wager locks, while the athlete has neither set
+// one nor said no, and has something to pick (also in wager-prompt.js).
+export function wagerToAnswer(s) {
+  const w = s?.wager;
+  return Boolean(w && s.phase === 'during' && w.open && w.locks_at && w.times === null
+    && !w.said_no && s.today >= w.deadline && w.options.some((o) => o.fits));
+}
+
 // "21%", "23.57%"
-function share(percent) {
+export function share(percent) {
   return `${Number(percent)}%`;
 }
 
 // { miles, pushups, situps } in words: "3 miles, 90 push-ups and 180 sit-ups".
-function amounts(values) {
+export function amounts(values) {
   return joinSteps(chosen(values).map((c) => `${formatCount(c.value)} ${c.unit}`));
 }
 
@@ -491,7 +507,8 @@ function renderStake(o, w, s) {
   if (!o) {
     return;
   }
-  $('wager-work').hidden = w.locked;             // the bars above say it on the day
+  const onDay = s.today > w.deadline;
+  $('wager-work').hidden = onDay && o === w;     // the bars above say it on the day
   $('wager-work').replaceChildren(`${o.times} times your usual day: `,
     el('b', {}, amounts(o.goals)), ' on December 31, with a photo.');
   showText('wager-all', chosen(o.goals).length > 1 && !o.reached
@@ -499,7 +516,7 @@ function renderStake(o, w, s) {
   showStake('wager-win', 'Win', o.amount, w.settled);
   showStake('wager-lose', 'Lose', o.amount, w.settled);
   let note = '';
-  if (w.open) {
+  if (!onDay) {
     note = `${share(o.percent)} of your points at the end of ${day(w.deadline)}. You have `
       + `${formatPoints(s.score)} now, so the number can still move.`;
   } else if (!w.settled) {
@@ -555,7 +572,7 @@ function renderWager(s) {
   }
   const w = s.wager;
   const has = w.times !== null;
-  const deadline = day(w.deadline);
+  const onDay = s.today > w.deadline;
   const picking = w.open && w.options.length > 0 && (!has || wagerEditing);
   let text = '';
   let meter = false;
@@ -572,7 +589,7 @@ function renderWager(s) {
       text = `You fell short of ${w.times} times your usual day, with ${shortfall(w)}, and lost `
         + `${points}.`;
     }
-  } else if (w.locked && has) {
+  } else if (onDay && has && !picking) {
     if (w.reached && w.photo) {
       text = 'You did it, with a photo. The points are yours at your midnight.';
     } else if (w.reached) {
@@ -583,20 +600,22 @@ function renderWager(s) {
       text = `Today is the day. Do ${w.times} times your usual day before your midnight`
         + `${w.photo ? '. Your photo is in.' : ', and add a photo.'}`;
     }
+    text += w.open ? ` You can change or remove the wager until ${wagerLock(s)}.` : '';
     meter = true;
     stakeOf = w;
   } else if (w.locked) {
     text = 'You did not set a final wager. Nothing to win, nothing to lose.';
   } else if (picking) {
-    text = 'If you like, pick how many times your usual day you will do on December 31. The '
-      + 'more you pick, the more points you win, or lose. Without a wager nothing happens.';
+    text = `If you like, pick how many times your usual day you will do ${onDay ? 'today'
+      : 'on December 31'}. You have until ${wagerLock(s)}. The more you pick, the more points `
+      + 'you win, or lose. Without a wager nothing happens.';
     stakeOf = w.options.find((o) => o.times === wagerTimes && o.fits) || null;
   } else if (has) {
-    text = `Your wager is set. You can change or remove it until the end of ${deadline}.`;
+    text = `Your wager is set. You can change or remove it until ${wagerLock(s)}.`;
     stakeOf = w;
   } else if (w.usual_day) {
-    text = 'There is nothing to wager yet: it takes a few points first. You have until the '
-      + `end of ${deadline}.`;
+    text = 'There is nothing to wager yet: it takes a few points first. You have until '
+      + `${wagerLock(s)}.`;
   } else {
     text = 'Your usual day comes from the days you have finished, and none of them has work '
       + `logged yet.${s.today < w.deadline ? ' Log some today and come back tomorrow.' : ''}`;
@@ -711,10 +730,14 @@ function wagerNow(s) {
     return { text: `${w.result.won ? 'Won' : 'Lost'} ${formatPoints(w.amount)}` };
   }
   if (w.times) {
-    return { text: `${w.times} times your usual day${w.locked ? ', today' : ''}`,
-      due: w.locked };
+    const onDay = s.today > w.deadline;
+    return { text: `${w.times} times your usual day${onDay ? ', today' : ''}`, due: onDay };
   }
-  return { text: w.locked ? 'Not set' : `Optional, by ${day(w.deadline)}` };
+  if (w.locked) {
+    return { text: 'Not set' };
+  }
+  return { text: `${w.said_no ? 'You said no' : 'Optional'}, open until ${wagerLock(s)}`,
+    due: wagerToAnswer(s) };
 }
 
 const opened = new Set();    // what has already opened a move by itself: "heist:<line>"

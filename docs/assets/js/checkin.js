@@ -74,6 +74,22 @@ import('./duel-prompt.js').then((module) => {
   }
 }).catch(() => {});
 
+// The final wager, asked on top of the page until it is answered (wager-prompt.js). Loaded the
+// same way.
+let wagerPrompt = null;
+import('./wager-prompt.js').then((module) => {
+  wagerPrompt = module.setupWagerPrompt({
+    state: () => state,
+    token: () => token,
+    accept: (newState) => accept(newState),
+    reload: () => load(),
+    busy: () => busy,
+  });
+  if (state) {
+    wagerPrompt.update();
+  }
+}).catch(() => {});
+
 // ---------------------------------------------------------------------------------------
 // Small render helpers
 // ---------------------------------------------------------------------------------------
@@ -154,6 +170,7 @@ function render({ celebrate = false } = {}) {
   // Heist, duels and the final wager, under today's card.
   renderMoves();
   duelPrompt?.update();
+  wagerPrompt?.update();
 
   // The 25-day calendar, once the challenge has started.
   $('calendar-section').hidden = s.phase === 'before';
