@@ -203,6 +203,28 @@ function todayLine(person) {
   return el('span', { class: `today num${person.logged_today ? ' yes' : ''}` }, text);
 }
 
+// "+1,348", or with a true minus sign when points were lost.
+function signed(points) {
+  return `${points > 0 ? '+' : '\u2212'}${formatCount(Math.abs(points))}`;
+}
+
+// The points of the athlete's final wager, + won or - lost, once the leaderboard has its
+// result; otherwise 0. They are part of person.moves.
+function wagerPoints(person) {
+  const wager = Array.isArray(board.moves) ? board.moves
+    .find((move) => move.kind === 'wager' && move.public_id === person.public_id) : null;
+  return wager ? (wager.won ? 1 : -1) * wager.amount : 0;
+}
+
+// The final wager on its own line under the name, "Wager · +1,348": short, to fit a phone.
+// Null without a result.
+function wagerLine(person) {
+  const points = wagerPoints(person);
+  return points === 0 ? null
+    : el('span', { class: `today num${points > 0 ? ' yes' : ''}` },
+      `Wager · ${signed(points)}`);
+}
+
 // Today's work in an open row: "60 of 100 push-ups" and a hairline bar for each activity of
 // the target, then "6 miles, extra" for work outside the target, which scores as well. Null
 // when the database sends no progress.
@@ -229,15 +251,17 @@ function dayProgress(person) {
 }
 
 // What an open row adds: today against the target (else the target alone), the streak, the
-// net points from big moves once there are any, the zone, and the way to the athlete's line.
+// net points from big moves once there are any (the final wager apart), the zone, and the way
+// to the athlete's line.
 function rowDetail(person, onADay) {
   const today = onADay ? dayProgress(person) : null;
-  const moves = Number(person.moves) || 0;
+  const wager = wagerPoints(person);
+  const moves = (Number(person.moves) || 0) - wager;
   const figures = [
     !today && ['Target', describeShort(person)],
     ['Streak', plural(person.streak, 'day', 'days')],
-    moves !== 0 && ['Big moves',
-      `${moves > 0 ? '+' : '\u2212'}${formatCount(Math.abs(moves))} points`],
+    moves !== 0 && [wager ? 'Heists and duels' : 'Big moves', `${signed(moves)} points`],
+    wager !== 0 && ['Final wager', `${signed(wager)} points`],
     onADay && ['Time zone', zoneOf(person.tz).label],
   ].filter(Boolean);
 
@@ -330,7 +354,8 @@ function renderAthletes() {
           'aria-controls': `detail-${person.public_id}`, onclick: () => toggleRow(person),
         }, person.name),
         onADay && zoneMark(person)),
-      onADay && todayLine(person)),
+      onADay && todayLine(person),
+      wagerLine(person)),
     // Points first and large; then, quietly, the days done out of the days so far.
     el('div', { class: 'state num' },
       el('span', { class: 'points' }, formatCount(person.score),
