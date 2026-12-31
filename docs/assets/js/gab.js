@@ -618,6 +618,15 @@ const RUN_CYCLE = ['run1', 'idle', 'run3', 'idle'];
 
 let frameCanvases = null;
 
+// The sprite's frames, for pages that draw Gab themselves (wrapped.js): {name: canvas}, each
+// SPRITE_SIZE.width x SPRITE_SIZE.height, and the running cycle.
+export const SPRITE_SIZE = { width: SPRITE_W, height: SPRITE_H };
+export const RUN_FRAMES = RUN_CYCLE;
+
+export function spriteFrames() {
+  return frames();
+}
+
 // Every frame drawn once into its own SPRITE_W x SPRITE_H canvas.
 function frames() {
   if (frameCanvases) {

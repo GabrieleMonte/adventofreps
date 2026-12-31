@@ -992,8 +992,19 @@ def test_buttons_and_links_by_kind():
     assert 'checkin.html' not in rendered['finisher'].html
 
     for kind, label in [('welcome', 'Open check-in'), ('morning', 'Log today'),
-                        ('last_call', 'Log today'), ('finisher', 'See the final leaderboard')]:
+                        ('last_call', 'Log today'), ('finisher', 'See your Wrapped')]:
         assert f'>{label}</a>' in rendered[kind].html
+
+
+def test_the_final_email_links_the_athletes_own_wrapped():
+    roster = make_roster([person(1)], phase='after')
+    roster['public_ids'] = {person(1)['name']: 'pub-1'}
+    rendered = emails.render_finisher(person(1), roster, SITE)
+    assert f"href='{SITE}/wrapped.html?a=pub-1'" in rendered.html
+
+    roster['public_ids'] = {}
+    rendered = emails.render_finisher(person(1), roster, SITE)
+    assert f"href='{SITE}/wrapped.html'" in rendered.html
 
 
 @pytest.mark.parametrize('seconds_left, phrase', [

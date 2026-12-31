@@ -277,6 +277,13 @@ def leaderboard_url(site_url: str) -> str:
     return f'{site_url}/leaderboard.html'
 
 
+def wrapped_url(site_url: str, public_id: str | None) -> str:
+    """The athlete's own Wrapped story, or the page that lists everyone's."""
+    if not public_id:
+        return f'{site_url}/wrapped.html'
+    return f"{site_url}/wrapped.html?a={quote(public_id, safe='')}"
+
+
 def rules_url(site_url: str) -> str:
     return f'{site_url}/rules.html'
 
@@ -940,8 +947,12 @@ def render_finisher(person: dict, roster: dict, site_url: str) -> Email:
     if wager:
         blocks.append(Block('aside', wager))
 
+    # The athlete's Wrapped: their month, then the group's, as a story (docs/wrapped.html).
+    public_id = (roster.get('public_ids') or {}).get(person['name'])
     blocks.extend([
         Block('target', SEPARATOR.join(final_score), label='Your final score'),
-        Block('button', 'See the final leaderboard', url=leaderboard_url(site_url)),
+        Block('aside', 'Your month is wrapped: your days, miles, reps, duels and heists, then '
+                       'the whole group, as a story you can save and share.'),
+        Block('button', 'See your Wrapped', url=wrapped_url(site_url, public_id)),
     ])
     return _build(f'Your final score: {BRAND}', blocks, site_url)

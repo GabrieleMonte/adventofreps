@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Wrapped · Advent of Reps</title>
+  <meta name="description" content="Advent of Reps Wrapped: everyone's December 2026, as a story.">
+  <meta name="theme-color" content="#0c0e11">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="preload" href="assets/fonts/lmroman10-italic.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="assets/fonts/lmroman10-regular.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preconnect" href="https://xbpucyaftizjnuuldqcw.supabase.co" crossorigin>
+  <link rel="stylesheet" href="assets/css/site.css">
+</head>
+<body>
+  <div class="wrap">
+    <header class="topbar">
+      <a class="mark" href="./">Advent <i>of</i> Reps</a>
+      <nav aria-label="Pages">
+        <a href="checkin.html">Check in</a>
+        <a href="leaderboard.html" aria-current="page">Leaderboard</a>
+        <a href="duels.html">Duels</a>
+        <a href="rules.html">Rules</a>
+      </nav>
+    </header>
+    <nav class="subnav" aria-label="Leaderboard">
+      <a href="leaderboard.html">Standings</a>
+      <a href="records.html">Records</a>
+      <a href="wrapped.html" aria-current="page">Wrapped</a>
+    </nav>
+
+    <main>
+      <section class="stack">
+        <div class="daymark">
+          <p class="label accent">December 7 to 31, 2026</p>
+        </div>
+        <h2 class="display">Wrapped</h2>
+        <p class="summary">Everyone's month as a story: the days, the miles, the reps, the
+          duels and the heists, then the whole group together. Pick a name. Every card can be
+          saved as an image.</p>
+
+        <p class="muted" id="loading">Loading…</p>
+
+        <div id="wrapped-chooser" class="stack" hidden>
+          <a class="btn block" id="wrapped-group" href="?a=group">The group's story</a>
+          <ol class="wrapped-list" id="wrapped-list"></ol>
+        </div>
+      </section>
+    </main>
+
+    <footer class="foot">
+      <span>Advent of Reps &middot; December 7 to 31, 2026 &middot; Central Time</span>
+      <span><a href="leaderboard.html">Leaderboard</a> &middot; <a href="radio.html">Radio</a></span>
+    </footer>
+  </div>
+
+  <!-- The story, full screen: one canvas, drawn by wrapped.js. -->
+  <div class="wrapped-viewer" id="wrapped-viewer" hidden>
+    <div class="wrapped-stage" id="wrapped-stage">
+      <canvas id="wrapped-canvas" width="1080" height="1920" aria-hidden="true"></canvas>
+      <div class="wrapped-bars" id="wrapped-bars"></div>
+      <div class="wrapped-top">
+        <button type="button" class="wrapped-chip" id="wrapped-mute" aria-pressed="false">Sound on</button>
+        <button type="button" class="wrapped-chip" id="wrapped-close" aria-label="Close">Close</button>
+      </div>
+      <button type="button" class="wrapped-chip wrapped-save" id="wrapped-save">Save image</button>
+      <button type="button" class="wrapped-start" id="wrapped-start" hidden>
+        <span>Tap to start</span>
+        <small>with sound</small>
+      </button>
+      <p class="visually-hidden" id="wrapped-alt" aria-live="polite"></p>
+    </div>
+  </div>
+
+  <script type="module" src="assets/js/wrapped.js"></script>
+</body>
+</html>

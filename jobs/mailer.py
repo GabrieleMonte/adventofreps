@@ -536,6 +536,17 @@ def fetch_roster(fixture: str | None) -> dict:
         log.warning('radio episodes not read: %s', exc)
         roster['radio_episodes'] = []
 
+    # Public ids by name, for the link to each athlete's Wrapped in the final email. Names
+    # that two athletes share are left out (their link opens the list of everyone).
+    try:
+        athletes = database.rpc('leaderboard', {}).get('athletes') or []
+        names = [a.get('name') for a in athletes]
+        roster['public_ids'] = {a['name']: a['public_id'] for a in athletes
+                                if a.get('public_id') and names.count(a.get('name')) == 1}
+    except (common.DatabaseError, common.ConfigError, AttributeError) as exc:
+        log.warning('public ids not read: %s', exc)
+        roster['public_ids'] = {}
+
     return roster
 
 

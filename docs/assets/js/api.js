@@ -177,6 +177,8 @@ export const api = {
   duelTracker: () => keep('duel_tracker'),
   records: () => keep('records'),
   radioList: () => rpc('radio_list'),
+  // Every day of every athlete, the targets, the wagers and the special days (wrapped.html).
+  wrapped: () => rpc('wrapped'),
   radioEpisode: (id) => rpc('radio_episode', { p_id: id }),
 };
 
