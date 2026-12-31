@@ -2303,7 +2303,11 @@ begin
   s := clear_wager(pg_temp.token_of('lou@example.com'));
   assert (s->'wager'->>'said_no')::boolean and (s->'wager'->>'open')::boolean
     and s->'wager'->'times' = 'null'::jsonb, 'no, and free to change that';
-  assert position('said_no' in (leaderboard()::text || job_roster()::text)) = 0, 'private';
+  assert position('said_no' in leaderboard()::text) = 0
+    and position('declined' in leaderboard()::text) = 0, 'private';
+  assert (pg_temp.in_roster(job_roster(), 'lou@example.com')->>'wager_declined')::boolean
+    and not (pg_temp.in_roster(job_roster(), 'hal@example.com')->>'wager_declined')::boolean,
+    'the emails know who said no, and stop reminding them';
   assert not has_table_privilege('anon', 'wager_declines', 'select')
     and not has_function_privilege('anon', 'aor_wager_locks_at(uuid)', 'execute'),
     'the public key cannot look';

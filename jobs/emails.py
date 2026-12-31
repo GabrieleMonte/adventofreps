@@ -85,9 +85,11 @@ RULE_PREFIX = 'Today only: '
 RULE_TODAY_WORD = re.compile(r'\s+today\b', re.IGNORECASE)
 RULE_DAY_NAME = re.compile(r'^[A-Z][A-Za-z ]{0,24}: ')
 
-# Days before the last day on which an athlete without a final wager is reminded of it
-# (December 29 and 30); the wager can be set until the end of the day before the last.
-WAGER_REMINDER_DAYS_BEFORE_END = (2, 1)
+# Days before the last day on which an athlete who has neither set a final wager nor said no
+# is reminded of it (December 29, 30 and 31). It locks on the last day at this hour, on their
+# own clock (aor_wager_locks_at in the database).
+WAGER_REMINDER_DAYS_BEFORE_END = (2, 1, 0)
+WAGER_LOCK_HOUR = 10
 
 
 # =============================================================================
@@ -718,8 +720,8 @@ def radio_blocks(person: dict, roster: dict, site_url: str) -> list[Block]:
 def move_lines(person: dict, roster: dict) -> list[str]:
     """The morning lines about the big moves of the athlete, in this order, each only when
     it applies: the moves of their previous day, today's duel, the challenges to answer, the
-    Matchmaker's proposals to answer, and on December 29 and 30 a reminder of the optional
-    final wager to those who have none and have points to wager.
+    Matchmaker's proposals to answer, and from December 29 until it locks a reminder of the
+    optional final wager to those who have none, have not said no and have points to wager.
 
     'Yesterday Lane pulled a heist on you: 800 points.'
     'Today you duel Gab for 200 points: beat your usual day or daily target, whichever is
@@ -728,7 +730,9 @@ def move_lines(person: dict, roster: dict) -> list[str]:
     check-in page by the end of December 14.'
     'The Matchmaker proposes a duel between you and Gab on December 19 for 300 points. Gab
     said yes. Accept or decline on the check-in page by the end of December 18.'
-    'If you would like a final wager, pick it on the check-in page by the end of December 30.
+    'If you would like a final wager, pick it on the check-in page by 10 AM on December 31.
+    It is optional.'
+    'You can still set a final wager: pick it on the check-in page by 10 AM today, your time.
     It is optional.'
     """
     clock = local_clock(person)
@@ -767,13 +771,18 @@ def move_lines(person: dict, roster: dict) -> list[str]:
 
     reminder_days = {_shift(roster['end_date'], -n) for n in WAGER_REMINDER_DAYS_BEFORE_END}
 
-    if (moves.has_wager is False and clock.phase == 'during' and clock.today in reminder_days
-            and score_of(person).score > 0):
-        deadline = _month_day(_shift(roster['end_date'], -1))
-        lines.append(
-            'If you would like a final wager, pick it on the check-in page by the end of '
-            f'{deadline}. It is optional.'
-        )
+    if (moves.has_wager is False and not moves.wager_declined and clock.phase == 'during'
+            and clock.today in reminder_days and score_of(person).score > 0):
+        if clock.today < roster['end_date']:
+            lines.append(
+                'If you would like a final wager, pick it on the check-in page by '
+                f"{WAGER_LOCK_HOUR} AM on {_month_day(roster['end_date'])}. It is optional."
+            )
+        elif clock.hour < WAGER_LOCK_HOUR:
+            lines.append(
+                'You can still set a final wager: pick it on the check-in page by '
+                f'{WAGER_LOCK_HOUR} AM today, your time. It is optional.'
+            )
 
     return lines
 

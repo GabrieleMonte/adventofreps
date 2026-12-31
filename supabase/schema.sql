@@ -4038,6 +4038,7 @@ $$;
 --   duel_proposals: [{other, day, stake, answer_by, other_accepted}], the proposals of the
 --     Matchmaker still to answer.
 --   has_wager: whether a final wager is set.
+--   wager_declined: whether they said no to one (wager_declines).
 --   wager_result: {won, amount} once their December 31 is over, otherwise null (also
 --     when there was nothing left to win or lose).
 -- contents maps each date in use (the athletes' local days and the Central day) to its
@@ -4170,6 +4171,8 @@ begin
                and aor_duel_status(d) = 'pending'
            ), '[]'::jsonb) as duel_proposals,
            exists (select 1 from wagers w where w.participant_id = p.id) as has_wager,
+           exists (select 1 from wager_declines n where n.participant_id = p.id)
+             as wager_declined,
            (
              select jsonb_build_object('won', o.won, 'amount', o.amount)
              from aor_wager_outcome(p.id) o where o.is_over and o.amount > 0

@@ -525,6 +525,7 @@ class Moves:
     has_wager: bool | None  # None when the roster does not say
     wager_result: WagerResult | None
     proposals: tuple[Proposal, ...] = ()
+    wager_declined: bool | None = None  # said no; None when the roster does not say
 
 
 def _field_text(value: Any, field: str) -> str:
@@ -606,6 +607,7 @@ def moves_of(person: dict) -> Moves:
       incoming_duels   [{other, day, stake, answer_by}]
       duel_proposals   [{other, day, stake, answer_by, other_accepted}]
       has_wager        true or false
+      wager_declined   true or false: they said no to a final wager
       wager_result     {won, amount} or null
     Raises ValueError naming the field ('incoming_duels[0].stake') for a wrong type, an
     empty name, a date that is not YYYY-MM-DD, or a count below 1 (0 for a heist's amount).
@@ -668,6 +670,11 @@ def moves_of(person: dict) -> Moves:
     if has_wager is not None and not isinstance(has_wager, bool):
         raise ValueError("participant field 'has_wager' must be true, false or null")
 
+    wager_declined = person.get('wager_declined')
+
+    if wager_declined is not None and not isinstance(wager_declined, bool):
+        raise ValueError("participant field 'wager_declined' must be true, false or null")
+
     result = person.get('wager_result')
 
     if result is not None:
@@ -689,6 +696,7 @@ def moves_of(person: dict) -> Moves:
         has_wager=has_wager,
         wager_result=result,
         proposals=tuple(proposals),
+        wager_declined=wager_declined,
     )
 
 

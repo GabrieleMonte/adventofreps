@@ -2054,8 +2054,10 @@ LINE_CHALLENGE = ('Gab challenged you to a duel on December 17 for 200 points. A
 LINE_PROPOSAL = ('The Matchmaker proposes a duel between you and Gab on December 19 for 300 '
                  'points. Accept or decline on the check-in page by the end of December 18.')
 LINE_PROPOSAL_YES = LINE_PROPOSAL.replace('points. ', 'points. Gab said yes. ')
-LINE_WAGER = ('If you would like a final wager, pick it on the check-in page by the end of '
-              'December 30. It is optional.')
+LINE_WAGER = ('If you would like a final wager, pick it on the check-in page by 10 AM on '
+              'December 31. It is optional.')
+LINE_WAGER_TODAY = ('You can still set a final wager: pick it on the check-in page by 10 AM '
+                    'today, your time. It is optional.')
 
 
 def morning_of(somebody, radio_episodes=None, **roster_fields):
@@ -2112,6 +2114,7 @@ BAD_MOVES = [
     ('duel_proposals[0].stake', {'duel_proposals': [dict(PROPOSAL, stake='300')]}),
     ('duel_proposals[1].other', {'duel_proposals': [PROPOSAL, dict(PROPOSAL, other='')]}),
     ('has_wager', {'has_wager': 'yes'}),
+    ('wager_declined', {'wager_declined': 1}),
     ('wager_result', {'wager_result': 1200}),
     ('wager_result.won', {'wager_result': {'won': 1, 'amount': 1200}}),
     ('wager_result.amount', {'wager_result': {'won': True, 'amount': 0}}),
@@ -2245,7 +2248,6 @@ def test_names_in_move_lines_are_html_escaped():
     ('2026-12-28', 22, False, False),
     ('2026-12-29', 23, False, True),
     ('2026-12-30', 24, False, True),
-    ('2026-12-31', 25, False, False),               # locked: too late to set one
     ('2026-12-29', 23, True, False),
     ('2026-12-30', 24, None, False),                # the roster does not say
 ])
@@ -2256,6 +2258,29 @@ def test_wager_reminder_on_december_29_and_30_for_those_without_one(today, day_n
 
     assert (LINE_WAGER in paragraphs(email)) is reminded
     assert email.text.count('final wager') == int(reminded)
+
+
+@pytest.mark.parametrize('hour, fields, reminded', [
+    (7, {'has_wager': False, 'wager_declined': False}, True),
+    (9, {'has_wager': False}, True),                       # an older roster does not say
+    (10, {'has_wager': False, 'wager_declined': False}, False),            # locked
+    (7, {'has_wager': False, 'wager_declined': True}, False),
+    (7, {'has_wager': True, 'wager_declined': False}, False),
+])
+def test_wager_reminder_on_the_last_morning(hour, fields, reminded):
+    clock = in_zone('Europe/Rome', hour=hour, today='2026-12-31', day_number=25)
+    email = morning_of(person(1, score=1083, **fields, **clock))
+
+    assert (LINE_WAGER_TODAY in paragraphs(email)) is reminded
+    assert email.text.count('final wager') == int(reminded)
+    assert LINE_WAGER not in paragraphs(email)
+
+
+def test_no_wager_reminder_after_a_no():
+    clock = in_zone('America/Denver', hour=7, today='2026-12-30', day_number=24)
+    email = morning_of(person(1, has_wager=False, wager_declined=True, score=1083, **clock))
+
+    assert 'final wager' not in email.text
 
 
 @pytest.mark.parametrize('score', [0, -300])
