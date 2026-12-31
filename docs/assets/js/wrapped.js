@@ -1436,7 +1436,18 @@ let all = null;
 
 // The Wrapped opens when the last day is over for everyone: midnight after the last day in
 // the latest athlete's zone (Los Angeles is done 9 hours after Rome). ?preview skips it.
-const PREVIEW = new URLSearchParams(location.search).has('preview');
+// Remembered for the visit, so that every link and reload stays in the preview.
+const PREVIEW = (() => {
+  try {
+    if (new URLSearchParams(location.search).has('preview')) {
+      sessionStorage.setItem('aor_wrapped_preview', '1');
+    }
+    return sessionStorage.getItem('aor_wrapped_preview') === '1';
+  } catch (error) {
+    return new URLSearchParams(location.search).has('preview');
+  }
+})();
+const PREVIEW_ARG = PREVIEW ? '&preview' : '';
 
 // The instant when the clock in `tz` reads 00:00 on `iso` (YYYY-MM-DD).
 function midnightIn(tz, iso) {
@@ -1508,17 +1519,18 @@ function showChooser() {
   const people = [...all.everyone].sort((a, b) => a.rank - b.rank || a.name.localeCompare(b.name));
   list.replaceChildren(
     ...people.map((s) => el('li', {}, el('a', {
-      href: `?a=${s.id}`, class: s.name === mine ? 'mine' : '',
+      href: `?a=${s.id}${PREVIEW_ARG}`, class: s.name === mine ? 'mine' : '',
       onclick: (event) => {
         event.preventDefault();
-        history.pushState(null, '', `?a=${s.id}${PREVIEW ? '&preview' : ''}`);
+        history.pushState(null, '', `?a=${s.id}${PREVIEW_ARG}`);
         openStory(s.id);
       },
     }, el('b', {}, s.active ? ordinal(s.rank) : '\u2013'), ` ${s.name}`))),
   );
+  $('wrapped-group').href = `?a=group${PREVIEW_ARG}`;
   $('wrapped-group').onclick = (event) => {
     event.preventDefault();
-    history.pushState(null, '', `?a=group${PREVIEW ? '&preview' : ''}`);
+    history.pushState(null, '', `?a=group${PREVIEW_ARG}`);
     openStory('group');
   };
   $('wrapped-chooser').hidden = false;
