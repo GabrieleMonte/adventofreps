@@ -23,12 +23,18 @@ const TRIPS = [
   [215, 'New York to Boston'],
   [300, 'Chicago to St. Louis'],
   [355, 'Milan to Rome'],
-  [380, 'Los Angeles to San Francisco'],
-  [790, 'Chicago to New York'],
-  [1200, 'the whole length of Italy, Alps to Sicily'],
 ];
 
-// Stairs to compare reps with, one rep a step: [steps, phrase].
+// The group's miles, on a bigger map.
+const LONG_TRIPS = [
+  [740, 'the length of Italy, from the Alps to Sicily'],
+  [790, 'Chicago to New York'],
+  [885, 'Rome to Paris'],
+  [1000, 'Chicago to Denver'],
+  [2000, 'Chicago to Los Angeles'],
+];
+
+// Push-ups as stairs, one rep a step: [steps, phrase].
 const CLIMBS = [
   [294, 'the Leaning Tower of Pisa'],
   [354, 'the Statue of Liberty, to the crown'],
@@ -36,6 +42,24 @@ const CLIMBS = [
   [1576, 'the Empire State Building'],
   [1665, 'the Eiffel Tower'],
   [2109, 'the Willis Tower'],
+  [2909, 'the Burj Khalifa'],
+];
+
+// The group's push-ups: a bigger staircase than any athlete's.
+const LONG_CLIMBS = [
+  [11674, 'the longest staircase in the world, up the Niesen in Switzerland'],
+];
+
+// Sit-ups as seats, one sit-up a seat: [seats, phrase].
+const SEATS = [
+  [500, 'a Broadway theater'],
+  [2000, 'La Scala in Milan'],
+  [2800, 'Carnegie Hall'],
+  [6000, 'Radio City Music Hall'],
+  [19500, 'Madison Square Garden'],
+  [20900, 'the United Center'],
+  [41600, 'Wrigley Field'],
+  [75800, 'San Siro'],
 ];
 
 // The duel of the year, as the organizer picked it: Cook Chris vs Lane, December 18 (day 12).
@@ -53,6 +77,7 @@ const FILMS = [
   [130, 'It\'s a Wonderful Life'],
   [175, 'The Godfather'],
   [682, 'the extended Lord of the Rings trilogy'],
+  [1179, 'all eight Harry Potter films'],
 ];
 
 // ---------------------------------------------------------------------------------------
@@ -113,12 +138,16 @@ export function timesText({ times, phrase }) {
   return `${phrase}, ${String(rounded).replace('.5', '½')} times`;
 }
 
-export function milesAnalogy(miles) {
-  return miles > 0 ? compare(miles, TRIPS) : null;
+export function milesAnalogy(miles, items = TRIPS) {
+  return miles > 0 ? compare(miles, items) : null;
 }
 
-export function climbAnalogy(reps) {
-  return reps > 0 ? compare(reps, CLIMBS) : null;
+export function climbAnalogy(reps, items = CLIMBS) {
+  return reps > 0 ? compare(reps, items) : null;
+}
+
+export function seatAnalogy(reps, items = SEATS) {
+  return reps > 0 ? compare(reps, items) : null;
 }
 
 export function timeAnalogy(totals) {
@@ -322,7 +351,7 @@ export function athleteStats(id, data) {
     analogies: {
       miles: milesAnalogy(totals.miles),
       pushups: climbAnalogy(totals.pushups),
-      situps: climbAnalogy(totals.situps),
+      situps: seatAnalogy(totals.situps),
       time: timeAnalogy(totals),
     },
     reps,
@@ -514,9 +543,9 @@ export function groupStats(data, everyone) {
     awards: giveAwards(active.filter((s) => s.completed.length >= s.possible / 2)),
     songs: songList(board.photos),
     analogies: {
-      miles: milesAnalogy(totals.miles),
-      pushups: climbAnalogy(totals.pushups),
-      situps: climbAnalogy(totals.situps),
+      miles: milesAnalogy(totals.miles, LONG_TRIPS),
+      pushups: climbAnalogy(totals.pushups, LONG_CLIMBS),
+      situps: seatAnalogy(totals.situps, SEATS.filter(([seats]) => seats >= 19500)),
       time: timeAnalogy(totals),
     },
   };

@@ -330,6 +330,28 @@ function personalCards(s, img) {
           color: C.ink });
         y = counter(ctx, t, amount, y, { color: C.ink });
         y = text(ctx, t, label, y - 20, { size: 110, weight: 900, color: C.ink, at: 0.3 });
+        if (activity === 'situps') {
+          // Seats that fill up, row by row.
+          const cols = 12;
+          const rows = 9;
+          const seat = 58;
+          const gap = 14;
+          const left = (W - cols * seat - (cols - 1) * gap) / 2;
+          const top = y + 70;
+          const filled = Math.round(cols * rows * Math.min(climb.times, 1)
+            * ease(t, 0.8, 1.6));
+          for (let k = 0; k < cols * rows; k += 1) {
+            const row = rows - 1 - Math.floor(k / cols);
+            const col = k % cols;
+            ctx.fillStyle = k < filled ? C.ink : 'rgba(12,14,17,0.15)';
+            roundRect(ctx, left + col * (seat + gap), top + row * (seat + gap), seat, seat * 0.8,
+              14);
+            ctx.fill();
+          }
+          text(ctx, t, `One sit-up a seat: you filled ${timesText(climb)}.`,
+            top + rows * (seat + gap) + 40, { size: 58, weight: 800, color: C.ink, at: 1.6 });
+          return;
+        }
         // A tower that fills up, one band per time through.
         const towerH = 640;
         const towerW = 260;
@@ -775,8 +797,9 @@ function personalCards(s, img) {
         ctx.restore();
       });
       if (s.songs[0]) {
-        text(ctx, t, `\u266b ${s.songs[0].title} \u2014 ${s.songs[0].artist}`, y + 4 * 190 + 10,
-          { size: 40, weight: 700, at: 0.8, fit: true });
+        const song = `\u266b ${s.songs[0].title} \u2014 ${s.songs[0].artist}`;
+        const short = song.length > 42 ? `${song.slice(0, 41).trimEnd()}\u2026` : song;
+        text(ctx, t, short, y + 4 * 190 + 10, { size: 40, weight: 700, at: 0.8, fit: true });
       }
       brand(ctx, C.lime);
     },
@@ -800,7 +823,7 @@ function groupCards(g, img) {
       const rows = [
         [g.totals.miles, 'miles', `about ${timesText(a.miles)}`, 1],
         [g.totals.pushups, 'push-ups', `${timesText(a.pushups)}, one rep a step`, 0],
-        [g.totals.situps, 'sit-ups', `${timesText(a.situps)}`, 0],
+        [g.totals.situps, 'sit-ups', `${timesText(a.situps)} filled, one sit-up a seat`, 0],
       ];
       y += 40;
       rows.forEach(([value, label, line, digits], i) => {
@@ -822,8 +845,10 @@ function groupCards(g, img) {
           color: C.lime });
         y = counter(ctx, t, Math.round(a.time.hours), y, { suffix: ' hours' });
         y = text(ctx, t, 'of sweat.', y - 10, { size: 100, weight: 900, at: 0.3 });
-        text(ctx, t, `Enough to watch ${timesText(a.time.film)}.`, y + 100, { size: 70,
-          weight: 900, color: C.lime, at: 1.1 });
+        const days = a.time.hours / 24;
+        text(ctx, t, `That's ${days >= 1.95 ? `${Math.round(days)} days` : 'a day'} and nights `
+          + 'without a single break.', y + 100, { size: 70, weight: 900, color: C.lime,
+          at: 1.1 });
       },
     });
   }
