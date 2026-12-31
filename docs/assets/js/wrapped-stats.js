@@ -182,6 +182,39 @@ function rankHistory(board, totalDays) {
 // One athlete
 // ---------------------------------------------------------------------------------------
 
+// Points of one activity on one day, as the database scores it (aor_activity_score): 100 x
+// (amount / benchmark)^0.75, with big days of push-ups and sit-ups eased in to weigh more.
+function eased(amount, from, full, weight) {
+  if (amount <= from) {
+    return amount;
+  }
+  if (amount < full) {
+    const x = (amount - from) / (full - from);
+    return amount + (weight - 1) * (full - from) * (x ** 3 - x ** 4 / 2);
+  }
+  return amount + (weight - 1) * ((full - from) / 2 + amount - full);
+}
+
+function activityPoints(activity, amount) {
+  const value = Math.max(Number(amount) || 0, 0);
+  const shaped = { miles: value, pushups: eased(value, 200, 300, 1.5),
+    situps: eased(value, 1200, 1600, 1.25) }[activity];
+  const benchmark = { miles: 1, pushups: 75, situps: 200 }[activity];
+  return Math.round(100 * (shaped / benchmark) ** 0.75);
+}
+
+// Share (0 to 1) of an athlete's work points that came from each activity.
+function pointShares(days) {
+  const points = { miles: 0, pushups: 0, situps: 0 };
+  for (const d of days) {
+    for (const a of Object.keys(points)) {
+      points[a] += activityPoints(a, d[a]);
+    }
+  }
+  const sum = points.miles + points.pushups + points.situps || 1;
+  return { miles: points.miles / sum, pushups: points.pushups / sum, situps: points.situps / sum };
+}
+
 function longestStreak(dayNumbers) {
   let best = 0;
   let run = 0;
@@ -355,6 +388,7 @@ export function athleteStats(id, data) {
       time: timeAnalogy(totals),
     },
     reps,
+    shares: pointShares(days),
   };
   stats.type = null;           // given in buildAll, against everyone (giveTypes)
   return stats;
@@ -429,8 +463,43 @@ function giveTypes(everyone) {
     const [noun, nounLine] = NOUNS[lean];
     const adj = adjective.get(s.id) || { word: 'Steady', line: () => 'day after day' };
     s.type = { title: `The ${adj.word} ${noun}`, line: `${adj.line(s)}; ${nounLine}.` };
+    if (TYPE_PICKS[s.id]) {
+      const [title, line] = TYPE_PICKS[s.id];
+      s.type = { title, line: line(s) };
+    }
   }
 }
+
+// Athlete types as the organizer picked them (December 31 polls), by public id; the line
+// under each is worked out from the month. Anyone not listed keeps the type worked out above.
+const running = (s) => `${Math.round(s.shares.miles * 100)}% of the points running`;
+const TYPE_PICKS = {
+  '4d7d33df-058a-45e7-a701-7344957549c1': ['The Relentless Road Runner', (s) =>
+    `${s.completed.length} of ${s.possible} days, and ${running(s)}: `
+    + `${fmt(s.totals.miles)} miles.`],
+  'f6e03fa8-7d40-4601-9cbb-2866accf58bc': ['The Rising Distance Demon', (s) =>
+    `From ${ordinal(s.worstRank)} to ${ordinal(s.rank)}, on ${fmt(s.totals.miles)} miles.`],
+  'ff88cefc-cd57-4ec6-af4c-6a7900bfb906': ['The Undefeated Trail Blazer', (s) =>
+    `${s.duels.length} duels, ${s.wins} wins, and ${running(s)}.`],
+  '6dfa309f-ffcd-40e8-8fbe-8f1e4e0c4a52': ['The Gladiator All-Rounder', (s) =>
+    `${s.duels.length} duels; the points split between the road and the floor.`],
+  '548bd089-53a1-421d-aa4b-d549c5b4a088': ['The Steady Triathlete', (s) =>
+    `A bit of all three, ${s.completed.length} days out of ${s.possible}.`],
+  '9ce45910-58e1-45e8-a766-90721cb48d14': ['The Sunrise Road Runner', (s) =>
+    `Done by ${clock(s.hour)}, and ${running(s)}.`],
+  '20fe4e78-c72b-43d7-9592-f481354ae33d': ['The Iron-Arms Early Riser', (s) =>
+    `${fmt(s.totals.pushups)} push-ups, usually done by ${clock(s.hour)}.`],
+  '045af0bf-911b-42ef-9681-767fb26ca968': ['The Night-Shift Mile Muncher', (s) =>
+    `${fmt(s.totals.miles)} miles, usually done at ${clock(s.hour)}.`],
+  'dc6ce662-e4c4-44bb-8149-bbead62556d6': ['The Lightning All-Rounder', () =>
+    'The whole day logged in a few taps.'],
+  'e2e6faed-babf-4beb-939c-fb1f165b68ab': ['The Mysterious All-Rounder', () =>
+    'Rare, but memorable, appearances.'],
+  '740b1f5d-8ceb-443b-b830-dd7d3cfbda77': ['The Retired Legend', (s) =>
+    `${fmt(s.best.plain)} points in one day, and then retired.`],
+  '35ea470a-28c4-4adf-b8c9-c18ca6caed7a': ['The Night Owl Marathoner', (s) =>
+    `Usually done at ${clock(s.hour)}, and ${running(s)}.`],
+};
 
 // ---------------------------------------------------------------------------------------
 // The group

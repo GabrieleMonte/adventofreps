@@ -929,33 +929,86 @@ function groupCards(g, img) {
   }
 
   if (g.awards.length) {
+    // One award at a time: it comes in big in the middle, holds, then shrinks into its row,
+    // and the rows fill the card from the top.
+    const first = 0.8;
+    const step = 2.0;                // seconds per award
+    const hold = 1.3;                // in the spotlight before it moves to its row
     cards.push({
-      key: 'awards', seconds: 11, alt: 'Awards',
+      key: 'awards', seconds: first + g.awards.length * step + 2.5, alt: 'Awards',
       draw(ctx, t) {
         backdrop(ctx, t, C.ink, '#161a20', 0);
-        let y = text(ctx, t, 'And the awards go to\u2026', 110, { size: 66, serif: true,
-          italic: true, color: C.yellow });
-        const row = Math.min(118, (H - y - 160) / g.awards.length);
-        y += 30;
+        const top = text(ctx, t, 'And the awards go to\u2026', 110, { size: 66, serif: true,
+          italic: true, color: C.yellow }) + 30;
+        const row = Math.min(150, (H - top - 120) / g.awards.length);
+
         g.awards.forEach((award, i) => {
-          const e = ease(t, 0.4 + i * 0.25, 0.4);
-          ctx.save();
-          ctx.globalAlpha = e;
-          ctx.translate((1 - e) * 60, 0);
-          ctx.textAlign = 'left';
-          ctx.fillStyle = C.yellow;
-          ctx.font = font(row * 0.36, { weight: 900 });
-          ctx.fillText(award.title, 80, y + row * 0.38);
-          ctx.fillStyle = C.cream;
-          ctx.font = font(row * 0.36, { weight: 800 });
-          ctx.textAlign = 'right';
-          ctx.fillText(award.name, W - 80, y + row * 0.38);
-          ctx.textAlign = 'left';
-          ctx.globalAlpha = e * 0.7;
-          ctx.font = font(row * 0.27, { serif: true, italic: true });
-          ctx.fillText(award.detail, 80, y + row * 0.76);
-          ctx.restore();
-          y += row;
+          const at = first + i * step;
+          if (t < at) {
+            return;
+          }
+          const move = ease(t, at + hold, 0.5);
+          const y = top + i * row;
+
+          // Its row, fading in as the spotlight shrinks into it.
+          if (move > 0) {
+            ctx.save();
+            ctx.globalAlpha = move;
+            ctx.textAlign = 'left';
+            ctx.fillStyle = C.yellow;
+            ctx.font = font(row * 0.34, { weight: 900 });
+            ctx.fillText(award.title, 80, y + row * 0.38);
+            const room = W - 160 - ctx.measureText(award.title).width - 30;
+            ctx.fillStyle = C.cream;
+            let px = row * 0.34;
+            ctx.font = font(px, { weight: 800 });
+            while (ctx.measureText(award.name).width > room && px > 18) {
+              px -= 2;
+              ctx.font = font(px, { weight: 800 });
+            }
+            ctx.textAlign = 'right';
+            ctx.fillText(award.name, W - 80, y + row * 0.38);
+            ctx.textAlign = 'left';
+            ctx.globalAlpha = move * 0.7;
+            ctx.font = font(row * 0.25, { serif: true, italic: true });
+            ctx.fillText(award.detail, 80, y + row * 0.74, W - 160);
+            ctx.restore();
+          }
+
+          // The spotlight: big, in the middle, then shrinking towards its row.
+          if (move < 1) {
+            const come = ease(t, at, 0.35);
+            const scale = 1 - 0.6 * move;
+            const cy = H * 0.55 + (y + row * 0.4 - H * 0.55) * move;
+            ctx.save();
+            ctx.globalAlpha = come * (1 - move);
+            ctx.fillStyle = 'rgba(12,14,17,0.88)';
+            ctx.fillRect(0, cy - 330 * scale, W, 660 * scale);
+            ctx.translate(W / 2, cy);
+            ctx.scale(scale, scale);
+            ctx.textAlign = 'center';
+            ctx.fillStyle = C.yellow;
+            let size = 96;
+            ctx.font = font(size, { weight: 900 });
+            while (ctx.measureText(award.title).width > W - 120 && size > 40) {
+              size -= 4;
+              ctx.font = font(size, { weight: 900 });
+            }
+            ctx.fillText(award.title, 0, -110 + (1 - come) * 40);
+            ctx.fillStyle = C.cream;
+            size = 130;
+            ctx.font = font(size, { weight: 900 });
+            while (ctx.measureText(award.name).width > W - 120 && size > 40) {
+              size -= 4;
+              ctx.font = font(size, { weight: 900 });
+            }
+            ctx.fillText(award.name, 0, 60 + (1 - come) * 40);
+            ctx.font = font(44, { serif: true, italic: true });
+            wrap(ctx, award.detail, W - 200).slice(0, 2).forEach((line, k) => {
+              ctx.fillText(line, 0, 150 + k * 54 + (1 - come) * 40);
+            });
+            ctx.restore();
+          }
         });
       },
     });
@@ -1597,16 +1650,18 @@ main();
 // by side, instead of the story.
 const SHEET = new URLSearchParams(location.search).get('sheet');
 if (SHEET !== null) {
-  window.wrappedSheet = (first = Number(SHEET)) => {
+  // times: one card at four moments instead of four cards at their end.
+  window.wrappedSheet = (first = Number(SHEET), times = null) => {
     const sheet = document.createElement('canvas');
     sheet.width = W;
     sheet.height = H;
     const ctx = sheet.getContext('2d');
-    view.cards.slice(first, first + 4).forEach((card, i) => {
+    const shown = times ? times.map(() => view.cards[first]) : view.cards.slice(first, first + 4);
+    shown.forEach((card, i) => {
       const one = document.createElement('canvas');
       one.width = W;
       one.height = H;
-      card.draw(one.getContext('2d'), 60);
+      card.draw(one.getContext('2d'), times ? times[i] : 60);
       ctx.drawImage(one, (i % 2) * W / 2, Math.floor(i / 2) * H / 2, W / 2, H / 2);
     });
     const image = new Image();
