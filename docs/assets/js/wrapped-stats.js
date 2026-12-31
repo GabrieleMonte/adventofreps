@@ -356,96 +356,132 @@ export function athleteStats(id, data) {
     },
     reps,
   };
-  stats.type = athleteType(stats);
+  stats.type = null;           // given in buildAll, against everyone (giveTypes)
   return stats;
 }
 
 // ---------------------------------------------------------------------------------------
-// Athlete type: an adjective from how they played and a noun from what they did.
+// Athlete type: "The <adjective> <noun>", different for every athlete. The noun is the
+// activity they leaned on more than the group did; the adjective is the trait where they
+// stand out most, handed out best place first, each adjective to one athlete only.
 // ---------------------------------------------------------------------------------------
 
-function athleteType(s) {
-  if (!s.active) {
-    return null;
-  }
-  const miles = s.totals.miles * 100;          // a mile is worth about 100 points
-  const pushups = s.totals.pushups * 100 / 75;
-  const situps = s.totals.situps * 100 / 200;
-  const sum = miles + pushups + situps || 1;
-  const shares = { miles: miles / sum, pushups: pushups / sum, situps: situps / sum };
-  const top = Object.entries(shares).sort((a, b) => b[1] - a[1])[0];
-  const noun = top[1] < 0.45 ? ['All-Rounder', 'a bit of everything, every day']
-    : { miles: ['Road Runner', 'the miles are your thing'],
-      pushups: ['Push-up Machine', 'the floor knows your face'],
-      situps: ['Core Crusher', 'sit-ups by the hundred'] }[top[0]];
+const WORTH = { miles: 100, pushups: 100 / 75, situps: 100 / 200 };   // points per unit, about
 
-  const perDay = s.tapDays ? s.taps / s.tapDays : 0;
-  let adjective;
-  if (s.completed.length === s.possible && s.possible >= 20) {
-    adjective = ['Relentless', `${s.completed.length} of ${s.possible} days`];
-  } else if (s.stole && s.wins >= 2) {
-    adjective = ['Ruthless', 'a heist and duels won'];
-  } else if (s.hour !== null && s.hour >= 21) {
-    adjective = ['Midnight', 'logged in the dark'];
-  } else if (s.hour !== null && s.hour < 10) {
-    adjective = ['Sunrise', 'done before breakfast'];
-  } else if (s.tapDays >= 3 && perDay <= 2) {
-    adjective = ['Lightning', 'the whole day logged in one go'];
-  } else if (s.songs.length >= 8) {
-    adjective = ['Rockstar', `${s.songs.length} songs shared`];
-  } else if (s.wins >= 2) {
-    adjective = ['Gladiator', `${s.wins} duels won`];
-  } else if (s.completed.length < s.possible / 2) {
-    adjective = ['Mysterious', 'rare, but memorable, appearances'];
-  } else {
-    adjective = ['Steady', 'day after day'];
+const NOUNS = {
+  miles: ['Road Runner', 'the miles are your thing'],
+  pushups: ['Push-up Machine', 'the floor knows your face'],
+  situps: ['Core Crusher', 'sit-ups by the hundred'],
+};
+
+// [adjective, metric (higher stands out more; 0 or less: not eligible), line].
+const ADJECTIVES = [
+  ['Relentless', (s) => (s.completed.length === s.possible ? 1000 + s.possible : 0),
+    (s) => `${s.completed.length} of ${s.possible} days`],
+  ['Sunrise', (s) => (s.hour === null ? 0 : 24 - s.hour),
+    (s) => `usually done by ${clock(s.hour)}`],
+  ['Midnight', (s) => (s.hour === null ? 0 : s.hour), (s) => `usually done at ${clock(s.hour)}`],
+  ['Ruthless', (s) => (s.stole ? s.stole.amount : 0),
+    (s) => `${fmt(s.stole.amount)} points stolen from ${s.stole.victim}`],
+  ['Rockstar', (s) => s.songs.length, (s) => `${s.songs.length} songs shared`],
+  ['Lightning', (s) => (s.tapDays >= 3 ? 20 - s.taps / s.tapDays : 0),
+    () => 'the whole day logged in a few taps'],
+  ['Gladiator', (s) => s.duels.length, (s) => `${s.duels.length} duels fought`],
+  ['Poetic', (s) => s.noteCount, (s) => `${s.noteCount} notes written`],
+  ['Rising', (s) => (s.worstRank ? s.worstRank - s.rank : 0),
+    (s) => `from ${ordinal(s.worstRank)} to ${ordinal(s.rank)}`],
+  ['Explosive', (s) => (s.best ? s.best.plain : 0),
+    (s) => `${fmt(s.best.plain)} points in one day`],
+  ['Mysterious', (s) => s.possible - s.completed.length,
+    () => 'rare, but memorable, appearances'],
+  ['Steady', () => 0.001, () => 'day after day'],
+];
+
+function giveTypes(everyone) {
+  const active = everyone.filter((s) => s.active);
+  const group = { miles: 0, pushups: 0, situps: 0 };
+  for (const s of active) {
+    for (const a of Object.keys(group)) {
+      group[a] += s.totals[a] * WORTH[a];
+    }
   }
-  return { title: `The ${adjective[0]} ${noun[0]}`, line: `${adjective[1]}; ${noun[1]}.` };
+  const groupSum = group.miles + group.pushups + group.situps || 1;
+
+  const pairs = [];
+  ADJECTIVES.forEach(([word, metric, line], order) => {
+    active.map((s) => ({ s, v: metric(s) })).filter((x) => x.v > 0).sort((a, b) => b.v - a.v)
+      .forEach((x, place) => pairs.push({ word, line, s: x.s, place, order }));
+  });
+  pairs.sort((a, b) => a.place - b.place || a.order - b.order);
+  const adjective = new Map();
+  const used = new Set();
+  for (const pair of pairs) {
+    if (!adjective.has(pair.s.id) && !used.has(pair.word)) {
+      adjective.set(pair.s.id, pair);
+      used.add(pair.word);
+    }
+  }
+
+  for (const s of active) {
+    const sum = Object.keys(group).reduce((t, a) => t + s.totals[a] * WORTH[a], 0) || 1;
+    const lean = Object.keys(group).map((a) => [a, (s.totals[a] * WORTH[a] / sum)
+      / (group[a] / groupSum || 1)]).sort((a, b) => b[1] - a[1])[0][0];
+    const [noun, nounLine] = NOUNS[lean];
+    const adj = adjective.get(s.id) || { word: 'Steady', line: () => 'day after day' };
+    s.type = { title: `The ${adj.word} ${noun}`, line: `${adj.line(s)}; ${nounLine}.` };
+  }
 }
 
 // ---------------------------------------------------------------------------------------
 // The group
 // ---------------------------------------------------------------------------------------
 
-// Awards: every active athlete gets exactly one. Each award ranks the athletes by a metric
-// (higher is better); the pairs are handed out best place first.
-const AWARDS = [
-  ['The Iron Streak', 'longest streak', (s) => s.streak * 1000 + s.completed.length,
-    (s) => `${s.streak} days in a row`],
-  ['Mileage Monster', 'most miles', (s) => s.totals.miles, (s) => `${fmt(s.totals.miles)} miles`],
-  ['Push-up Pro', 'most push-ups', (s) => s.totals.pushups,
-    (s) => `${fmt(s.totals.pushups)} push-ups`],
-  ['Sit-up Supreme', 'most sit-ups', (s) => s.totals.situps,
-    (s) => `${fmt(s.totals.situps)} sit-ups`],
-  ['Most Wanted', 'robbed the most', (s) => s.robbed.length,
-    (s) => `robbed ${s.robbed.length} times`],
-  ['The Cat Burglar', 'biggest heist', (s) => (s.stole ? s.stole.amount : 0),
-    (s) => `${fmt(s.stole.amount)} points stolen from ${s.stole.victim}`],
-  ['Duel Master', 'best duel record', (s) => s.wins * 10 - (s.duels.length - s.wins),
-    (s) => `${s.wins} won, ${s.duels.length - s.wins} lost`],
-  ['Biggest Single Day', 'best day', (s) => (s.best ? s.best.plain : 0),
-    (s) => `${fmt(s.best.plain)} points on ${s.best.date}`],
-  ['Night Owl', 'latest logger', (s) => (s.hour === null ? -1 : s.hour),
-    (s) => `usually done at ${clock(s.hour)}`],
-  ['Early Bird', 'earliest logger', (s) => (s.hour === null ? -1 : 24 - s.hour),
-    (s) => `usually done at ${clock(s.hour)}`],
-  ['The DJ', 'most songs', (s) => s.songs.length, (s) => `${s.songs.length} songs shared`],
-  ['Paparazzi Favorite', 'most photos', (s) => s.photoCount, (s) => `${s.photoCount} photos`],
-  ['The Poet', 'most notes', (s) => s.noteCount, (s) => `${s.noteCount} notes written`],
-  ['High Roller', 'biggest wager', (s) => (s.wager ? s.wager.times : 0),
-    (s) => `bet ${s.wager.times} times the usual day`],
-  ['The Sniper', 'whole day in one go', (s) => (s.tapDays >= 3 ? 10 - s.taps / s.tapDays : -1),
-    (s) => 'logs the whole day at once'],
-  ['The Climber', 'biggest climb', (s) => (s.worstRank ? s.worstRank - s.rank : 0),
-    (s) => `from ${ordinal(s.worstRank)} to ${ordinal(s.rank)}`],
-  ['Special Ops', 'special days', (s) => s.special.reduce((sum, d) => sum + d.gained, 0),
-    (s) => `${fmt(s.special.reduce((sum, d) => sum + d.gained, 0))} bonus points on special days`],
-  ['The Cameo', 'quality over quantity', (s) => (s.completed.length ? s.score
-    / s.completed.length / 1000 : 0), (s) => `${s.completed.length} days, every one counted`],
-];
+// Awards, as the organizer picked them (December 31 polls), by public id. The numbers come
+// from the stats, so the last logs of the month still count. Only athletes who logged at
+// least half of their days get one.
+const AWARD_PICKS = {
+  '4d7d33df-058a-45e7-a701-7344957549c1': ['The Triple Crown', (s, all) =>
+    `the most miles, push-ups and sit-ups: ${fmt(s.totals.miles)}, ${fmt(s.totals.pushups)} `
+    + `and ${fmt(s.totals.situps)}${leads(s, all) ? '' : ' (or close to it)'}`],
+  'f6e03fa8-7d40-4601-9cbb-2866accf58bc': ['Road Warrior', (s, all) =>
+    `${fmt(s.totals.miles)} miles, ${placeText(s, all, (x) => x.totals.miles)}`],
+  'ff88cefc-cd57-4ec6-af4c-6a7900bfb906': ['Undefeated', (s) =>
+    `${s.duels.length} duels, ${s.wins} won, ${s.duels.length - s.wins} lost`],
+  '6dfa309f-ffcd-40e8-8fbe-8f1e4e0c4a52': ['The Gladiator', (s, all) =>
+    `${s.duels.length} duels, ${placeText(s, all, (x) => x.duels.length, 'of anyone')}, `
+    + `${s.wins} won`],
+  '548bd089-53a1-421d-aa4b-d549c5b4a088': ['Sit-up Sultan', (s, all) =>
+    `${fmt(s.totals.situps)} sit-ups, ${placeText(s, all, (x) => x.totals.situps)}`],
+  '9ce45910-58e1-45e8-a766-90721cb48d14': ['Clockwork Early Bird', (s) =>
+    `${s.completed.length} of ${s.possible} days, usually done by ${clock(s.hour)}`],
+  '20fe4e78-c72b-43d7-9592-f481354ae33d': ['Push-up Pro', (s, all) =>
+    `${fmt(s.totals.pushups)} push-ups in ${s.completed.length} days, `
+    + `${placeText(s, all, (x) => x.totals.pushups)}`],
+  '045af0bf-911b-42ef-9681-767fb26ca968': ['Night Owl Sniper', (s) =>
+    `usually done at ${clock(s.hour)}; ${s.wins} duels won after dark`],
+  'dc6ce662-e4c4-44bb-8149-bbead62556d6': ['Lunch-Break Legend', (s) =>
+    `usually done by ${clock(s.hour)}`],
+};
 
 function fmt(value) {
   return Number(value).toLocaleString('en-US', { maximumFractionDigits: 1 });
+}
+
+// "the most", "second only to Gab", "the 4th most": where s stands on a metric.
+function placeText(s, all, metric, most = '') {
+  const ranked = [...all].sort((a, b) => metric(b) - metric(a));
+  const place = ranked.findIndex((x) => x.id === s.id);
+  if (place === 0) {
+    return most ? `the most ${most}` : 'the most of anyone';
+  }
+  if (place === 1) {
+    return `second only to ${ranked[0].first}`;
+  }
+  return `the ${ordinal(place + 1)} most`;
+}
+
+function leads(s, all) {
+  return ['miles', 'pushups', 'situps'].every((a) => all.every((x) => x.totals[a] <= s.totals[a]));
 }
 
 export function ordinal(n) {
@@ -462,25 +498,10 @@ export function clock(hour) {
   return `${hh % 12 || 12}:${String(mm).padStart(2, '0')} ${hh < 12 ? 'AM' : 'PM'}`;
 }
 
-function giveAwards(athletes) {
-  const pairs = [];
-  AWARDS.forEach(([title, what, metric, text], order) => {
-    const ranked = athletes.map((s) => ({ s, v: metric(s) })).filter((x) => x.v > 0)
-      .sort((a, b) => b.v - a.v);
-    ranked.forEach((x, place) => pairs.push({ title, what, text, s: x.s, place, order }));
-  });
-  pairs.sort((a, b) => a.place - b.place || a.order - b.order);
-
-  const given = new Map();
-  const used = new Set();
-  for (const pair of pairs) {
-    if (!given.has(pair.s.id) && !used.has(pair.title)) {
-      given.set(pair.s.id, { title: pair.title, detail: pair.text(pair.s), name: pair.s.name });
-      used.add(pair.title);
-    }
-  }
-  return athletes.filter((s) => given.has(s.id)).sort((a, b) => a.rank - b.rank)
-    .map((s) => ({ ...given.get(s.id), rank: s.rank, id: s.id }));
+function giveAwards(athletes, all) {
+  return athletes.filter((s) => AWARD_PICKS[s.id]).sort((a, b) => a.rank - b.rank)
+    .map((s) => ({ title: AWARD_PICKS[s.id][0], detail: AWARD_PICKS[s.id][1](s, all),
+      name: s.name, rank: s.rank, id: s.id }));
 }
 
 export function groupStats(data, everyone) {
@@ -540,7 +561,7 @@ export function groupStats(data, everyone) {
       date: dateOf(wrapped.start_date, closest.day_number) },
     podium,
     // Awards go to those who logged at least half of the days they could.
-    awards: giveAwards(active.filter((s) => s.completed.length >= s.possible / 2)),
+    awards: giveAwards(active.filter((s) => s.completed.length >= s.possible / 2), active),
     songs: songList(board.photos),
     analogies: {
       miles: milesAnalogy(totals.miles, LONG_TRIPS),
@@ -556,6 +577,7 @@ export function buildAll(data) {
   data.ranks = rankHistory(data.board, data.wrapped.total_days);
   const everyone = data.wrapped.athletes.map((a) => athleteStats(a.public_id, data))
     .filter(Boolean);
+  giveTypes(everyone);
   return { byId: new Map(everyone.map((s) => [s.id, s])), everyone,
     group: groupStats(data, everyone) };
 }
