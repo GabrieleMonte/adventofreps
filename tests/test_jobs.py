@@ -371,6 +371,20 @@ def test_final_score_goes_to_everyone_on_the_day_after_the_end():
     assert numbers(plan['finisher']) == ['1', '2', '3', '4']
 
 
+def test_final_score_waits_until_nobody_is_still_on_the_last_day():
+    rome_done = person(1, points=25, **in_zone('Europe/Rome', 8, today='2027-01-01',
+                                                  day_number=26, phase='after'))
+    la_still_on = person(2, points=24, **in_zone('America/Los_Angeles', 23,
+                                                    today='2026-12-31', day_number=25))
+    roster = make_roster([rome_done, la_still_on], phase='after', day_number=26)
+    assert mailer.plan_morning(roster)['finisher'] == []
+
+    la_done = person(2, points=24, **in_zone('America/Los_Angeles', 0, today='2027-01-01',
+                                                day_number=26, phase='after'))
+    roster = make_roster([rome_done, la_done], phase='after', day_number=26)
+    assert numbers(mailer.plan_morning(roster)['finisher']) == ['1', '2']
+
+
 @pytest.mark.parametrize('phase, day_number', [('before', 0), ('before', -3), ('after', 27)])
 def test_morning_plan_is_empty_outside_the_challenge(phase, day_number):
     people = [person(1), person(2, points=24, missed_yesterday=True)]
@@ -1145,10 +1159,20 @@ def test_due_on_the_day_after_the_end_follows_each_athlete():
     ]
     roster = make_roster(people, phase='after', day_number=26, hour=1, seconds_left=82800)
 
-    # No welcome for athlete 4: their challenge is over.
+    # The Pacific is still on the last day: the final scores (and their Wrapped) wait.
+    assert kinds_and_numbers(mailer.plan('due', roster)) == [('last_call', '5')]
+
+    # 02:00 Central: 09:00 in Italy, midnight on the Pacific. Now Italy gets them; no welcome
+    # for athlete 4, whose challenge is over.
+    people = [p for p in people[:4]] + [
+        person(5, points=24, streak=24, **in_zone(PACIFIC, hour=0, **after)),
+        person(6, points=25, streak=25, **in_zone(PACIFIC, hour=0, **after)),
+        person(7, points=25, streak=25)]
+    for p in people[:4]:
+        p['local_hour'] = 9
+    roster = make_roster(people, phase='after', day_number=26, hour=2, seconds_left=79200)
     assert kinds_and_numbers(mailer.plan('due', roster)) == [
         ('finisher', '1'), ('finisher', '2'), ('finisher', '3'), ('finisher', '4'),
-        ('last_call', '5'),
     ]
 
     # Two days later nobody gets anything.

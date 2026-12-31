@@ -151,15 +151,26 @@ def plan_morning(roster: dict, window_only: bool = False) -> dict[str, list[dict
     """Morning plan: {'morning': [...], 'finisher': [...]}.
 
     Each athlete is placed by `morning_kind` on their own clock. With `window_only`, only
-    athletes whose local hour is in the morning window (7 to 11) are considered.
+    athletes whose local hour is in the morning window (7 to 11) are considered. Nobody gets
+    the final-score email while any athlete is still on the last day.
     """
     morning = {kind: [] for kind in MORNING_KINDS}
+
+    # The final email links each athlete's Wrapped, which shows everyone's month: it waits
+    # until nobody is still on the last day (Rome is done hours before Los Angeles).
+    someone_still_on = any(
+        common.local_clock(person).phase == 'during'
+        and common.local_clock(person).day_number == roster['total_days']
+        for person in roster['participants'])
 
     for person in roster['participants']:
         if window_only and not in_morning_window(common.local_clock(person)):
             continue
 
         kind = morning_kind(person, roster['total_days'])
+
+        if kind == 'finisher' and someone_still_on:
+            continue
 
         if kind:
             morning[kind].append(person)

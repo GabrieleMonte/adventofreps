@@ -1434,12 +1434,40 @@ function loadImage(url) {
 
 let all = null;
 
+// The Wrapped opens when the last day is over for everyone: midnight after the last day in
+// the latest athlete's zone (Los Angeles is done 9 hours after Rome). ?preview skips it.
+const PREVIEW = new URLSearchParams(location.search).has('preview');
+
+// The instant when the clock in `tz` reads 00:00 on `iso` (YYYY-MM-DD).
+function midnightIn(tz, iso) {
+  const [y, m, d] = iso.split('-').map(Number);
+  let guess = Date.UTC(y, m - 1, d);
+  for (let i = 0; i < 2; i += 1) {
+    const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+      timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric',
+      minute: 'numeric', hourCycle: 'h23',
+    }).formatToParts(new Date(guess)).map((part) => [part.type, Number(part.value)]));
+    const shown = Date.UTC(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute);
+    guess -= shown - Date.UTC(y, m - 1, d);
+  }
+  return guess;
+}
+
+function opensAt(data) {
+  const [y, m, d] = data.wrapped.end_date.split('-').map(Number);
+  const after = new Date(Date.UTC(y, m - 1, d + 1)).toISOString().slice(0, 10);
+  const zones = new Set(data.board.athletes.map((a) => a.tz).filter(Boolean));
+  zones.add(data.board.tz || 'America/Chicago');
+  return Math.max(...[...zones].map((tz) => midnightIn(tz, after)));
+}
+
 async function loadData() {
   const [wrapped, board, radio, clips] = await Promise.all([
     api.wrapped(), api.leaderboard(), api.radioList().catch(() => ({ episodes: [] })),
     fetch(CLIPS_URL).then((r) => (r.ok ? r.json() : null)).catch(() => null),
   ]);
   all = buildAll({ wrapped, board, radio: radio.episodes || [], clips });
+  all.opensAt = opensAt({ wrapped, board });
   return all;
 }
 
@@ -1483,14 +1511,14 @@ function showChooser() {
       href: `?a=${s.id}`, class: s.name === mine ? 'mine' : '',
       onclick: (event) => {
         event.preventDefault();
-        history.pushState(null, '', `?a=${s.id}`);
+        history.pushState(null, '', `?a=${s.id}${PREVIEW ? '&preview' : ''}`);
         openStory(s.id);
       },
     }, el('b', {}, s.active ? ordinal(s.rank) : '\u2013'), ` ${s.name}`))),
   );
   $('wrapped-group').onclick = (event) => {
     event.preventDefault();
-    history.pushState(null, '', '?a=group');
+    history.pushState(null, '', `?a=group${PREVIEW ? '&preview' : ''}`);
     openStory('group');
   };
   $('wrapped-chooser').hidden = false;
@@ -1503,6 +1531,13 @@ async function main() {
     await loadData();
   } catch (error) {
     $('loading').textContent = 'The Wrapped could not load. Try again in a minute.';
+    return;
+  }
+  if (Date.now() < all.opensAt && !PREVIEW) {
+    const when = new Date(all.opensAt).toLocaleString('en-US', {
+      weekday: 'long', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+    $('loading').textContent = `Wrapped opens once everyone's December 31 is over: ${when}. `
+      + 'See you then!';
     return;
   }
   showChooser();
