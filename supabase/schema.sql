@@ -1486,7 +1486,10 @@ as $$
 $$;
 
 -- The final wager of one athlete and its result. amount: the points won or lost, from what
--- they have now until December 30 is over for everyone. is_over: their December 31 is over.
+-- they have now until December 30 is over for everyone. is_over: the result counts, a loss
+-- once their December 31 is over, a win from the moment it is won, though never before the
+-- wager locks (by then December 30 is over for everyone). Until their December 31 is over a win
+-- stops counting if they lower their amounts or the photo goes.
 -- goals: the amounts to reach on December 31. done: what they logged that day. reached: every
 -- one of the goals; extra in one does not make up for another. won: reached, and their
 -- December 31 check-in has a photo. No row without a wager. This is the one place where the
@@ -1500,7 +1503,8 @@ returns table (times integer, amount integer, is_over boolean, goals jsonb, done
 language sql stable security definer set search_path = public
 as $$
   select w.times, aor_wager_stake(aor_wager_base(p_id), w.times),
-         aor_now() >= aor_day_end(p_id, f.end_date),
+         aor_now() >= aor_day_end(p_id, f.end_date)
+           or (d.reached and d.photo and aor_now() >= aor_wager_locks_at(p_id)),
          aor_amounts_json(w.goal_miles, w.goal_pushups, w.goal_situps),
          aor_amounts_json(d.miles, d.pushups, d.situps), d.reached, d.photo,
          d.reached and d.photo, aor_day_score(w.goal_miles, w.goal_pushups, w.goal_situps)
@@ -1521,9 +1525,9 @@ as $$
 $$;
 
 -- Every transfer of points from a big move that concerns the athlete: the heists and duels
--- (aor_transfers), and the wager on the last day once it is over (+ or - the amount). The
--- wager is only looked at once the athlete's last day is over (its is_over), so that its
--- amount is not worked out for nothing before then.
+-- (aor_transfers), and the wager on the last day once its result counts (its is_over; + or -
+-- the amount). The wager is only looked at once it is locked, so that its amount is not worked
+-- out for nothing before then.
 create or replace function public.aor_move_points(p_id uuid)
 returns table (day date, kind text, points integer)
 language sql stable security definer set search_path = public
@@ -1532,7 +1536,7 @@ as $$
   union all
   select f.end_date, 'wager', case when o.won then o.amount else -o.amount end
   from config f cross join lateral aor_wager_outcome(p_id) o
-  where aor_now() >= aor_day_end(p_id, f.end_date) and o.is_over
+  where aor_now() >= aor_wager_locks_at(p_id) and o.is_over
 $$;
 
 -- Score of the athlete: work and bonuses of every challenge day added up, plus the points
@@ -4039,8 +4043,9 @@ $$;
 --     Matchmaker still to answer.
 --   has_wager: whether a final wager is set.
 --   wager_declined: whether they said no to one (wager_declines).
---   wager_result: {won, amount} once their December 31 is over, otherwise null (also
---     when there was nothing left to win or lose).
+--   wager_result: {won, amount} once it counts (aor_wager_outcome: a win at once, a loss when
+--     their December 31 is over), otherwise null (also when there was nothing left to win or
+--     lose).
 -- contents maps each date in use (the athletes' local days and the Central day) to its
 -- daily_content row; a date with no row is absent.
 create or replace function public.job_roster()

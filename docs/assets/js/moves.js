@@ -591,7 +591,8 @@ function renderWager(s) {
     }
   } else if (onDay && has && !picking) {
     if (w.reached && w.photo) {
-      text = 'You did it, with a photo. The points are yours at your midnight.';
+      text = `You did it, with a photo. The points are yours when the wager locks, at ${
+        wagerLock(s)}.`;
     } else if (w.reached) {
       const add = s.checked_in_today ? 'Add' : 'Now complete your day and add';
       text = `You did ${w.times} times your usual day. ${add} a photo before your midnight: `

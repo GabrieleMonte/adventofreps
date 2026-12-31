@@ -509,7 +509,7 @@ class Proposal:
 
 @dataclass(frozen=True)
 class WagerResult:
-    """The final wager, once the athlete's December 31 is over."""
+    """The final wager: a win at once, a loss once the athlete's December 31 is over."""
 
     won: bool
     amount: int             # points won or lost

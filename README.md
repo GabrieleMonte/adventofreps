@@ -47,7 +47,9 @@ itself, so it is the same on both days. The stake, won or lost, is the share 30%
 of the points at the end of December 30
 (`aor_wager_percent`, `aor_wager_base`). It is never stored: `aor_wager_outcome` works it out
 for the page, the score, the leaderboard and the emails alike. A late duel of December 30 can
-still move it until that day is over for everyone, 2:00 AM Central on December 31.
+still move it until that day is over for everyone, 2:00 AM Central on December 31. A win
+counts as soon as the goals and the photo are in, once the wager is locked; a loss counts when
+the athlete's December 31 is over, and until then an unfinished wager stays private.
 
 Live site: https://gabrielemontefalcone.com/adventofreps/
 

@@ -2406,6 +2406,7 @@ do $$
 declare
   th text := pg_temp.token_of('hal@example.com');
   s  jsonb;
+  n  integer;
 begin
   -- Hal: exactly the three amounts, in steps of 0.1 among others, with a photo.
   perform log_progress(th, 'miles', 24.5);
@@ -2413,11 +2414,24 @@ begin
   s := log_progress(th, 'situps', 180);
   assert not (s->'wager'->>'reached')::boolean, '0.1 miles are missing';
   perform log_progress(th, 'miles', 0.1);
+  s := get_me(th);
+  assert (s->'wager'->>'reached')::boolean and s->'wager'->'result' = 'null'::jsonb,
+    'all reached, but no photo yet: no result';
+  n := (s->>'score')::int;
   perform pg_temp.add_photo('hal@example.com', '2026-12-31');
   s := get_me(th);
   assert (s->'wager'->>'reached')::boolean and (s->'wager'->>'photo')::boolean
     and s->'wager'->'done' = s->'wager'->'goals'
-    and s->'wager'->'result' = 'null'::jsonb, 'all reached; the result comes at midnight';
+    and (s->'wager'->'result'->>'won')::boolean and (s->'wager'->>'amount')::int > 0
+    and (s->>'score')::int = n + (s->'wager'->>'amount')::int,
+    'all reached, with a photo: the points count at once';
+  n := (s->>'score')::int;
+  s := log_progress(th, 'miles', -0.1);
+  assert s->'wager'->'result' = 'null'::jsonb
+    and (s->>'score')::int < n - (s->'wager'->>'amount')::int,
+    'a correction below the goals takes them off again';
+  s := log_progress(th, 'miles', 0.1);
+  assert (s->'wager'->'result'->>'won')::boolean and (s->>'score')::int = n, 'and back';
 
   -- Jon: all of it, but no photo. Max: a photo, but 8 of 8.1 miles, and 417 push-ups that
   -- nobody asked for.
@@ -2443,17 +2457,21 @@ begin
   v_bet := floor(0.075 * (
     (select sum(work + bonus) from aor_daily(ivy) where day < '2026-12-31')
     + (select sum(points) from aor_move_points(ivy) where day < '2026-12-31')));
-  assert v_bet > 0 and (select count(*) from jsonb_array_elements(l->'moves') m
-                        where m->>'kind' = 'wager') = 1
+  assert v_bet > 0 and (select array_agg(m->>'name' order by m->>'name')
+                        from jsonb_array_elements(l->'moves') m
+                        where m->>'kind' = 'wager') = array['Hal', 'Ivy']
     and (select m->>'name' = 'Ivy' and (m->>'won')::boolean and (m->>'amount')::int = v_bet
                 and (m->>'times')::int = 2 and (m->>'goal')::int = aor_day_score(null, 834, null)
                 and (m->>'day_number')::int = 25
-         from jsonb_array_elements(l->'moves') m where m->>'kind' = 'wager'),
-    'Ivy''s wager is resolved at her midnight; the others are still private';
+         from jsonb_array_elements(l->'moves') m
+         where m->>'kind' = 'wager' and m->>'name' = 'Ivy'),
+    'the wagers won are there; the others are still private';
   assert pg_temp.in_roster(job_roster(), 'ivy@example.com')->'wager_result'
     = jsonb_build_object('won', true, 'amount', v_bet)
-    and pg_temp.in_roster(job_roster(), 'hal@example.com')->'wager_result' = 'null'::jsonb,
-    'the roster has Ivy''s result only';
+    and (pg_temp.in_roster(job_roster(), 'hal@example.com')->'wager_result'->>'won')::boolean
+    and pg_temp.in_roster(job_roster(), 'jon@example.com')->'wager_result' = 'null'::jsonb
+    and pg_temp.in_roster(job_roster(), 'max@example.com')->'wager_result' = 'null'::jsonb,
+    'the roster has the two won, and nothing of the two not won yet';
 end
 $$;
 
@@ -2831,6 +2849,18 @@ begin
   on conflict (participant_id, day) do update set photo_path = excluded.photo_path;
   perform pg_temp.add_photo('ada@example.com', '2026-12-31');
   assert aor_wager_base(ada) = 2900, 'the heist of December 31 leaves the base alone';
+
+  -- A win counts from the moment the wager is locked, not before. Nobody else has one.
+  perform pg_temp.set_clock('2026-12-31 09:59');
+  v_pending := aor_score(ada);
+  assert (select reached and photo and not is_over from aor_wager_outcome(ada))
+    and not exists (select 1 from aor_move_points(ada) where kind = 'wager'),
+    'done, but Ada can still change the wager';
+  perform pg_temp.set_clock('2026-12-31 10:00');
+  assert (select is_over and won from aor_wager_outcome(ada))
+    and aor_score(ada) = v_pending + 739, 'locked and done: Ada has the points';
+  assert (select count(*) from participants p cross join lateral aor_move_points(p.id) t
+          where t.kind = 'wager') = 1, 'no loss before midnight';
   v_pending := aor_score(cam);
 
   perform pg_temp.set_clock('2026-12-31 17:00');               -- midnight in Italy

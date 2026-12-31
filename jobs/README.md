@@ -97,7 +97,8 @@ What `due` prepares for one athlete, in their own time zone:
   `today_duel`, `incoming_duels` (challenges to answer), `duel_proposals` (duels proposed
   by the Matchmaker and not answered yet; `other_accepted` says whether the other athlete
   has said yes), `has_wager`, `wager_declined` (said no to one) and `wager_result`
-  (once their December 31 is over; also null when no points were left to win or lose). A
+  (a win as soon as it is won, a loss once their December 31 is over; also null when no points
+  were left to win or lose). A
   wrong type, empty name, bad date or count is refused like a bad score, naming the field
   (`incoming_duels[0].stake`). A score can be negative (a lost duel), and that is accepted.
 - The morning email adds one short line per big move after the paragraph (and after the
