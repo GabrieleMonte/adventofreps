@@ -246,14 +246,14 @@ function personalCards(s, img) {
     key: 'days', gab: all ? 'big' : null, alt: `${s.completed.length} of ${s.possible} days`,
     draw(ctx, t) {
       backdrop(ctx, t, C.lime, '#c2ee22', 1);
-      let y = text(ctx, t, 'You showed up', 200, { size: 70, color: C.ink, serif: true,
+      let y = text(ctx, t, 'You showed up', 150, { size: 70, color: C.ink, serif: true,
         italic: true });
       y = text(ctx, t, `${s.completed.length} of ${s.possible} days`, y, { size: 150,
         weight: 900, color: C.ink, at: 0.15, fit: true });
       // The calendar: 25 squares, the days done filled in one after the other.
       const done = new Set(s.completed);
-      const size = 150;
-      const gap = 22;
+      const size = 114;
+      const gap = 16;
       const left = (W - 5 * size - 4 * gap) / 2;
       for (let n = 1; n <= 25; n += 1) {
         const col = (n - 1) % 5;
@@ -265,9 +265,9 @@ function personalCards(s, img) {
         roundRect(ctx, x, top, size, size, 24);
         ctx.fill();
         ctx.fillStyle = on ? C.lime : 'rgba(12,14,17,0.45)';
-        ctx.font = font(48);
+        ctx.font = font(40);
         ctx.textAlign = 'center';
-        ctx.fillText(String(n + 6), x + size / 2, top + size / 2 + 17);
+        ctx.fillText(String(n + 6), x + size / 2, top + size / 2 + 14);
       }
       y += 60 + 5 * (size + gap) + 30;
       y = text(ctx, t, all ? 'Every. Single. Day.' : `Longest streak: ${s.streak} days in a row`,
@@ -411,7 +411,7 @@ function personalCards(s, img) {
         if (photo) {
           ctx.save();
           ctx.globalAlpha = ease(t, 1.1, 0.6);
-          picture(ctx, photo, 140, y + 40, W - 280, Math.min(H - y - 260, 900));
+          picture(ctx, photo, 140, y + 40, W - 280, Math.min(gabTop('big') - y - 80, 900));
           ctx.restore();
         }
       },
@@ -495,8 +495,8 @@ function personalCards(s, img) {
           fit: true });
         // A 24-hour dial with a dot for each day, at the time it was done.
         const cx = W / 2;
-        const cy = y + 420;
-        const r = 330;
+        const cy = y + 360;
+        const r = 280;
         ctx.strokeStyle = C.ink;
         ctx.lineWidth = 10;
         ctx.beginPath();
@@ -514,13 +514,13 @@ function personalCards(s, img) {
             return;
           }
           const a = (h / 24) * Math.PI * 2 - Math.PI / 2;
-          const rr = r - 50 - (i % 3) * 36;
+          const rr = r - 46 - (i % 3) * 32;
           ctx.fillStyle = C.cream;
           ctx.beginPath();
           ctx.arc(cx + rr * Math.cos(a), cy + rr * Math.sin(a), 20, 0, Math.PI * 2);
           ctx.fill();
         });
-        y = cy + r + 140;
+        y = cy + r + 120;
         y = text(ctx, t, `Usually done by ${clock(s.hour)}.`, y, { size: 64, weight: 900,
           color: C.ink, at: 1.8 });
         text(ctx, t, s.timing.line, y, { size: 50, color: C.ink, serif: true, at: 2.1 });
@@ -607,7 +607,13 @@ function personalCards(s, img) {
         y = text(ctx, t, `You cashed in ${hit} of ${special.length}`, y, { size: 84,
           weight: 900, color: C.ink, at: 0.15 });
         y += 20;
-        special.forEach((d, i) => {
+        // Rows: the rule in up to two lines, and why when a logged day brought nothing. A
+        // long list packs its lines closer so the total stays on the card.
+        ctx.font = font(36, { weight: 600 });
+        const rows = special.map((d) => ({ d, lines: wrap(ctx, d.rule, 640).slice(0, 2) }));
+        const count = rows.reduce((n, r) => n + r.lines.length + (r.d.missed ? 1 : 0), 0);
+        const lead = Math.min(42, (H - 220 - y - rows.length * 34) / count);
+        rows.forEach(({ d, lines }, i) => {
           const at = 0.5 + i * 0.12;
           const e = ease(t, at, 0.4);
           ctx.save();
@@ -617,14 +623,16 @@ function personalCards(s, img) {
           ctx.textAlign = 'left';
           ctx.fillText(dateOf('2026-12-07', d.day_number), 80, y + 46);
           ctx.font = font(36, { weight: 600 });
-          const label = d.label.replace(/ today\.?$/, '.').replace(/: at least.*$/, '.');
-          const lines = wrap(ctx, label, 640);
-          lines.slice(0, 2).forEach((line, k) => ctx.fillText(line, 260, y + 46 + k * 42));
+          lines.forEach((line, k) => ctx.fillText(line, 260, y + 46 + k * lead));
+          if (d.missed) {
+            ctx.font = font(30, { weight: 600, italic: true });
+            ctx.fillText(d.missed, 260, y + 46 + lines.length * lead);
+          }
           ctx.textAlign = 'right';
           ctx.font = font(40, { weight: 900 });
           ctx.fillText(d.gained > 0 ? `+${d.gained}` : '\u2013', W - 80, y + 46);
           ctx.restore();
-          y += Math.max(lines.slice(0, 2).length, 1) * 42 + 34;
+          y += (lines.length + (d.missed ? 1 : 0)) * lead + 34;
         });
         text(ctx, t, `${fmt(gained)} bonus points from the special days.`, y + 20, {
           size: 52, weight: 900, color: C.ink, at: 0.6 + special.length * 0.12 });
@@ -828,10 +836,10 @@ function groupCards(g, img) {
       y += 40;
       rows.forEach(([value, label, line, digits], i) => {
         const at = 0.5 + i * 0.6;
-        y = counter(ctx, t, value, y, { at, digits, color: C.ink, size: 170,
+        y = counter(ctx, t, value, y, { at, digits, color: C.ink, size: 150,
           suffix: ` ${label}` });
         y = text(ctx, t, line, y - 20, { size: 46, weight: 700, color: C.ink, at: at + 0.4 });
-        y += 30;
+        y += 20;
       });
     },
   });
@@ -970,8 +978,13 @@ function groupCards(g, img) {
             ctx.fillText(award.name, W - 80, y + row * 0.38);
             ctx.textAlign = 'left';
             ctx.globalAlpha = move * 0.7;
-            ctx.font = font(row * 0.25, { serif: true, italic: true });
-            ctx.fillText(award.detail, 80, y + row * 0.74, W - 160);
+            px = row * 0.25;
+            ctx.font = font(px, { serif: true, italic: true });
+            while (ctx.measureText(award.detail).width > W - 160 && px > 18) {
+              px -= 1;
+              ctx.font = font(px, { serif: true, italic: true });
+            }
+            ctx.fillText(award.detail, 80, y + row * 0.74);
             ctx.restore();
           }
 
@@ -1103,14 +1116,41 @@ function confettiLayer(ctx, t) {
 // recording plays), then stands there; on the last card he waves.
 // ---------------------------------------------------------------------------------------
 
-function drawGab(ctx, t, gab, talking, waving) {
-  const sprites = spriteFrames();
+// Where Gab stands and where his bubble goes, once he has landed: the drawing and the layout
+// check (wrappedOverlaps) both use these boxes.
+function gabBoxes(ctx, line) {
   const w = SPRITE_SIZE.width * GAB_SCALE;
   const h = SPRITE_SIZE.height * GAB_SCALE;
-  const home = W - w - 30;
+  const x = W - w - 30;
   const ground = H - 60;
+  const body = { x, y: ground - h, w, h };
+  if (!line) {
+    return { body, bubble: null, lines: [] };
+  }
+  ctx.save();
+  ctx.font = font(36, { weight: 800 });
+  const lines = wrap(ctx, line.text, 560);
+  const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 60;
+  ctx.restore();
+  const bh = lines.length * 46 + 40;
+  const bx = Math.min(W - bw - 30, x + w / 2 - bw / 2 - 60);
+  const bubble = { x: bx, y: body.y - bh - 30, w: bw, h: bh };
+  return { body, bubble, lines };
+}
+
+// The highest point Gab or any of his bubbles for a kind of moment reaches: cards keep their
+// words and pictures above it.
+function gabTop(kind) {
+  const ctx = document.createElement('canvas').getContext('2d');
+  return Math.min(...GAB[kind].map((line) => gabBoxes(ctx, line).bubble.y));
+}
+
+function drawGab(ctx, t, gab, talking, waving) {
+  const sprites = spriteFrames();
+  const { body, bubble, lines } = gabBoxes(ctx, gab.line);
+  const { w, h } = body;
   const run = Math.min(t / GAB_RUN_IN, 1);
-  const x = home + (1 - ease(t, 0, GAB_RUN_IN)) * (w + 120);
+  const x = body.x + (1 - ease(t, 0, GAB_RUN_IN)) * (w + 120);
   let frame = 'idle';
   if (run < 1) {
     frame = RUN_FRAMES[Math.floor(t * 12) % RUN_FRAMES.length];
@@ -1121,18 +1161,14 @@ function drawGab(ctx, t, gab, talking, waving) {
   }
   ctx.save();
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(sprites[frame], x, ground - h, w, h);
+  ctx.drawImage(sprites[frame], x, body.y, w, h);
   ctx.restore();
 
-  if (run >= 1 && gab.line) {
+  if (run >= 1 && bubble) {
     // Speech bubble above him, right-aligned.
+    const { x: bx, y: by, w: bw, h: bh } = bubble;
     ctx.save();
     ctx.font = font(36, { weight: 800 });
-    const lines = wrap(ctx, gab.line.text, 560);
-    const bw = Math.max(...lines.map((l) => ctx.measureText(l).width)) + 60;
-    const bh = lines.length * 46 + 40;
-    const bx = Math.min(W - bw - 30, x + w / 2 - bw / 2 - 60);
-    const by = ground - h - bh - 30;
     ctx.globalAlpha = ease(t, GAB_RUN_IN, 0.25);
     ctx.fillStyle = C.cream;
     roundRect(ctx, bx, by, bw, bh, 26);
@@ -1560,7 +1596,8 @@ async function loadData() {
   return all;
 }
 
-async function openStory(id) {
+// The cards of one story (an athlete's id, or 'group') and the songs under them.
+async function storyCards(id) {
   const s = id === 'group' ? null : all.byId.get(id);
   const g = all.group;
   await Promise.all([document.fonts.load(font(60, { serif: true, italic: true })),
@@ -1576,18 +1613,19 @@ async function openStory(id) {
   ]);
   Object.assign(img, { best, photo, cover, mosaic });
 
-  let cards;
-  let songs;
   if (s && s.active) {
-    cards = [...personalCards(s, img), ...groupCards(g, img)];
-    songs = s.songs.length ? s.songs : g.songs.slice(0, 8);
-  } else {
-    cards = groupCards(g, img);
-    if (s) {
-      cards.unshift(personalCards(s, img)[0]);
-    }
-    songs = g.songs.slice(0, 8);
+    return { cards: [...personalCards(s, img), ...groupCards(g, img)],
+      songs: s.songs.length ? s.songs : g.songs.slice(0, 8) };
   }
+  const cards = groupCards(g, img);
+  if (s) {
+    cards.unshift(personalCards(s, img)[0]);
+  }
+  return { cards, songs: g.songs.slice(0, 8) };
+}
+
+async function openStory(id) {
+  const { cards, songs } = await storyCards(id);
   openViewer(cards, songs);
 }
 
@@ -1661,7 +1699,13 @@ if (SHEET !== null) {
       const one = document.createElement('canvas');
       one.width = W;
       one.height = H;
-      card.draw(one.getContext('2d'), times ? times[i] : 60);
+      const t = times ? times[i] : 60;
+      card.draw(one.getContext('2d'), t);
+      if (card.gab) {
+        // Gab with the longest of his lines for the card, the most it can cover.
+        const line = [...GAB[card.gab]].sort((a, b) => b.text.length - a.text.length)[0];
+        drawGab(one.getContext('2d'), t, { line }, false, card.key === 'bye');
+      }
       ctx.drawImage(one, (i % 2) * W / 2, Math.floor(i / 2) * H / 2, W / 2, H / 2);
     });
     const image = new Image();
@@ -1671,5 +1715,70 @@ if (SHEET !== null) {
     image.id = 'wrapped-sheet';
     document.body.append(image);
     return view.cards.map((c) => c.key).join(' ');
+  };
+
+  // Every card of every story, drawn as it ends (and at `times`): the words and pictures that
+  // land under Gab or under any of his speech bubbles for that card, or off the card.
+  window.wrappedOverlaps = async (times = [60]) => {
+    const meet = (a, b) => b && a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h
+      && b.y < a.y + a.h;
+    const found = [];
+    const ids = ['group', ...all.everyone.map((s) => s.id)];
+    for (const id of ids) {
+      const name = id === 'group' ? 'group' : all.byId.get(id).name;
+      const { cards } = await storyCards(id);
+      for (const card of cards) {
+        const canvas = document.createElement('canvas');
+        canvas.width = W;
+        canvas.height = H;
+        const ctx = canvas.getContext('2d');
+        const zones = (card.gab ? GAB[card.gab] : []).flatMap((line) => {
+          const { body, bubble } = gabBoxes(ctx, line);
+          const pad = (box) => ({ x: box.x - 20, y: box.y - 20, w: box.w + 40, h: box.h + 40 });
+          return [{ what: 'Gab', ...pad(body) }, { what: 'bubble', ...pad(bubble) }];
+        });
+        const boxes = [];
+        const place = (what, x, y, w, h) => {
+          const m = ctx.getTransform();
+          const xs = [x, x + w].map((px) => m.a * px + m.e);
+          const ys = [y, y + h].map((py) => m.d * py + m.f);
+          boxes.push({ what, x: Math.min(...xs), y: Math.min(...ys),
+            w: Math.abs(xs[1] - xs[0]), h: Math.abs(ys[1] - ys[0]) });
+        };
+        const fillText = ctx.fillText.bind(ctx);
+        ctx.fillText = (value, x, y, ...rest) => {
+          const m = ctx.measureText(value);
+          if (ctx.globalAlpha > 0.05 && String(value).trim()) {
+            place(String(value), x - m.actualBoundingBoxLeft, y - m.actualBoundingBoxAscent,
+              m.actualBoundingBoxLeft + m.actualBoundingBoxRight,
+              m.actualBoundingBoxAscent + m.actualBoundingBoxDescent);
+          }
+          fillText(value, x, y, ...rest);
+        };
+        const drawImage = ctx.drawImage.bind(ctx);
+        ctx.drawImage = (image, ...a) => {
+          const [x, y, w, h] = a.length >= 8 ? a.slice(4, 8) : a;
+          if (ctx.globalAlpha > 0.05) {
+            place('[picture]', x, y, w ?? image.width, h ?? image.height);
+          }
+          drawImage(image, ...a);
+        };
+        for (const t of times) {
+          boxes.length = 0;
+          card.draw(ctx, t);
+          for (const box of boxes) {
+            const off = box.what !== '[picture]' && (box.y < 40 || box.y + box.h > H - 40
+              || box.x < 30 || box.x + box.w > W - 30);
+            const hit = zones.find((z) => meet(box, z)) || (off && { what: 'edge' });
+            if (hit) {
+              found.push({ story: name, card: card.key, t, under: hit.what,
+                what: box.what.slice(0, 50), y: Math.round(box.y),
+                bottom: Math.round(box.y + box.h) });
+            }
+          }
+        }
+      }
+    }
+    return found;
   };
 }

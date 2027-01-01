@@ -69,6 +69,37 @@ const DUEL_OF_THE_YEAR = {
 };
 
 // Time: a rep takes about 2 seconds, a mile about 12 minutes. Films to compare with: minutes.
+// A special day's rule in a few words, with its bar when it has one.
+function ruleText(s) {
+  if (s.all_three_bonus > 0) {
+    return `All three: ${ALL_THREE.miles}+ mile, ${ALL_THREE.pushups}+ push-ups, `
+      + `${ALL_THREE.situps}+ sit-ups.`;
+  }
+  return s.label.replace(/ today\.?$/, '.');
+}
+
+// Why a special day brought no bonus, from what was logged that day (none when nothing was:
+// the card's grey dash says it).
+function missedText(s, d) {
+  if (!d || !(d.miles || d.pushups || d.situps)) {
+    return null;
+  }
+  if (s.all_three_bonus > 0) {
+    const short = Object.entries(ALL_THREE).filter(([k, bar]) => (d[k] || 0) < bar)
+      .map(([k, bar]) => (d[k] ? `${fmt(d[k])} of ${bar} `
+        + `${k === 'miles' ? 'mile' : ACTIVITY_WORDS[k]}` : `no ${ACTIVITY_WORDS[k]}`));
+    return `${d.completed ? 'Day done, but' : 'Day not finished:'} ${short.join(', ')}`;
+  }
+  if (s.double_activity) {
+    return `No ${ACTIVITY_WORDS[s.double_activity]} that day`;
+  }
+  return d.completed ? 'No bonus that day' : 'Day not finished';
+}
+
+// The all-three day's bar, as aor_daily_parts scores it (supabase/schema.sql).
+const ALL_THREE = { miles: 1, pushups: 25, situps: 50 };
+const ACTIVITY_WORDS = { miles: 'run/walk', pushups: 'push-ups', situps: 'sit-ups' };
+
 const SECONDS_PER_REP = 2;
 const MINUTES_PER_MILE = 12;
 const FILMS = [
@@ -319,7 +350,8 @@ export function athleteStats(id, data) {
   const special = wrapped.special_days.map((s) => {
     const d = dayOf.get(s.day_number);
     const gained = d ? d.tough_bonus + d.theme_bonus + Math.max(d.work - d.plain, 0) : 0;
-    return { ...s, gained, done: Boolean(d && d.completed) };
+    return { ...s, gained, done: Boolean(d && d.completed), rule: ruleText(s),
+      missed: gained > 0 ? null : missedText(s, d) };
   }).filter((s) => s.day_number >= athlete.first_day_number);
 
   // Photos, notes, songs.
