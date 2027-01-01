@@ -399,19 +399,20 @@ function personalCards(s, img) {
       key: 'best', gab: 'big', alt: `Biggest day: ${b.weekday}, ${b.date}, ${b.plain} points`,
       draw(ctx, t) {
         backdrop(ctx, t, C.pink, '#f74e94', 0);
-        let y = text(ctx, t, 'Your biggest day', 150, { size: 70, serif: true, italic: true,
+        let y = text(ctx, t, 'Your biggest day', 110, { size: 60, serif: true, italic: true,
           color: C.ink });
-        y = text(ctx, t, `${b.weekday}, ${b.date}`, y, { size: 96, weight: 900, color: C.ink,
+        y = text(ctx, t, `${b.weekday}, ${b.date}`, y, { size: 84, weight: 900, color: C.ink,
           at: 0.15, fit: true });
-        y = counter(ctx, t, b.plain, y, { color: C.ink, suffix: ' pts', size: 170 });
+        y = counter(ctx, t, b.plain, y, { color: C.ink, suffix: ' pts', size: 150 });
         const parts = [b.miles > 0 && `${fmt(b.miles, 1)} mi`, b.pushups > 0
           && `${fmt(b.pushups)} push-ups`, b.situps > 0 && `${fmt(b.situps)} sit-ups`]
           .filter(Boolean).join(' \u00b7 ');
-        y = text(ctx, t, parts, y, { size: 54, weight: 800, color: C.ink, at: 0.9 });
+        y = text(ctx, t, parts, y, { size: 46, weight: 800, color: C.ink, at: 0.9 });
         if (photo) {
+          // As big as the card allows: edge to edge, down to just above Gab's bubble.
           ctx.save();
           ctx.globalAlpha = ease(t, 1.1, 0.6);
-          picture(ctx, photo, 140, y + 40, W - 280, Math.min(gabTop('big') - y - 80, 900));
+          picture(ctx, photo, 60, y + 24, W - 120, gabTop('big') - y - 64);
           ctx.restore();
         }
       },
